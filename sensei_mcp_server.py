@@ -546,48 +546,135 @@ def tool_js_eval(args):
 
 
 def tool_photos_search(args):
-    """Navigate to Google Photos search and extract image URLs from the JS-rendered page."""
-    query = str(args.get("query") or "biovega").strip()
-    wait_sec = int(args.get("wait") or 4)
-    url = f"https://photos.google.com/search/{query.replace(' ', '%20')}"
-    # navigate
-    nav = _dispatch("BROWSER_NAV", {"target": url})
-    if not nav.get("ok"):
-        return {
-            "content": [
-                {
-                    "type": "text",
-                    "text": f"photos_search: nav failed -> {json.dumps(nav)[:300]}",
-                }
-            ]
-        }
-    # wait for JS to render thumbnails
-    import time
+    """Navigate to Google Photos search and pull image URLs out of the DOM.
 
+    NOTE: this used to dispatch BROWSER_READ_IMAGES, which the extension never
+    implemented - it answers ok:false, so the tool could only ever return zero
+    images (and crashed first on a null final_state). Reading the DOM through
+    BROWSER_JS uses an action that actually exists.
+    """
+    query = str(args.get("query") or "").strip()
+    wait_sec = int(args.get("wait") or 6)
+    url = "https://photos.google.com/search/" + query.replace(" ", "%20")
+
+    # Open a FRESH tab at the target. A plain NAV acts on whatever tab is
+    # active, which is often chrome://newtab - and an extension cannot script a
+    # chrome:// URL, so every read after it fails with "Cannot access a
+    # chrome:// URL". Creating the tab puts a real http page in the session.
+    nav = _dispatch("BROWSER_TAB_CREATE", {"target": url}) or {}
+
+    def _dig_id(o):
+        """Find the new tab's id anywhere in the bridge envelope."""
+        if isinstance(o, dict):
+            for k in ("tab_id", "tabId", "id"):
+                v = o.get(k)
+                if isinstance(v, (int, str)) and str(v).isdigit():
+                    return str(v)
+            for v in o.values():
+                got = _dig_id(v)
+                if got:
+                    return got
+        elif isinstance(o, list):
+            for v in o:
+                got = _dig_id(v)
+                if got:
+                    return got
+        return None
+
+    _new_tab = _dig_id(nav)
+    if _new_tab:
+        # Creating a tab does not make it the tab the extension scripts.
+        # Without this switch every read lands on chrome://newtab and fails
+        # with "Cannot access a chrome:// URL".
+        _dispatch("BROWSER_TAB_SWITCH", {"target": _new_tab})
+        import time as _t
+        _t.sleep(1.0)
+
+    if not (nav.get("ok") or (nav.get("result") or {}).get("ok")):
+        nav2 = _dispatch("BROWSER_NAV", {"target": url}) or {}
+        if not (nav2.get("ok") or (nav2.get("result") or {}).get("ok")):
+            return {"content": [{"type": "text",
+                    "text": "photos_search: could not open a tab at %s" % url}]}
+
+    import time
     time.sleep(wait_sec)
-    # extract image urls
-    out = _dispatch("BROWSER_READ_IMAGES", {})
-    result = out.get("result", {})
-    # bridge wraps: result -> result -> final_state -> {count, images}
-    inner = result.get("result", result)
-    final_state = inner.get("final_state", inner)
-    images = final_state.get("images") or []
-    count = final_state.get("count", len(images))
+
+    # Google Photos renders thumbnails as CSS background-image on divs, not as
+    # <img> tags. A querySelectorAll('img') scan finds exactly one element: the
+    # 32px account avatar. Read computed background-image and keep elements big
+    # enough to be photographs rather than icons.
+    js = ("JSON.stringify(Array.from(document.querySelectorAll('div,a'))"
+          ".filter(function(e){var b=getComputedStyle(e).backgroundImage;"
+          "if(!b||b.indexOf('url(')!==0)return false;"
+          "if(e.offsetWidth<80||e.offsetHeight<80)return false;"
+          # Google serves its own UI chrome (empty-state art, spinners) from
+          # gstatic/social/photosui. Those are not photographs and must never
+          # be counted as results.
+          "var u=b.slice(5,-2);"
+          "return u.indexOf('photos.fife.usercontent')>-1"
+          "||u.indexOf('googleusercontent.com')>-1;})"
+          ".map(function(e){var b=getComputedStyle(e).backgroundImage;"
+          "return {url:b.slice(5,-2),w:e.offsetWidth,h:e.offsetHeight};}))")
+    out = _dispatch("BROWSER_JS", {"target": js}) or {}
+
+    r1 = out.get("result") or {}
+    r2 = (r1.get("result") if isinstance(r1, dict) else None) or r1
+    val = r2.get("result") if isinstance(r2, dict) else r2
+    if isinstance(val, dict):
+        val = val.get("result", val)
+
+    images = []
+    if isinstance(val, str):
+        try:
+            images = json.loads(val)
+        except Exception:
+            images = []
+    elif isinstance(val, list):
+        images = val
+
     if not images:
-        raw = json.dumps(out)[:800]
-        return {
-            "content": [
-                {
-                    "type": "text",
-                    "text": f"photos_search '{query}': 0 images found. raw={raw}",
-                }
-            ]
-        }
-    lines = [f"photos_search '{query}' at {url} -> {count} images found:"]
-    for i, img in enumerate(images[:40]):
-        lines.append(
-            f"  [{i}] {img.get('url', '')} ({img.get('w', 0)}x{img.get('h', 0)})"
-        )
+        # say WHY, not just "0 found" - signed out and empty look identical
+        title_js = "document.title"
+        try:
+            t = _dispatch("BROWSER_JS", {"target": title_js}) or {}
+            tr = t.get("result") or {}
+            inner = (tr.get("result") if isinstance(tr, dict) else None) or tr
+            title = inner.get("result") if isinstance(inner, dict) else inner
+        except Exception:
+            title = "?"
+        signed_out = any(k in str(title).lower() for k in ("sign in", "signin", "accounts"))
+        return {"content": [{"type": "text", "text":
+            "photos_search '%s': 0 images.\n  url   : %s\n  title : %s\n  %s"
+            % (query, url, title,
+               "NOT SIGNED IN - sign into Google Photos in that browser, then retry"
+               if signed_out else
+               "page loaded but no images matched - the query may have no results")}]}
+
+    # Google returns the SAME photo once per rendered size (=w206-h275,
+    # =w127-h275, =s225-no ...). Left alone, a 5-photo month reads as 8 or 12
+    # results. Fold on the URL base and keep the largest rendering of each.
+    best = {}
+    for img in images:
+        u = str(img.get("url") or "")
+        if not u:
+            continue
+        base = u.split("=")[0]
+        area = int(img.get("w") or 0) * int(img.get("h") or 0)
+        prev = best.get(base)
+        if prev is None or area > prev[0]:
+            best[base] = (area, img)
+
+    uniq = [v[1] for v in sorted(best.values(), key=lambda t: -t[0])]
+    folded = len(images) - len(uniq)
+
+    lines = ["photos_search '%s' -> %d photo%s"
+             % (query, len(uniq), "" if len(uniq) == 1 else "s")]
+    if folded:
+        lines.append("  (%d size-duplicate%s folded)" % (folded, "" if folded == 1 else "s"))
+    lines.append("  page: %s" % url)
+    for i, img in enumerate(uniq[:40]):
+        lines.append("  [%d] %sx%s  %s" % (i, img.get("w", 0), img.get("h", 0),
+                                           img.get("url", "")))
     return {"content": [{"type": "text", "text": "\n".join(lines)}]}
 
 
