@@ -877,8 +877,18 @@ for _i, _a in enumerate(sys.argv[1:]):
         _profile_arg = _a.split("=", 1)[1]
         break
 
+# Agent-pane mode (agent_pane.py): a second Sensei that Tahuti talks to. Its
+# profile comes from the environment and is never made the sticky default.
+_AGENT_PANE = bool(os.environ.get("MASTER_AI_AGENT_DIR"))
+_env_profile = os.environ.get("MASTER_AI_PROFILE", "").strip()
+
 _PROFILE_NAME = ""
-if _profile_arg:
+if _env_profile and not _profile_arg:
+    _PROFILE_NAME = _env_profile
+    (Path.home() / ".master_ai_profiles" / _PROFILE_NAME).mkdir(
+        parents=True, exist_ok=True
+    )
+elif _profile_arg:
     # Explicit flag: authoritative, creates the profile if it's new, and
     # persists as the sticky default for future plain `sensei` launches --
     # same convention as MODE_FILE below ("persists last-selected mode
@@ -956,6 +966,17 @@ LAST_CREATED_FILE = _pfile("last_created")
 LAST_ACTION_FILE = _pfile("last_action.json")
 HINTS_FILE = _pfile("hints_off")
 TUTORIAL_FILE = _pfile("tutorial_done")
+
+
+if _AGENT_PANE:
+    import agent_pane
+
+    # Its own mode and restart notes, so it can never change or consume the
+    # main Sensei's. It speaks through Tahuti, not its own voice.
+    MODE_FILE = _PROFILE_ROOT / "mode"
+    RESUME_FLAG = _PROFILE_ROOT / "resume"
+    _RELOAD_CARRY_FILE = _PROFILE_ROOT / "reload_carry"
+    TTS_ENABLED = False
 
 
 def _local_request_timeout(default: int = 600) -> Any:
@@ -8646,6 +8667,8 @@ def _aria_voice_settings() -> None:
 
 
 def speak(text: str) -> Any:
+    if _AGENT_PANE:
+        return None
     if not text:
         return
     # Strip directives and code blocks — not useful to hear
@@ -12699,12 +12722,22 @@ def _safe_choice(
     # permissions_wizard and confirm_create. Restored, not cleared, on exit,
     # so an enclosing decorated confirm keeps its flag.
     had_confirm = _AWAITING_CONFIRM.is_set()
+    close_card = None
     try:
         _AWAITING_CONFIRM.set()
         _AWAITING_CHOICE.set()
         _CHOICE_STATE = {"codes": codes, "aliases": al}
+        if _AGENT_PANE:
+            words = {str(d).split()[0]: str(c) for c, _s, d in options or () if d}
+            if "Yes" in words and "No" in words:
+                close_card = agent_pane.approval_card(
+                    str(audit_cmd or prompt).strip(),
+                    lambda ok: _CONFIRM_IQ.put(words["Yes" if ok else "No"]),
+                )
         return _safe_input(prompt, audit_cmd=audit_cmd)
     finally:
+        if close_card:
+            close_card()
         _CHOICE_STATE = {"codes": {}, "aliases": {}}
         _AWAITING_CHOICE.clear()
         if not had_confirm:
@@ -13417,12 +13450,57 @@ def _split_run_policy(cmd: Any, visual_requested: bool = False) -> tuple:
     return dispatch._split_run_policy(cmd, visual_requested)
 
 
+_SSH_OPTS_WITH_VALUE = frozenset("bcDEeFIiJLlmOopQRSWw")
+
+
+def _is_unattended_ssh(cmd: str) -> bool:
+    """ssh that runs one remote command and can never stop to ask for anything,
+    so its output can be captured like any other command's."""
+    try:
+        words = shlex.split(cmd)
+    except ValueError:
+        return False
+    if not words or words[0] != "ssh":
+        return False
+    batch, rest = False, words[1:]
+    while rest and rest[0].startswith("-"):
+        flag = rest.pop(0)
+        if "t" in flag[1:2]:
+            return False
+        value = flag[2:]
+        if flag[1:2] and flag[1] in _SSH_OPTS_WITH_VALUE and not value and rest:
+            value = rest.pop(0)
+        if flag[1:2] == "o" and value.replace(" ", "").lower() == "batchmode=yes":
+            batch = True
+    return batch and len(rest) >= 2  # destination, then the remote command
+
+
+def _agent_repeat_blocked(kind: str, cmd: str) -> bool:
+    """Headless agent: never keep putting the same command in front of the user."""
+    if not _AGENT_PANE:
+        return False
+    import agent_pane
+
+    refusal = agent_pane.repeat_refusal(cmd)
+    if refusal is None:
+        return False
+    why, cut_off = refusal
+    print(_pill("BLOCKED", f"{D}{why[:70]}{X}"))
+    _audit(f"{kind.upper()}-REPEAT", cmd)
+    _record_blocked_action(kind, cmd, why, f"{kind.upper()}-REPEAT")
+    if cut_off:
+        _INTERRUPT_EVENT.set()
+    return True
+
+
 def _looks_interactive_run(cmd: Any) -> Any:
     low = (cmd or "").strip().lower()
     if not low:
         return False
     if any(f"| {w}" in low or f"|{w}" in low for w in ("less", "more", "tail -f")):
         return True
+    if _is_unattended_ssh(cmd.strip()):
+        return False
     if _is_visual_command_part(cmd, visual_requested=False):
         return True
     try:
@@ -14861,6 +14939,9 @@ def confirm_run(cmd: str) -> Any:
         _audit("RUNTERM-REDIRECT", cmd)
         return confirm_runterm(cmd)
 
+    if _agent_repeat_blocked("run", cmd):
+        return None
+
     blocked_issue = _blocked_shell_issue(cmd)
     if blocked_issue:
         print(_pill("BLOCKED", f"{D}{blocked_issue}: {cmd[:60]}{X}"))
@@ -15093,6 +15174,14 @@ def confirm_runterm(cmd: str) -> Any:
         print(_pill("BLOCKED", f"{D}{policy_issue}{X}"))
         log(f"POLICY-RUNTERM-BLOCK: {policy_issue}: {cmd}")
         _record_blocked_action("runterm", cmd, policy_issue, "POLICY-RUNTERM-BLOCK")
+        return None
+
+    # Nobody watches a window the headless agent opens, and its output never
+    # comes back: run anything that can be captured as an ordinary command.
+    if _AGENT_PANE and not _looks_interactive_run(cmd):
+        return confirm_run(cmd)
+
+    if _agent_repeat_blocked("runterm", cmd):
         return None
 
     desktop_argv = _desktop_launch_from_command(cmd)
@@ -18382,6 +18471,17 @@ def main() -> None:
 
     history = []
     globals()["GLOBAL_HISTORY"] = history
+    if _AGENT_PANE:
+        agent_pane.restore(history)
+
+        def _agent_cancel() -> None:
+            _INTERRUPT_EVENT.set()
+            if _AWAITING_CONFIRM.is_set():
+                _CONFIRM_IQ.put("n")  # never approves
+
+        agent_pane.start(
+            history, lambda: globals().get("_TUI_INPUT_QUEUE"), _agent_cancel
+        )
 
     # A brand-new chat with no prior content has no label. If a stale label is
     # left over, clear it so the bottom rule only shows the chat ID.
@@ -18637,6 +18737,8 @@ def main() -> None:
                 _SENSEI_APP.set_label(load_thread_label())
                 _SENSEI_APP.set_chat_id(SESSION_TS)
             _aoe_status("idle")  # about to block for the next prompt
+            if _AGENT_PANE:
+                agent_pane.idle(history)
             try:
                 _lbl = load_thread_label()
                 if _SENSEI_APP is None:
@@ -18661,6 +18763,9 @@ def main() -> None:
                     stop_idle_tips()
             if _SENSEI_APP is None:
                 print_thread_box_bottom()
+
+        if _AGENT_PANE:
+            agent_pane.busy()
 
         if not cmd:
             continue

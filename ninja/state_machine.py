@@ -394,6 +394,21 @@ def _build_css_active(theme: Theme) -> bytes:
     return (base + tail).encode("utf-8")
 
 
+_STOP_SCRIPT = Path.home() / "ai-controller" / "scripts" / "tahuti_stop.py"
+
+
+def stop_agent_work(script: Path = _STOP_SCRIPT) -> bool:
+    """The card's STOP button: this window never has keyboard focus, so a tap
+    stands in for Ctrl+C."""
+    import subprocess as _sp
+    import sys as _sys
+
+    if not script.exists():
+        return False
+    _sp.Popen([_sys.executable, str(script)], start_new_session=True)
+    return True
+
+
 class ThootieOverlay:
     """Floating professional avatar — perpetual hover, spawn-from-avatar cards."""
 
@@ -492,7 +507,14 @@ class ThootieOverlay:
         self._title_label = Gtk.Label(label=f"{self._agent.upper()} RUN CARD")
         self._title_label.set_name("title")
         self._title_label.set_xalign(0.0)
-        self._right.pack_start(self._title_label, False, False, 0)
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        header.pack_start(self._title_label, True, True, 0)
+        self._stop_button = Gtk.Button(label="■ STOP")
+        self._stop_button.set_can_focus(False)
+        self._stop_button.set_size_request(96, 40)  # big enough to tap
+        self._stop_button.connect("clicked", lambda _b: stop_agent_work())
+        header.pack_end(self._stop_button, False, False, 0)
+        self._right.pack_start(header, False, False, 0)
 
         self._card_label = Gtk.Label(label="")
         self._card_label.set_name("card")
@@ -519,6 +541,9 @@ class ThootieOverlay:
         self._target_index = self._waypoint_index
         self._pos: list[float] = [0.0, 0.0]
         self._user_pos: tuple[int, int] | None = _load_user_anchor()
+        # Declared only: the drift tick creates them on its first pass.
+        self._last_win_x: float
+        self._last_win_y: float
         self._pulse_on = False
         self._clickthrough = True
         self._active = False
@@ -770,7 +795,9 @@ class ThootieOverlay:
         self._button_box.set_no_show_all(False)
         self._button_box.show_all()
 
-    def present_approval(self, timeout: int | None = 120) -> str:
+    def present_approval(
+        self, timeout: int | None = 120, labels: dict[str, str] | None = None
+    ) -> str:
         if self._approval_loop is not None:
             return "deny"
         self._approval_verdict = None
@@ -782,7 +809,7 @@ class ThootieOverlay:
             else:
                 self._finish_confirm(key)
 
-        self.add_approval_buttons(callback=on_verdict)
+        self.add_approval_buttons(labels, callback=on_verdict)
         self._set_active(True)
         self.machine.set_state(
             ThootieState.APPROVAL_PRESENTED,
@@ -851,6 +878,8 @@ class ThootieOverlay:
     def _on_drag_begin(self, _w, event) -> bool:
         """Draggable card (2026-10-31): like the slide keyboard. Button
         presses on approval buttons are consumed first, so clicks work."""
+        if event.button != 1:
+            return False
         try:
             x, y = self._win.get_position()
             self._drag = (event.x_root - x, event.y_root - y)
@@ -870,14 +899,21 @@ class ThootieOverlay:
         return False
 
     def _on_drag_end(self, _w, _event) -> bool:
+        if not self._drag:
+            return False
         self._drag = None
-        w, h = self._win.get_size()
-        self._clamp_on_screen(w, h)
         try:
-            x, y = self._win.get_position()
-            self._user_pos = (int(x), int(y))
+            # From the pointer-tracked position: the window manager may not have
+            # reported the last move back yet.
+            w, h = self._win.get_size()
+            screen = self._win.get_screen()
+            x = int(max(0, min(self._pos[0], screen.get_width() - w)))
+            y = int(max(0, min(self._pos[1], screen.get_height() - h)))
+            self._win.move(x, y)
+            self._user_pos = (x, y)
             self._pos = [float(x), float(y)]
-            _save_user_anchor(int(x), int(y))
+            self._last_win_x, self._last_win_y = x, y
+            _save_user_anchor(x, y)
         except Exception:
             pass
         return False
@@ -998,6 +1034,11 @@ class ThootieOverlay:
             self._avatar_scale = base_scale + scale_mod
             self._avatar_angle = base_tilt + tilt_mod
 
+        # While the operator is holding it, the pointer alone places the window.
+        if self._drag:
+            self._avatar.queue_draw()
+            return True
+
         # --- ONE motion authority: compose final desired position, then cap delta ---
         base_x, base_y = _resolve_base(
             self._user_pos, self._waypoint_px(self._waypoint_index)
@@ -1015,8 +1056,10 @@ class ThootieOverlay:
             des_x = nx + bob_x + sx
             des_y = ny + bob_y + sy
         else:
-            des_x = base_x + bob_x + sx
-            des_y = base_y + bob_y + sy
+            # The window holds still so it can be grabbed; the face does the
+            # breathing. Only a denial shake moves it.
+            des_x = base_x + sx
+            des_y = base_y + sy
             self._pos = [base_x, base_y]
 
         # Cap total displacement per tick to few px

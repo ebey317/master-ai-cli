@@ -47,6 +47,7 @@ def ask_avatar_approval(
     agent: str = "ninja",
     *,
     timeout: int | None = DEFAULT_TIMEOUT,
+    labels: dict[str, str] | None = None,
 ) -> str:
     """Show approval card spawned FROM avatar, same window family.
 
@@ -72,7 +73,8 @@ def ask_avatar_approval(
         # present_approval triggers _set_active(True) which starts spawn anim
         # Tahuti's --ask is an interactive human gate; wait for a decision.
         verdict = overlay.present_approval(
-            timeout=None if agent == "tahuti" else timeout
+            timeout=None if agent == "tahuti" else timeout,
+            **({"labels": labels} if labels else {}),
         )
         overlay.park_idle()
         return verdict
@@ -118,8 +120,10 @@ def _read_card(argv: list[str]) -> str:
 def _ask_cli(argv: list[str]) -> int:
     if "DISPLAY" not in os.environ:
         os.environ["DISPLAY"] = ":0"
-    card = _read_card(argv)
-    print(ask_avatar_approval(card, agent="tahuti"))
+    once = "--once" in argv
+    card = _read_card([a for a in argv if a != "--once"])
+    labels = {"once": "Approve once", "deny": "Deny"} if once else None
+    print(ask_avatar_approval(card, agent="tahuti", labels=labels))
     return 0
 
 

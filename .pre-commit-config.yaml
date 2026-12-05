@@ -61,7 +61,7 @@ repos:
         # Replaces the mirror hook (one source of truth for the tool
         # version -- mypy==1.10.0 is pinned in the dev extra, matching the
         # rev this hook used).
-        entry: python tools/mypy_gate.py
+        entry: python3 tools/mypy_gate.py
         language: system
         types: [python]
         require_serial: true

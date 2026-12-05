@@ -834,7 +834,8 @@ class SenseiApp:
             # required; terminal copy still works via Shift+click in most
             # emulators when mouse reporting is active.
             mouse_support=os.environ.get("SENSEI_MOUSE", "1") != "0",
-            refresh_interval=0.25,
+            # Tahuti's headless agent sits unwatched: redraw it far less often.
+            refresh_interval=2.0 if os.environ.get("MASTER_AI_AGENT_DIR") else 0.25,
             style=self._build_style("plan"),
             # Force 24-bit truecolor so hex values like #ef4444 / #dc143c
             # render exactly instead of being quantized to the nearest of
