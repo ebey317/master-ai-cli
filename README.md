@@ -131,6 +131,14 @@ master-ai
 sensei
 ```
 
+### Long jobs
+
+A single request can run up to 300 tool steps (set `MASTER_AI_MAX_STEPS` to
+change it), with a 3 hour limit (`MASTER_AI_MAX_JOB_MINUTES`). When the
+conversation fills up, older tool output is trimmed and the job carries on. If
+the model returns nothing it is retried with growing waits, and a job that
+repeats the same action with the same result is stopped.
+
 For headless / CI / delegation:
 
 ```bash

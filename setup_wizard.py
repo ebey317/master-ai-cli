@@ -196,32 +196,42 @@ def _write_keys(keys: dict) -> None:
     keychain, update it in place (KEY=VALUE, preserving other lines/
     comments) instead of replacing the symlink with a JSON blob — that
     would orphan it from every other consumer (CLAF, keychain.sh)."""
-    target = KEYS_FILE.resolve() if KEYS_FILE.is_symlink() else KEYS_FILE
-    existing_text = target.read_text() if target.exists() else ""
-    is_kv = bool(existing_text.strip()) and not existing_text.lstrip().startswith("{")
+    try:
+        target = KEYS_FILE.resolve() if KEYS_FILE.is_symlink() else KEYS_FILE
+        existing_text = target.read_text() if target.exists() else ""
+        is_kv = bool(existing_text.strip()) and not existing_text.lstrip().startswith(
+            "{"
+        )
 
-    if is_kv or (target != KEYS_FILE and not existing_text.strip()):
-        lines = existing_text.splitlines()
-        seen = set()
-        for i, line in enumerate(lines):
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#") or "=" not in stripped:
-                continue
-            name = stripped.split("=", 1)[0].strip()
+        if is_kv or (target != KEYS_FILE and not existing_text.strip()):
+            lines = existing_text.splitlines()
+            seen = set()
+            for i, line in enumerate(lines):
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#") or "=" not in stripped:
+                    continue
+                name = stripped.split("=", 1)[0].strip()
+                for short, val in keys.items():
+                    if _CANONICAL_NAME.get(short) == name:
+                        lines[i] = f"{name}={val}"
+                        seen.add(short)
             for short, val in keys.items():
-                if _CANONICAL_NAME.get(short) == name:
-                    lines[i] = f"{name}={val}"
-                    seen.add(short)
-        for short, val in keys.items():
-            if short in seen:
-                continue
-            canonical = _CANONICAL_NAME.get(short)
-            if canonical:
-                lines.append(f"{canonical}={val}")
-        target.write_text("\n".join(lines) + "\n")
-    else:
-        target.write_text(json.dumps(keys, indent=2) + "\n")
-    os.chmod(target, 0o600)
+                if short in seen:
+                    continue
+                canonical = _CANONICAL_NAME.get(short)
+                if canonical:
+                    lines.append(f"{canonical}={val}")
+            target.write_text("\n".join(lines) + "\n")
+        else:
+            target.write_text(json.dumps(keys, indent=2) + "\n")
+        os.chmod(target, 0o600)
+    except OSError as e:
+        _print(f"{C['red']}✗ Could not save keys to {KEYS_FILE}: {e}{C['reset']}")
+        _print(
+            f"{C['yellow']}  Next step: check that {KEYS_FILE.parent} exists and is writable,"
+            f" then run: master-ai --setup{C['reset']}"
+        )
+        raise
 
 
 def _load_keys() -> dict:
@@ -293,13 +303,21 @@ def _manual_key_collection(keys: dict) -> dict:
         if keys.get(PROVIDERS[pid]["key_name"]):
             _print(f"{C['green']}  ✓ {pid} already configured{C['reset']}")
     while True:
-        key = getpass.getpass("  Paste a key (hidden, Enter to finish): ").strip()
+        try:
+            key = getpass.getpass("  Paste a key (hidden, Enter to finish): ").strip()
+        except (KeyboardInterrupt, EOFError):
+            _print(f"\n{C['yellow']}  Finished key entry.{C['reset']}")
+            break
         if not key:
             break
         provider = _detect_provider(key)
         if not provider:
             _print(
                 f"{C['yellow']}  ? couldn't identify this key's provider from its prefix — skipped{C['reset']}"
+            )
+            _print(
+                f"{C['dim']}  Next step: check the key prefix matches a known provider"
+                f" (sk-or-v1-, gsk_, AIzaSy, sk-ant-, etc.) or paste it manually later.{C['reset']}"
             )
             continue
         keys[provider] = key
@@ -319,17 +337,28 @@ def _setup_openrouter(keys: dict) -> dict:
     _print(
         f"{C['dim']}Get a free key at https://openrouter.ai/settings/keys{C['reset']}"
     )
-    key = getpass.getpass(
-        "  Paste OpenRouter API key (hidden, Enter to skip): "
-    ).strip()
+    try:
+        key = getpass.getpass(
+            "  Paste OpenRouter API key (hidden, Enter to skip): "
+        ).strip()
+    except (KeyboardInterrupt, EOFError):
+        _print(
+            f"\n{C['yellow']}  Skipped OpenRouter. Run 'master-ai --setup' later to add it.{C['reset']}"
+        )
+        return keys
     if key and key.startswith("sk-or-v1-"):
         keys["openrouter"] = key
         _print(f"{C['green']}  ✓ OpenRouter added{C['reset']}")
     elif key:
         _print(
-            f"{C['yellow']}  ? key doesn't look like sk-or-v1- — saved anyway, verify it works{C['reset']}"
+            f"{C['yellow']}  ? key doesn't look like sk-or-v1- — saved anyway."
+            f" If it doesn't work, get a new key at https://openrouter.ai/settings/keys{C['reset']}"
         )
         keys["openrouter"] = key
+    else:
+        _print(
+            f"{C['dim']}Skipping OpenRouter — you can add a key later with: master-ai --setup{C['reset']}"
+        )
     return keys
 
 
@@ -341,15 +370,28 @@ def _setup_telegram(keys: dict) -> dict:
         f"{C['dim']}2. Send your new bot one message so it can message you back.{C['reset']}"
     )
     _print(f"{C['dim']}3. Paste the bot token BotFather gives you.{C['reset']}")
-    token = getpass.getpass("  Bot token (hidden, Enter to skip): ").strip()
+    try:
+        token = getpass.getpass("  Bot token (hidden, Enter to skip): ").strip()
+    except (KeyboardInterrupt, EOFError):
+        _print(
+            f"\n{C['yellow']}  Skipped Telegram. Run 'master-ai --setup' later to add it.{C['reset']}"
+        )
+        return keys
     if token:
         if not token.count(":") == 1 or not token.split(":")[0].isdigit():
             _print(
-                f"{C['yellow']}  ? token usually looks like 123456:ABC... — saved anyway{C['reset']}"
+                f"{C['yellow']}  ? token usually looks like 123456:ABC..."
+                f" — saved anyway, but it may not work. Get a fresh token from @BotFather.{C['reset']}"
             )
         keys["telegram"] = token
         _print(f"{C['green']}  ✓ Telegram bot token added{C['reset']}")
-        chat_id = _input("  Default chat ID (Enter to skip): ").strip()
+        try:
+            chat_id = _input("  Default chat ID (Enter to skip): ").strip()
+        except (KeyboardInterrupt, EOFError):
+            _print(
+                f"\n{C['yellow']}  Skipped chat ID. You can set it per message later.{C['reset']}"
+            )
+            return keys
         if chat_id:
             keys["telegram_chat_id"] = chat_id
             _print(
@@ -532,7 +574,13 @@ def run_setup_if_first_run() -> None:
         _print(
             f"{C['dim']}The token is hidden when typed and is only used during this setup session.{C['reset']}"
         )
-        token = getpass.getpass("Paste GitHub token (hidden): ").strip()
+        try:
+            token = getpass.getpass("Paste GitHub token (hidden): ").strip()
+        except (KeyboardInterrupt, EOFError):
+            _print(
+                f"\n{C['yellow']}Skipped GitHub token. Switching to manual setup.{C['reset']}"
+            )
+            token = ""
 
     if token:
         keys = _interactive_github_setup(token)
@@ -563,7 +611,13 @@ def run_setup_explicit() -> None:
     )
     if use_github:
         if not token:
-            token = getpass.getpass("Paste GitHub token (hidden): ").strip()
+            try:
+                token = getpass.getpass("Paste GitHub token (hidden): ").strip()
+            except (KeyboardInterrupt, EOFError):
+                _print(
+                    f"\n{C['yellow']}Skipped GitHub token. Using manual setup.{C['reset']}"
+                )
+                token = ""
         if token:
             _interactive_github_setup(token)
         else:

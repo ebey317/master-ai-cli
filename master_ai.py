@@ -6358,16 +6358,45 @@ def _opencode_go_key() -> Any:
     return ""
 
 
+def _is_usable_go_model(model_id: str) -> bool:
+    """Return True if an OpenCode Go model id is worth showing in the picker.
+
+    Hides non-chat ids (embeddings, *-decision*, jev-*) and ids containing
+    "contributor" (blocked: they train on request data). Measured today:
+    those fail, the rest answer.
+    """
+    low = model_id.lower()
+    if "embedding" in low:
+        return False
+    if "-decision" in low:
+        return False
+    if low == "jev" or low.startswith("jev-"):
+        return False
+    if "contributor" in low:
+        return False
+    return True
+
+
+def _filter_go_models(models: list[str]) -> list[str]:
+    """Apply usable-model filtering to a list of OpenCode Go model ids."""
+    return sorted(m for m in models if _is_usable_go_model(m))
+
+
 def _opencode_go_model_catalog() -> Any:
     """Live model list from https://opencode.ai/zen/go/v1/models, cached to
-    disk for a day (public endpoint — works with or without the key)."""
+    disk for a day (public endpoint — works with or without the key).
+
+    Non-chat ids (embeddings, *-decision*, jev-*) and "contributor" ids
+    are filtered out everywhere they appear — live results and stale cache
+    alike — so the picker never shows models that can't answer.
+    """
     import time as _time
 
     def _read_cache() -> None:
         try:
             _d = json.loads(_OPENCODE_GO_MODELS_CACHE.read_text())
             if _time.time() - float(_d.get("ts", 0)) < _OPENCODE_GO_MODELS_TTL:
-                return [str(_m) for _m in _d.get("models", [])]
+                return _filter_go_models([str(_m) for _m in _d.get("models", [])])
         except Exception:
             pass
         return None
@@ -6396,18 +6425,22 @@ def _opencode_go_model_catalog() -> Any:
         )
         with urllib.request.urlopen(_req, timeout=30) as _resp:
             _data = json.loads(_resp.read())
-        _models = sorted(str(_m.get("id")) for _m in _data.get("data", []))
+        _models = _filter_go_models(
+            sorted(str(_m.get("id")) for _m in _data.get("data", []))
+        )
         if _models:
             _write_cache(_models)
         return _models
     except Exception:
         try:
-            return [
-                str(_m)
-                for _m in json.loads(_OPENCODE_GO_MODELS_CACHE.read_text()).get(
-                    "models", []
-                )
-            ]
+            return _filter_go_models(
+                [
+                    str(_m)
+                    for _m in json.loads(_OPENCODE_GO_MODELS_CACHE.read_text()).get(
+                        "models", []
+                    )
+                ]
+            )
         except Exception:
             return []
 
@@ -11755,12 +11788,201 @@ def _save_hidden_help_sections(hidden: set) -> None:
 
 def show_help() -> Any:
     """Paginated help. Returns None if user quit, or a string if user
-    typed a question mid-help (caller should treat it as a new message)."""
+    typed a question mid-help (caller should treat it as a new message).
+
+    Commands are grouped by what a person wants to do — talking to AI,
+    managing tasks, memory, git, sessions, system — so the list is
+    scannable instead of one long alphabetical dump. Every entry is one
+    line and fits within 80 columns. No command is removed or renamed.
+    """
     hidden = _load_hidden_help_sections()
     all_sections = [
-        # 2026-10-22: exhaustive A–Z reference rendered from the command
-        # registry — the same source the / palette and hub use, so the
-        # three surfaces can never drift apart again.
+        # ── PURPOSE-BASED SECTIONS (first — what people actually want) ──
+        (
+            "GETTING STARTED",
+            [
+                ("activity", "show recent jobs and their status"),
+                ("activity cancel", "stop the job that is running"),
+                ("help", "show this card"),
+                ("help hide <name>", "hide a page (e.g. 'help hide SCROLL')"),
+                ("help reset", "show every page again"),
+                ("help show <name>", "bring back a hidden page"),
+                ("tutorial", "replay the feature walkthrough"),
+                ("tour", "open the feature walkthrough"),
+                ("new", "full session reset + engine restart"),
+                ("clear", "full session reset (synonym for new)"),
+                ("restart", "restart Sensei"),
+            ],
+        ),
+        (
+            "TALKING TO AI",
+            [
+                ("model", "open model picker — grouped local/key-backed"),
+                ("model local", "select the one primary Master AI brain"),
+                ("model stats", "show individual model usage/health"),
+                ("model auto", "back to smart auto-routing"),
+                ("search <query>", "force web search, show results"),
+                ("reason: <question>", "quick deep answer — DeepSeek if available"),
+                ("max: <question>", "strongest reasoning — self-critique loop"),
+                ("agent: <task>", "task loop — plan / execute / critique"),
+                ("mode plan", "concrete plan first (default — no execution)"),
+                ("mode review", "ask before every command"),
+                ("mode auto", "commands run without asking"),
+                ("mode local", "local-only routing"),
+                ("mode connected", "cloud-first routing"),
+                ("go / cancel", "execute or discard a pending plan"),
+                ("mesh", "LAN mesh agents — ask / status"),
+            ],
+        ),
+        (
+            "MANAGING TASKS",
+            [
+                ("task add <text>", "add a task to your persistent list"),
+                ("task list / tasks", "show all tasks with status"),
+                ("task done <n>", "mark task #n as done"),
+                ("task <n>", "toggle task #n done/undone"),
+                ("task clear", "wipe all tasks"),
+                ("cancel", "cancel pending plan"),
+                ("only", "make Sensei the only tmux pane"),
+            ],
+        ),
+        (
+            "MEMORY & PROJECTS",
+            [
+                ("remember: <fact>", "teach AI a fact"),
+                ("forget: <word>", "remove matching facts"),
+                ("memory", "show all stored facts"),
+                ("project <path>", "set active project — scans files, injects context"),
+                ("project", "show active project"),
+                ("projects", "project picker"),
+            ],
+        ),
+        (
+            "WORKING WITH FILES",
+            [
+                ("read <path>", "read a file into the conversation"),
+                ("image: <prompt>", "generate an image from a prompt"),
+                ("image latest", "show latest generated image"),
+                ("image status", "fetch/show an image job result"),
+                ("dl <url>", "download a file"),
+                ("gdrive", "Google Drive helper"),
+            ],
+        ),
+        (
+            "GIT",
+            [
+                ("git / git status", "show status + last 5 commits"),
+                ("git diff", "show diff stat vs HEAD"),
+                ("git log", "last 10 commits"),
+                ("git commit <msg>", "stage all + commit with message"),
+                ("git <any>", "run any git command (with confirm)"),
+            ],
+        ),
+        (
+            "SESSIONS",
+            [
+                ("save session", "save full chat + auto-generate summary now"),
+                ("compact", "save + summarize + restart with compacted history"),
+                ("compress", "alias for compact — same save + summarize + restart"),
+                ("load summary", "inject last session summary into context"),
+                ("load session", "inject full last session transcript"),
+                ("sessions list", "list saved sessions by date + summary preview"),
+                ("sessions resume <N>", "inject a specific past session by number"),
+                ("clear history", "wipe conversation context"),
+                ("clear chats", "clear saved chats"),
+            ],
+        ),
+        (
+            "SYSTEM & SETTINGS",
+            [
+                ("keys", "show API key status"),
+                ("perms", "re-run permissions wizard"),
+                ("doctor", "live health card: services, URLs, mode, mouse, task"),
+                ("standards", "agent-readiness gap report"),
+                ("kick", "force-restart via supervisor (engine stuck)"),
+                ("hub", "open full command menu"),
+                ("preview", "open latest preview"),
+                ("log", "show log path"),
+                ("master update", "update Master AI safely"),
+                ("update", "update Master AI safely"),
+                ("refresh", "soft reload"),
+                ("slideshow", "open slideshow"),
+                ("tips", "show practical command tips"),
+                ("transcript", "save transcript"),
+                ("mouse status", "show mouse mode"),
+                ("privacy status", "show privacy state for this turn"),
+                ("reasoning status", "show reasoning depth and lanes"),
+                ("router stats", "routing stats per model — hits, misses, latency"),
+                ("stats", "observability rollup: routes, models, blocked, harvest"),
+                ("cache", "show response cache stats"),
+                ("commands", "print the full alphabetical command list"),
+                ("approved", "show auto-approved command list"),
+                ("few_shot status", "show few-shot toggle state"),
+                ("hints status", "show hint status"),
+                ("autotips", "automatic tips"),
+                ("cache status", "cache status"),
+                ("chats", "browse saved chats"),
+                ("clean", "open Sensei Clean dashboard"),
+                ("apps", "app tools"),
+                ("e", "edit thread label"),
+            ],
+        ),
+        (
+            "VOICE",
+            [
+                ("v", "record voice (5 sec)"),
+                ("r <secs>", "record for N seconds"),
+                ("tts on", "enable voice replies"),
+                ("tts off", "disable voice replies"),
+            ],
+        ),
+        (
+            "NAVIGATION",
+            [
+                ("up", "scroll up one page"),
+                ("down", "scroll down one page"),
+                ("top", "jump to the beginning"),
+                ("bottom", "jump to latest"),
+                ("PageUp", "scroll up one visible page"),
+                ("PageDown", "scroll down one visible page"),
+                ("↑ / ↓", "scroll command history"),
+                ("← →", "move cursor within line"),
+                ("copy", "copy last AI reply to clipboard"),
+                ("mouse local", "terminal drag-select/right-click copy"),
+                ("mouse remote", "phone/RustDesk scrolling and taps"),
+                ("last", "show last reply"),
+            ],
+        ),
+        (
+            "CONTROLS",
+            [
+                ("controls", "show the full Sensei/Pupil control map"),
+                ("Sensei", "terminal/TUI: tmux, prompt_toolkit, terminal copy"),
+                ("Pupil", "browser/web: HTML focus, right-click, touch, copy/paste"),
+                ("Ctrl+Shift+C/V", "terminal copy/paste; Sensei should not steal it"),
+                ("Shift+Insert", "terminal paste fallback where supported"),
+                ("Pupil Ctrl+C/V", "native browser copy/paste"),
+                ("Pupil Tab order", "native browser focus order and visible focus"),
+            ],
+        ),
+        (
+            "RECOVERY",
+            [
+                ("doctor", "live health card: services, URLs, mode, mouse, task"),
+                ("standards", "agent-readiness gap report"),
+                ("new", "full session reset + engine restart"),
+                ("clear", "full session reset + engine restart (synonym for new)"),
+                ("kick", "force-restart via supervisor (engine stuck)"),
+                ("~/scripts/master_ai_kick.sh", "from any shell: rebuild tmux session"),
+            ],
+        ),
+        (
+            "EXIT",
+            [
+                ("x", "exit Master AI"),
+            ],
+        ),
+        # ── REFERENCE (last — exhaustive, alphabetical) ──
         (
             "ALL COMMANDS (A–Z)",
             [
@@ -11794,130 +12016,6 @@ def show_help() -> Any:
                 ("← →", "move cursor within line"),
                 ("i <path>", "analyze an image file"),
                 ("dl <url>", "download a file"),
-            ],
-        ),
-        (
-            "AI ROUTING",
-            [
-                ("model", "open model picker — grouped local/key-backed"),
-                ("model local", "select the one primary Master AI brain"),
-                ("model stats", "show individual model usage/health"),
-                ("model auto", "back to smart auto-routing"),
-                ("search <query>", "force web search, show results"),
-                ("reason: <question>", "quick deep answer — DeepSeek if available"),
-                ("max: <question>", "strongest reasoning — self-critique loop"),
-                ("agent: <task>", "task loop — plan / execute / critique"),
-                ("mode plan", "concrete execution plan first (default — no execution)"),
-                ("mode review", "ask before every command (per-action confirm)"),
-                ("mode auto", "commands run without asking"),
-                ("mode local", "local-only routing"),
-                ("mode connected", "cloud-first routing"),
-                ("go  /  cancel", "execute or discard a pending plan"),
-            ],
-        ),
-        (
-            "MEMORY & CONTEXT",
-            [
-                ("remember: <fact>", "teach AI a fact"),
-                ("forget: <word>", "remove matching facts"),
-                ("memory", "show all stored facts"),
-                ("project <path>", "set active project — scans files, injects context"),
-                ("project", "show active project"),
-            ],
-        ),
-        (
-            "TASKS",
-            [
-                ("task add <text>", "add a task to your persistent list"),
-                ("task list / tasks", "show all tasks with status"),
-                ("task done <n>", "mark task #n as done"),
-                ("task <n>", "toggle task #n done/undone"),
-                ("task clear", "wipe all tasks"),
-            ],
-        ),
-        (
-            "GIT SHORTCUTS",
-            [
-                ("git / git status", "show status + last 5 commits"),
-                ("git diff", "show diff stat vs HEAD"),
-                ("git log", "last 10 commits"),
-                ("git commit <msg>", "stage all + commit with message"),
-                ("git <any>", "run any git command (with confirm)"),
-            ],
-        ),
-        (
-            "SESSIONS & CACHE",
-            [
-                ("save session", "save full chat + auto-generate summary now"),
-                (
-                    "compact",
-                    "save + summarize + restart with compacted history, on demand",
-                ),
-                ("compress", "alias for compact — same save + summarize + restart"),
-                ("load summary", "inject last session summary into context"),
-                ("load session", "inject full last session transcript"),
-                ("sessions list", "list saved sessions by date + summary preview"),
-                ("sessions resume <N>", "inject a specific past session by number"),
-                ("clear history", "wipe conversation context"),
-                ("activity", "show recent agent-loop activities and their status"),
-                ("activity cancel", "stop the currently running agent loop"),
-                ("cache", "show response cache stats"),
-                ("clear cache", "wipe cached responses"),
-                ("approved", "show auto-approved command list"),
-                ("clear approved", "wipe auto-approved list"),
-            ],
-        ),
-        (
-            "HOW TO SCROLL",
-            [
-                ("PageUp", "scroll up one visible page"),
-                ("PageDown", "scroll down one visible page"),
-                ("up", "scroll up one page"),
-                ("down", "scroll down one page"),
-                ("top", "jump to the beginning"),
-                ("bottom", "jump to latest"),
-                ("copy", "copy last AI reply to clipboard"),
-                ("mouse local", "terminal drag-select/right-click copy"),
-                ("mouse remote", "phone/RustDesk scrolling and taps"),
-            ],
-        ),
-        (
-            "CONTROLS",
-            [
-                ("controls", "show the full Sensei/Pupil control map"),
-                ("Sensei", "terminal/TUI: tmux, prompt_toolkit, terminal copy"),
-                ("Pupil", "browser/web: HTML focus, right-click, touch, copy/paste"),
-                ("Ctrl+Shift+C/V", "terminal copy/paste; Sensei should not steal it"),
-                ("Shift+Insert", "terminal paste fallback where supported"),
-                ("Pupil Ctrl+C/V", "native browser copy/paste"),
-                ("Pupil Tab order", "native browser focus order and visible focus"),
-            ],
-        ),
-        (
-            "RECOVERY",
-            [
-                ("doctor", "live health card: services, URLs, mode, mouse, task"),
-                ("standards", "agent-readiness gap report"),
-                ("new", "full session reset + engine restart"),
-                ("clear", "full session reset + engine restart (synonym for new)"),
-                ("kick", "force-restart via supervisor (engine stuck)"),
-                ("~/scripts/master_ai_kick.sh", "from any shell: rebuild tmux session"),
-            ],
-        ),
-        (
-            "SYSTEM",
-            [
-                ("keys", "show API key status"),
-                ("perms", "re-run permissions wizard"),
-                ("tts on / tts off", "toggle voice replies"),
-                ("hints on / off", "toggle contextual tips"),
-                ("tutorial", "replay the feature walkthrough"),
-                ("help", "show this card"),
-                ("controls", "show terminal + browser control standards"),
-                ("help hide <name>", "hide a slide (e.g. 'help hide SCROLL')"),
-                ("help show <name>", "re-enable a hidden slide"),
-                ("help reset", "show every slide again"),
-                ("x", "exit Master AI"),
             ],
         ),
     ]
