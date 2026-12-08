@@ -247,6 +247,7 @@ def approval_card(
         timer.start()
         return timer.cancel
     flags = ["--ask", "--once"] + (["--reads"] if readable else [])
+    card = None
     try:
         card = subprocess.Popen(
             ["/usr/bin/python3", str(CARD), *flags],
@@ -261,7 +262,13 @@ def approval_card(
         output = card.stdout
     except OSError as exc:
         print(f"  approval card unavailable: {exc}")
+        if card is not None and card.poll() is None:
+            card.terminate()
         return lambda: None
+    except Exception:
+        if card is not None and card.poll() is None:
+            card.terminate()
+        raise
     closed = threading.Event()
 
     def _wait() -> None:

@@ -879,8 +879,13 @@ for _i, _a in enumerate(sys.argv[1:]):
 
 # Agent-pane mode (agent_pane.py): a second Sensei that Tahuti talks to. Its
 # profile comes from the environment and is never made the sticky default.
-_AGENT_PANE = bool(os.environ.get("MASTER_AI_AGENT_DIR"))
 _env_profile = os.environ.get("MASTER_AI_PROFILE", "").strip()
+
+
+def _agent_pane_active() -> bool:
+    """Check if agent pane mode is active by reading env var at call time."""
+    return bool(os.environ.get("MASTER_AI_AGENT_DIR"))
+
 
 _PROFILE_NAME = ""
 if _env_profile and not _profile_arg:
@@ -968,11 +973,11 @@ HINTS_FILE = _pfile("hints_off")
 TUTORIAL_FILE = _pfile("tutorial_done")
 
 
-if _AGENT_PANE:
-    import agent_pane
+import agent_pane
 
-    # Its own mode and restart notes, so it can never change or consume the
-    # main Sensei's. It speaks through Tahuti, not its own voice.
+# Its own mode and restart notes, so it can never change or consume the
+# main Sensei's. It speaks through Tahuti, not its own voice.
+if _agent_pane_active():
     MODE_FILE = _PROFILE_ROOT / "mode"
     RESUME_FLAG = _PROFILE_ROOT / "resume"
     _RELOAD_CARRY_FILE = _PROFILE_ROOT / "reload_carry"
@@ -8667,7 +8672,7 @@ def _aria_voice_settings() -> None:
 
 
 def speak(text: str) -> Any:
-    if _AGENT_PANE:
+    if _agent_pane_active():
         return None
     if not text:
         return
@@ -12727,12 +12732,14 @@ def _safe_choice(
         _AWAITING_CONFIRM.set()
         _AWAITING_CHOICE.set()
         _CHOICE_STATE = {"codes": codes, "aliases": al}
-        if _AGENT_PANE:
+        if _agent_pane_active():
             words = {str(d).split()[0]: str(c) for c, _s, d in options or () if d}
-            if "Yes" in words and "No" in words:
+            # Run prompts say "Yes", file prompts say "Create" or "Apply".
+            go = next((w for w in ("Yes", "Create", "Apply") if w in words), "")
+            if go and "No" in words:
                 close_card = agent_pane.approval_card(
                     str(audit_cmd or prompt).strip(),
-                    lambda ok: _CONFIRM_IQ.put(words["Yes" if ok else "No"]),
+                    lambda ok: _CONFIRM_IQ.put(words[go if ok else "No"]),
                     is_command="Always" in words,  # only the shell-command prompt
                 )
         return _safe_input(prompt, audit_cmd=audit_cmd)
@@ -13471,14 +13478,17 @@ def _is_unattended_ssh(cmd: str) -> bool:
         value = flag[2:]
         if flag[1:2] and flag[1] in _SSH_OPTS_WITH_VALUE and not value and rest:
             value = rest.pop(0)
-        if flag[1:2] == "o" and value.replace(" ", "").lower() == "batchmode=yes":
-            batch = True
+        if flag[1:2] == "o":
+            # Handle -o BatchMode=yes, -o BatchMode yes, -o batchmode=yes, etc.
+            opt_value = value.replace(" ", "=").lower()
+            if opt_value == "batchmode=yes":
+                batch = True
     return batch and len(rest) >= 2  # destination, then the remote command
 
 
 def _on_job_step(step: int, reply: str) -> None:
     """Called after every step of a long job."""
-    if _AGENT_PANE:
+    if _agent_pane_active():
         import agent_pane
 
         agent_pane.progress(step, reply)
@@ -13486,7 +13496,7 @@ def _on_job_step(step: int, reply: str) -> None:
 
 def _agent_repeat_blocked(kind: str, cmd: str) -> bool:
     """Headless agent: never keep putting the same command in front of the user."""
-    if not _AGENT_PANE:
+    if not _agent_pane_active():
         return False
     import agent_pane
 
@@ -15187,7 +15197,7 @@ def confirm_runterm(cmd: str) -> Any:
 
     # Nobody watches a window the headless agent opens, and its output never
     # comes back: run anything that can be captured as an ordinary command.
-    if _AGENT_PANE and not _looks_interactive_run(cmd):
+    if _agent_pane_active() and not _looks_interactive_run(cmd):
         return confirm_run(cmd)
 
     if _agent_repeat_blocked("runterm", cmd):
@@ -18480,7 +18490,7 @@ def main() -> None:
 
     history = []
     globals()["GLOBAL_HISTORY"] = history
-    if _AGENT_PANE:
+    if _agent_pane_active():
         agent_pane.restore(history)
 
         def _agent_cancel() -> None:
@@ -18746,7 +18756,7 @@ def main() -> None:
                 _SENSEI_APP.set_label(load_thread_label())
                 _SENSEI_APP.set_chat_id(SESSION_TS)
             _aoe_status("idle")  # about to block for the next prompt
-            if _AGENT_PANE:
+            if _agent_pane_active():
                 agent_pane.idle(history)
             try:
                 _lbl = load_thread_label()
@@ -18773,7 +18783,7 @@ def main() -> None:
             if _SENSEI_APP is None:
                 print_thread_box_bottom()
 
-        if _AGENT_PANE:
+        if _agent_pane_active():
             agent_pane.busy()
 
         if not cmd:

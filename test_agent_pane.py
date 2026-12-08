@@ -93,7 +93,11 @@ def test_only_a_real_tap_answers_the_question(tmp_path, monkeypatch, script, exp
     monkeypatch.setattr(agent_pane, "CARD", card)
     answers = []
     close = agent_pane.approval_card("tailscale status", answers.append)
-    time.sleep(1.0)
+    # Wait for answer or timeout (no fixed sleep)
+    for _ in range(50):
+        if answers:
+            break
+        time.sleep(0.05)
     close()
     assert answers == expected
 
@@ -177,3 +181,23 @@ def test_progress_shows_the_step_on_the_card(tmp_path, monkeypatch):
     shown = json.loads(caption.read_text())
     assert shown["text"] == "Step 42 · RUN: cat note-042.txt"
     assert shown["state"] == "working"
+
+
+@pytest.mark.parametrize("go_word", ["Yes", "Create", "Apply"])
+@pytest.mark.parametrize("tapped_yes", [True, False])
+def test_a_tap_answers_every_kind_of_approval_prompt(monkeypatch, go_word, tapped_yes):
+    import master_ai
+
+    monkeypatch.setenv("MASTER_AI_AGENT_DIR", "/nonexistent")
+    monkeypatch.setattr(
+        master_ai.agent_pane,
+        "approval_card",
+        lambda what, answer, is_command=False: answer(tapped_yes) or (lambda: None),
+    )
+    monkeypatch.setattr(
+        master_ai, "_safe_input", lambda *a, **k: master_ai._CONFIRM_IQ.get(timeout=2)
+    )
+    options = [("1", "", f"{go_word}  — do it"), ("2", "", "No  — skip")]
+    assert master_ai._safe_choice("Choose: ", options=options) == (
+        "1" if tapped_yes else "2"
+    )
