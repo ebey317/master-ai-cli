@@ -33,6 +33,8 @@ import re
 import time
 from pathlib import Path
 
+import longjob
+
 __all__ = [
     "ACTIVE_MODEL_FILE",
     "ACTIVE_PROJECT",
@@ -447,7 +449,9 @@ RESUME_FLAG = Path.home() / ".master_ai_resume"
 
 RESUME_FLAG_MAX_AGE = 600  # seconds; stale resume flags must not revive old sessions
 
-MAX_CONTINUATION_TURNS = 60  # operator-requested ceiling for long audit/task chains  # 2026-09-11: was hardcoded 60 — operator hit the cap on long audits
+# 2026-12-08: was 60, so a 100-step job could never finish. longjob.py owns the
+# number; MASTER_AI_MAX_STEPS overrides it.
+MAX_CONTINUATION_TURNS = longjob.MAX_STEPS
 
 AUTO_NUDGE_MAX = 3
 

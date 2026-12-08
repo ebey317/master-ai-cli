@@ -12733,6 +12733,7 @@ def _safe_choice(
                 close_card = agent_pane.approval_card(
                     str(audit_cmd or prompt).strip(),
                     lambda ok: _CONFIRM_IQ.put(words["Yes" if ok else "No"]),
+                    is_command="Always" in words,  # only the shell-command prompt
                 )
         return _safe_input(prompt, audit_cmd=audit_cmd)
     finally:
@@ -13473,6 +13474,14 @@ def _is_unattended_ssh(cmd: str) -> bool:
         if flag[1:2] == "o" and value.replace(" ", "").lower() == "batchmode=yes":
             batch = True
     return batch and len(rest) >= 2  # destination, then the remote command
+
+
+def _on_job_step(step: int, reply: str) -> None:
+    """Called after every step of a long job."""
+    if _AGENT_PANE:
+        import agent_pane
+
+        agent_pane.progress(step, reply)
 
 
 def _agent_repeat_blocked(kind: str, cmd: str) -> bool:

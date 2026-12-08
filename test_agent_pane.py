@@ -1,6 +1,7 @@
 """Agent-pane mode: messages in, replies out, memory across restarts."""
 
 import json
+import os
 import time
 
 import pytest
@@ -124,3 +125,55 @@ def test_ssh_that_cannot_prompt_keeps_its_output(cmd, needs_terminal):
     import master_ai
 
     assert bool(master_ai._looks_interactive_run(cmd)) is needs_terminal
+
+
+@pytest.mark.parametrize(
+    "cmd,safe",
+    [
+        ("cat notes.txt", True),
+        ("git status 2>&1", True),
+        ("tailscale status", True),
+        ("rm -rf build", False),
+        ("cat a > b", False),
+        ("ls; rm x", False),
+        ("echo $(rm x)", False),
+        ("git diff --output=/tmp/x", False),
+        ("git push", False),
+        ("find . -delete", False),
+    ],
+)
+def test_only_look_only_commands_can_be_allowed_for_a_job(cmd, safe):
+    assert agent_pane.look_only(cmd) is safe
+
+
+def test_allow_reads_lasts_one_job_and_never_covers_changes(
+    agent, tmp_path, monkeypatch
+):
+    card = tmp_path / "card.py"
+    card.write_text("print('reads')")
+    monkeypatch.setattr(agent_pane, "CARD", card)
+    answers = []
+    agent_pane.approval_card("cat a", answers.append, is_command=True)
+    time.sleep(1.0)
+    card.write_text("raise SystemExit(1)")  # any further card answers nothing
+    agent_pane.approval_card("cat b", answers.append, is_command=True)
+    time.sleep(1.0)
+    assert answers == [True, True]
+    agent_pane.approval_card("rm b", answers.append, is_command=True)
+    time.sleep(1.0)
+    agent_pane.busy()  # next job
+    agent_pane.approval_card("cat c", answers.append, is_command=True)
+    time.sleep(1.0)
+    assert answers == [True, True]
+
+
+def test_progress_shows_the_step_on_the_card(tmp_path, monkeypatch):
+    caption = tmp_path / "caption.json"
+    pid = tmp_path / "pulse.pid"
+    pid.write_text(str(os.getpid()))  # a card is already up
+    monkeypatch.setattr(agent_pane, "CAPTION", caption)
+    monkeypatch.setattr(agent_pane, "PULSE_PID", pid)
+    agent_pane.progress(42, "ok\nRUN: cat note-042.txt")
+    shown = json.loads(caption.read_text())
+    assert shown["text"] == "Step 42 · RUN: cat note-042.txt"
+    assert shown["state"] == "working"

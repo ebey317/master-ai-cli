@@ -15,6 +15,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+import longjob
+
 __all__ = [
     "orchestrate",
     "handle",
@@ -2942,11 +2944,30 @@ def handle(
                     "type `privacy approve send` and then retry your request."
                 ), False
 
-            log(f"CLOUD_CONTINUATION_EMPTY: provider={provider} — retrying cloud once")
-            print(f"  {D}⚠ cloud continuation came back empty — retrying cloud once{X}")
+            def _waiting(attempt: int, delay: float) -> None:
+                log(
+                    f"CLOUD_CONTINUATION_EMPTY: provider={provider} retry={attempt} in {delay:.0f}s"
+                )
+                print(
+                    f"  {D}⚠ model came back empty — retry {attempt} in {delay:.0f}s{X}"
+                )
+
+            def _blocked() -> bool:
+                last = getattr(_ma_mod, "_LAST_BLOCKED_ACTION", None) or {}
+                return last.get("audit_kind") == "PRIVACY-CLOUD-BLOCK"
+
+            _waiting(0, longjob.RETRY_DELAYS[0])
             _spin3 = local_thinking_start()
             try:
-                cloud_retry = ask_cloud(history, provider=provider)
+                cloud_retry = None
+                if not _INTERRUPT_EVENT.wait(longjob.RETRY_DELAYS[0]):
+                    cloud_retry = longjob.ask_with_patience(
+                        lambda: ask_cloud(history, provider=provider),
+                        _INTERRUPT_EVENT,
+                        give_up=_blocked,
+                        notify=_waiting,
+                        delays=longjob.RETRY_DELAYS[1:],
+                    )
             finally:
                 local_thinking_stop(_spin3)
             if cloud_retry:
@@ -2974,7 +2995,7 @@ def handle(
                 f"  {D}⚠ cloud unavailable after retry — no local fallback (cloud-only mode){X}"
             )
             return (
-                "I couldn't get a response from the cloud model after two attempts "
+                "I couldn't get a response from the cloud model after several attempts "
                 "for this step. The tool result above is real; I just wasn't able to "
                 "synthesize a closing answer from it right now. Try again, or ask me "
                 "to continue from here."
@@ -3016,6 +3037,8 @@ def handle(
     # stuck call.
     continuation_turns = 0
     max_continuation_turns = MAX_CONTINUATION_TURNS
+    _job_started = time.monotonic()
+    _repeats = longjob.RepeatGuard()
     _repair_turns_seen = 0  # how many [Directive repair] nudges fired this chain
     # The `or _verify_on_stop_nudge()` extends this loop to also cover a
     # turn that closed on bare prose with an unverified code edit still
@@ -3072,6 +3095,18 @@ def handle(
             _mid_over = _mid_loop_chars >= _mid_wm
             _mid_desc = f"{_mid_loop_chars:,}/{_mid_wm:,} chars"
         if _mid_over:
+            # Make room and keep going; only stop if nothing can be freed.
+            _freed = longjob.shrink(history, int(min(_mid_loop_chars, _mid_wm) * 0.6))
+            if _freed > 2000:
+                print(
+                    _pill(
+                        "TRIMMED",
+                        f"{D}freed {_freed:,} chars of older output — job continues{X}",
+                    )
+                )
+                log(f"CHAIN_TRIMMED: turns={continuation_turns} freed={_freed}")
+                _mid_over = False
+        if _mid_over:
             print(
                 _pill(
                     "STOPPED",
@@ -3104,10 +3139,29 @@ def handle(
         )
         if repair_turn:
             _repair_turns_seen += 1
+        if time.monotonic() - _job_started > longjob.MAX_SECONDS:
+            print(_pill("STOPPED", f"{D}job time limit reached{X}"))
+            log(f"CHAIN_TIME_LIMIT: turns={continuation_turns}")
+            result = reply
+            break
         reply2, streamed2 = _continue_model_turn(repair_turn=repair_turn)
         if not reply2:
             break
         continuation_turns += 1
+        print(_pill("STEP", f"{D}{continuation_turns}/{max_continuation_turns}{X}"))
+        if _repeats.stuck(reply2, history):
+            print(
+                _pill(
+                    "STOPPED",
+                    f"{D}same action, same result {_repeats.limit} times — not looping{X}",
+                )
+            )
+            log(f"CHAIN_REPEAT_STOP: turns={continuation_turns}")
+            result = reply2
+            break
+        _on_step = getattr(_ma_mod, "_on_job_step", None)
+        if _on_step:
+            _on_step(continuation_turns, reply2)
         streamed = streamed2
         reply = reply2
         result = process_reply(

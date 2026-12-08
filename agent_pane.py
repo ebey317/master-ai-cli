@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import threading
 import time
@@ -23,12 +24,90 @@ CARD = Path(__file__).resolve().parent / "ninja" / "avatar_approval.py"
 KEEP_MESSAGES = 40
 MAX_MESSAGE_CHARS = 8000
 MAX_RUNS_PER_REQUEST = 2
+CAPTION = Path.home() / ".config" / "ai-controller" / "tahuti_caption.json"
+PULSE_PID = Path("/tmp/tahuti-pulse.pid")
+# The voice side stops waiting after this long; past it, the card must tell.
+LONG_JOB_S = 140.0
+
+_LOOK_ONLY = frozenset(
+    [
+        "cat",
+        "head",
+        "tail",
+        "ls",
+        "wc",
+        "grep",
+        "stat",
+        "du",
+        "df",
+        "pwd",
+        "date",
+        "ps",
+        "which",
+        "file",
+        "uniq",
+        "cut",
+        "echo",
+    ]
+)
+_LOOK_ONLY_PAIRS = frozenset(
+    {
+        ("git", "status"),
+        ("git", "log"),
+        ("git", "diff"),
+        ("git", "show"),
+        ("tailscale", "status"),
+    }
+)
 
 _idle = threading.Event()
 _pending: dict[str, Any] | None = None
 _lock = threading.Lock()
 _runs: dict[str, int] = {}
 _denied: set[str] = set()
+_reads_allowed = False
+
+
+def look_only(cmd: str) -> bool:
+    """True only for a single command that cannot change anything."""
+    if any(c in cmd.replace("2>&1", "") for c in ";&|<>`$\n"):
+        return False
+    try:
+        words = shlex.split(cmd)
+    except ValueError:
+        return False
+    if not words or any(w.startswith("--output") for w in words):
+        return False
+    return words[0] in _LOOK_ONLY or tuple(words[:2]) in _LOOK_ONLY_PAIRS
+
+
+def _show(text: str, state: str) -> None:
+    """Put a line on Tahuti's run card, opening the card if it has closed."""
+    try:
+        _write_json(CAPTION, {"text": text, "state": state, "time": time.time()})
+        try:
+            os.kill(int(PULSE_PID.read_text().strip()), 0)
+            return
+        except (OSError, ValueError):
+            pass
+        card = subprocess.Popen(
+            ["/usr/bin/python3", str(CARD), "--pulse", "60"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env={**os.environ, "DISPLAY": os.environ.get("DISPLAY", ":0")},
+            start_new_session=True,
+        )
+        PULSE_PID.write_text(str(card.pid))
+    except OSError as exc:
+        print(f"  card update failed: {exc}")
+
+
+def progress(step: int, reply: str) -> None:
+    action = next(
+        (ln.strip() for ln in reply.splitlines() if ln.strip().startswith("RUN")),
+        "thinking",
+    )
+    _show(f"Step {step} · {action[:70]}", "working")
 
 
 def directory() -> Path:
@@ -79,11 +158,15 @@ def idle(history: list) -> None:
         if pending.get("stopped"):
             reply = "Stopped."
         _write_json(directory() / "outbox" / pending["name"], {"reply": reply})
+        if time.time() - pending.get("started", time.time()) > LONG_JOB_S:
+            _show(f"Job finished. {reply[:200]}", "done")
     _idle.set()
 
 
 def busy() -> None:
     """A new request is starting."""
+    global _reads_allowed
+    _reads_allowed = False
     _idle.clear()
     _runs.clear()
     _denied.clear()
@@ -114,7 +197,7 @@ def repeat_refusal(cmd: str) -> tuple[str, bool] | None:
 
 def deliver_one(history: list, put: Callable[[str], None]) -> bool:
     """Hand the oldest inbox message to Sensei, only while it sits idle."""
-    global _pending
+    global _pending, _reads_allowed
     if not _idle.is_set():
         return False
     waiting = sorted(
@@ -135,24 +218,38 @@ def deliver_one(history: list, put: Callable[[str], None]) -> bool:
         return False
     _runs.clear()
     _denied.clear()
+    _reads_allowed = False
     with _lock:
-        _pending = {"name": path.name, "seen": {id(m) for m in history}}
+        _pending = {
+            "name": path.name,
+            "seen": {id(m) for m in history},
+            "started": time.time(),
+        }
     _idle.clear()
     print(f"\n  🎙  {text}")
     put(text)
     return True
 
 
-def approval_card(what: str, answer: Callable[[bool], None]) -> Callable[[], None]:
+def approval_card(
+    what: str, answer: Callable[[bool], None], is_command: bool = False
+) -> Callable[[], None]:
     """Put a waiting question on screen as a card. Nobody watches this pane.
 
     `answer` is called only for a real tap: True for "Approve once", False for
     "Deny". A card that fails or is closed answers nothing, so the question
     stays open in the pane. Returns a function that takes the card down.
     """
+    readable = is_command and look_only(what)
+    if readable and _reads_allowed:
+        # Answer after the prompt starts waiting: it clears its queue first.
+        timer = threading.Timer(0.4, answer, [True])
+        timer.start()
+        return timer.cancel
+    flags = ["--ask", "--once"] + (["--reads"] if readable else [])
     try:
         card = subprocess.Popen(
-            ["/usr/bin/python3", str(CARD), "--ask", "--once"],
+            ["/usr/bin/python3", str(CARD), *flags],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
@@ -170,6 +267,10 @@ def approval_card(what: str, answer: Callable[[bool], None]) -> Callable[[], Non
     def _wait() -> None:
         verdict = output.read().strip()
         card.wait()
+        global _reads_allowed
+        if verdict == "reads" and readable and card.returncode == 0:
+            _reads_allowed = True
+            verdict = "once"
         if not closed.is_set() and card.returncode == 0 and verdict in ("once", "deny"):
             if verdict == "deny":
                 denied(what)

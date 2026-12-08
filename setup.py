@@ -81,6 +81,8 @@ setup(
         "session_store",
         "dispatch",
         "context",
+        "agent_pane",
+        "longjob",
         "sensei_mcp_client",
         "skill_improve_helpers",
         "system_capability_scan",

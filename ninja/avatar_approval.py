@@ -121,8 +121,15 @@ def _ask_cli(argv: list[str]) -> int:
     if "DISPLAY" not in os.environ:
         os.environ["DISPLAY"] = ":0"
     once = "--once" in argv
-    card = _read_card([a for a in argv if a != "--once"])
+    reads = "--reads" in argv
+    card = _read_card([a for a in argv if a not in ("--once", "--reads")])
     labels = {"once": "Approve once", "deny": "Deny"} if once else None
+    if once and reads:
+        labels = {
+            "once": "Approve once",
+            "reads": "Allow reads for this job",
+            "deny": "Deny",
+        }
     print(ask_avatar_approval(card, agent="tahuti", labels=labels))
     return 0
 

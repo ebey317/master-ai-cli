@@ -475,8 +475,25 @@ class SafeFormattedTextControl(FormattedTextControl):
     The next frame will re-measure with the current content.
     """
 
+    _last: tuple | None = None
+
     def create_content(self, width, height):
+        # The base class re-splits the whole chat on every call, several times
+        # per frame, even when nothing changed. Reuse the last result while the
+        # text, width and cursor are the same: it also keeps UIContent's
+        # per-line wrap heights.
+        # Compare the very fragments the base class will draw (cached by
+        # prompt_toolkit once per render). Unchanged text yields the same
+        # tuples, so this comparison is nearly free.
+        fragments = self._get_formatted_text_cached()
+        cursor = self.get_cursor_position() if self.get_cursor_position else None
+        if self._last is not None:
+            last_fragments, last_key, content = self._last
+            if last_key == (width, cursor) and last_fragments == fragments:
+                self._fragments = fragments
+                return content
         content = super().create_content(width, height)
+        self._last = (fragments, (width, cursor), content)
         # prompt_toolkit caches UIContent between frames with the same
         # (width, height). Without this guard, every frame re-wraps the
         # previous wrapper, building a chain that blows the recursion
