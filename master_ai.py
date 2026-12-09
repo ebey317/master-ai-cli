@@ -974,6 +974,7 @@ TUTORIAL_FILE = _pfile("tutorial_done")
 
 
 import agent_pane
+import idle_care
 
 # Its own mode and restart notes, so it can never change or consume the
 # main Sensei's. It speaks through Tahuti, not its own voice.
@@ -18017,6 +18018,68 @@ def _reload_if_code_changed(history: Any, pending_cmd: Any) -> None:
 
 _AOE_INSTANCE_ID_CACHE = None
 
+_IDLE_CARE: Any = None  # idle_care.IdleCare, started by main() in the TUI
+_CODE_NOTICE_SHOWN = False
+
+
+def _code_changed() -> bool:
+    try:
+        return os.path.getmtime(os.path.abspath(__file__)) != _STARTUP_CODE_MTIME
+    except OSError:
+        return False
+
+
+def _note_code_changed() -> None:
+    """New code is on disk. By default it loads while you are away (see
+    idle_care), never at the moment you press Enter. MASTER_AI_RELOAD=eager
+    brings back the old restart-on-next-command behaviour."""
+    global _CODE_NOTICE_SHOWN
+    if not _code_changed():
+        return
+    if os.environ.get("MASTER_AI_RELOAD", "").lower() == "eager":
+        return
+    if not _CODE_NOTICE_SHOWN:
+        _CODE_NOTICE_SHOWN = True
+        print(
+            f"  \033[38;5;245m↻ updated code is ready: it loads when you step away, "
+            f"or type restart{X}"
+        )
+
+
+def _idle_chores(idle_s: float) -> list[str]:
+    import idle_care
+
+    history = globals().get("GLOBAL_HISTORY") or []
+    used = sum(len(m.get("content", "") or "") for m in history)
+    try:
+        window = int(_context_watermark()[0])
+    except Exception:
+        window = 0
+    return idle_care.plan(
+        idle_s, used, window, _code_changed(), idle_care.Settings.from_env()
+    )
+
+
+def _idle_care_run(history: Any) -> None:
+    """Main thread, at the prompt, nobody typing: do the idle chores."""
+    chores = _idle_chores(1e9)  # the timer already decided it is idle
+    if "compact" in chores:
+        before = sum(len(m.get("content", "") or "") for m in history)
+        try:
+            done = _compact_history_in_place(history)
+        except Exception as exc:
+            log(f"IDLE_COMPACT_ERROR: {exc}")
+            done = False
+        if done:
+            after = sum(len(m.get("content", "") or "") for m in history)
+            print(
+                f"  \033[38;5;245m● tidied the conversation while you were away: "
+                f"{before:,} → {after:,} characters{X}"
+            )
+            log(f"IDLE_COMPACT: {before} -> {after}")
+    if "reload" in chores and _code_changed():
+        _reload_if_code_changed(history, "")  # saves, restores, never returns
+
 
 def _aoe_instance_id() -> Any:
     """This pane's real aoe instance id (hex), for the hook status file and
@@ -18912,6 +18975,12 @@ def main() -> None:
     # interactive RUN/CREATE/EDIT confirmation prompts for stdin, causing
     # user input to be misrouted. handle() now runs inline in main loop.
 
+    if _SENSEI_APP is not None and globals().get("_TUI_INPUT_QUEUE") is not None:
+        globals()["_IDLE_CARE"] = idle_care.IdleCare(
+            globals()["_TUI_INPUT_QUEUE"].put, _idle_chores
+        )
+        _IDLE_CARE.start()
+
     while True:
         # If a RUN: confirm was redirected to the AI (option 5 or smart-edit
         # catching natural language), replay that as the next user message.
@@ -18938,7 +19007,12 @@ def main() -> None:
                     _tag = f"{BC}{_lbl}{X} " if _lbl else ""
                     cmd = sanitize(input(f"│ {_tag}🥷  "))
                 else:
-                    cmd = sanitize(input(""))
+                    if _IDLE_CARE is not None:
+                        _IDLE_CARE.at_prompt(True)
+                    _raw = input("")
+                    if _IDLE_CARE is not None:
+                        _IDLE_CARE.at_prompt(False)
+                    cmd = _raw if _raw == idle_care.TICK else sanitize(_raw)
             except KeyboardInterrupt:
                 if _SENSEI_APP is None:
                     stop_idle_tips()
@@ -18957,6 +19031,10 @@ def main() -> None:
             if _SENSEI_APP is None:
                 print_thread_box_bottom()
 
+        if cmd == idle_care.TICK:
+            _idle_care_run(history)
+            continue
+
         if _agent_pane_active():
             agent_pane.busy()
 
@@ -18965,7 +19043,10 @@ def main() -> None:
 
         _aoe_status("running")  # real command in hand -- turn starts now
 
-        _reload_if_code_changed(history, cmd)  # never returns if it reloads
+        if os.environ.get("MASTER_AI_RELOAD", "").lower() == "eager":
+            _reload_if_code_changed(history, cmd)  # never returns if it reloads
+        else:
+            _note_code_changed()
 
         lo = cmd.lower()
 

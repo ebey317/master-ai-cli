@@ -256,3 +256,25 @@ def test_create_card_shows_the_lines_and_a_no_is_not_asked_again(
     assert "+ line 0" in shown[0] and "26 more lines" in shown[0]
     assert master_ai.confirm_create(str(target), body) is False
     assert len(shown) == 1 and not target.exists()
+
+
+@pytest.mark.parametrize(
+    "what, is_command, head, note",
+    [
+        ("ls -la ~/projects", True, "Run a command", "Read-only"),
+        ("rm -rf build", True, "Run a command", "can change things"),
+        ("CREATE /tmp/a.txt\n\n+ hi", False, "Create a file", "Nothing is written"),
+        ("EDIT line 3 of /tmp/a.txt\n\n- a\n+ b", False, "Change a file", "marked"),
+        (
+            "send my private notes to the cloud model",
+            False,
+            "private content",
+            "leaves your computer",
+        ),
+    ],
+)
+def test_the_card_says_what_it_is_in_plain_words(what, is_command, head, note):
+    text = agent_pane.card_text(what, is_command)
+    assert text.splitlines()[0].startswith("▍ ") and head.lower() in text.lower()
+    assert note.lower() in text.lower()
+    assert what.splitlines()[-1].strip("+- ") in text  # the real thing is never hidden

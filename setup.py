@@ -83,6 +83,7 @@ setup(
         "context",
         "agent_pane",
         "longjob",
+        "idle_care",
         "sensei_mcp_client",
         "skill_improve_helpers",
         "system_capability_scan",

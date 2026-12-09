@@ -231,6 +231,38 @@ def deliver_one(history: list, put: Callable[[str], None]) -> bool:
     return True
 
 
+def card_text(what: str, is_command: bool = False) -> str:
+    """The words on the approval card: what is being asked, in plain terms, then
+    the exact thing, set apart so nothing is hidden in a wall of text."""
+    first, _, rest = what.partition("\n")
+    low = what.lower()
+    if first.startswith("CREATE "):
+        head, body = "Create a file", f"{first[7:]}\n{rest}".strip("\n")
+        note = "Nothing is written until you approve."
+    elif first.startswith("EDIT "):
+        head, body = (
+            "Change a file",
+            what.split(" of ", 1)[-1] if " of " in first else what,
+        )
+        note = "Only the lines marked + and - change."
+    elif "private" in low and not is_command:
+        head, body = "Send private content to the cloud", what
+        note = "This leaves your computer. Deny keeps it local."
+    elif is_command:
+        head, body = "Run a command", "$ " + what.strip()
+        note = (
+            "Read-only: nothing will change."
+            if look_only(what)
+            else "This can change things on your computer."
+        )
+    else:
+        head, body, note = "Needs your okay", what, ""
+    lines = [f"▍ {head}", "", *("  " + l for l in body.splitlines())]
+    if note:
+        lines += ["", f"  {note}"]
+    return "\n".join(lines)
+
+
 def approval_card(
     what: str, answer: Callable[[bool], None], is_command: bool = False
 ) -> Callable[[], None]:
@@ -257,7 +289,7 @@ def approval_card(
             env={**os.environ, "DISPLAY": os.environ.get("DISPLAY", ":0")},
         )
         assert card.stdin is not None and card.stdout is not None  # both PIPE
-        card.stdin.write(f"TAHUTI wants your okay:\n\n{what}")
+        card.stdin.write(card_text(what, is_command))
         card.stdin.close()
         output = card.stdout
     except OSError as exc:
