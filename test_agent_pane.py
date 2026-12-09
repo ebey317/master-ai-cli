@@ -201,3 +201,58 @@ def test_a_tap_answers_every_kind_of_approval_prompt(monkeypatch, go_word, tappe
     assert master_ai._safe_choice("Choose: ", options=options) == (
         "1" if tapped_yes else "2"
     )
+
+
+@pytest.fixture
+def tahuti_cards(monkeypatch):
+    """Run master_ai's real file prompts with Tahuti's card replaced by a recorded tap."""
+    import master_ai
+
+    shown, taps = [], []
+
+    def card(what, answer, is_command=False):
+        shown.append(what)
+        answer(taps.pop(0))
+        return lambda: None
+
+    monkeypatch.setattr(master_ai, "_agent_pane_active", lambda: True)
+    monkeypatch.setattr(master_ai.agent_pane, "approval_card", card)
+    monkeypatch.setattr(
+        master_ai, "_safe_input", lambda *a, **k: master_ai._CONFIRM_IQ.get(timeout=2)
+    )
+    monkeypatch.setitem(master_ai.__dict__, "MODE", "review")
+    monkeypatch.setattr(master_ai, "_fire_hook_or_block", lambda *a, **k: False)
+    monkeypatch.setattr(master_ai, "_cwd_fence_ok", lambda p: (True, ""))
+    master_ai.agent_pane._denied.clear()
+    master_ai.agent_pane._runs.clear()
+    return master_ai, shown, taps
+
+
+def test_edit_card_shows_the_change_and_a_no_is_not_asked_again(tahuti_cards, tmp_path):
+    master_ai, shown, taps = tahuti_cards
+    target = tmp_path / "notes.txt"
+    target.write_text("alpha\nbeta\n")
+    taps += [False]
+    assert master_ai.confirm_edit(str(target), "beta", "gamma") is False
+    assert "- beta" in shown[0] and "+ gamma" in shown[0] and "notes.txt" in shown[0]
+    # The model insists on the very same change: no second card, file untouched.
+    assert master_ai.confirm_edit(str(target), "beta", "gamma") is False
+    assert len(shown) == 1
+    assert target.read_text() == "alpha\nbeta\n"
+    # A different change to the same file is a new question and may be asked.
+    taps += [True]
+    assert master_ai.confirm_edit(str(target), "beta", "delta") is True
+    assert len(shown) == 2 and target.read_text() == "alpha\ndelta\n"
+
+
+def test_create_card_shows_the_lines_and_a_no_is_not_asked_again(
+    tahuti_cards, tmp_path
+):
+    master_ai, shown, taps = tahuti_cards
+    target = tmp_path / "new.txt"
+    body = "\n".join(f"line {i}" for i in range(40))
+    taps += [False]
+    assert master_ai.confirm_create(str(target), body) is False
+    assert "+ line 0" in shown[0] and "26 more lines" in shown[0]
+    assert master_ai.confirm_create(str(target), body) is False
+    assert len(shown) == 1 and not target.exists()

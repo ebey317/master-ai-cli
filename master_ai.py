@@ -12784,6 +12784,7 @@ def _safe_choice(
     options: Any | None = None,
     aliases: Any | None = None,
     audit_cmd: Any | None = None,
+    card_text: str | None = None,
 ) -> Any:
     """Read a single-key choice.
 
@@ -12836,7 +12837,7 @@ def _safe_choice(
             go = next((w for w in ("Yes", "Create", "Apply") if w in words), "")
             if go and "No" in words:
                 close_card = agent_pane.approval_card(
-                    str(audit_cmd or prompt).strip(),
+                    str(card_text or audit_cmd or prompt).strip(),
                     lambda ok: _CONFIRM_IQ.put(words[go if ok else "No"]),
                     is_command="Always" in words,  # only the shell-command prompt
                 )
@@ -13590,6 +13591,29 @@ def _on_job_step(step: int, reply: str) -> None:
         import agent_pane
 
         agent_pane.progress(step, reply)
+
+
+def _file_card_text(verb: str, path: str, shown: list[str], total: int) -> str:
+    """What the Tahuti card says for a file change: the real lines, not just a name."""
+    room = 14
+    body = shown[:room]
+    if total > len(body):
+        body.append(f"… {total - len(body)} more lines")
+    return f"{verb} {path}\n\n" + "\n".join(line[:110] for line in body)
+
+
+def _agent_file_key(kind: str, path: str, body: str) -> str:
+    """Same file and same change = same key, so a refused change is never asked twice."""
+    import hashlib
+
+    return f"{kind}:{path}:{hashlib.sha1(body.encode('utf-8', 'replace')).hexdigest()[:12]}"
+
+
+def _agent_note_denied(key: str) -> None:
+    if _agent_pane_active():
+        import agent_pane
+
+        agent_pane.denied(key)
 
 
 def _agent_repeat_blocked(kind: str, cmd: str) -> bool:
@@ -15544,6 +15568,9 @@ def confirm_create(filepath: Any, content: str) -> bool:
     # P1.4: pre_create hooks (e.g. secret scan).
     if _fire_hook_or_block("pre_create", filepath, content=content):
         return False
+    _deny_key = _agent_file_key("create", filepath, content)
+    if _agent_repeat_blocked("create", _deny_key):
+        return False
     line_count = content.count("\n") + 1
     lines = content.splitlines()
     # Diff-style preview — green `+` prefix with line numbers, same shape as
@@ -15605,6 +15632,9 @@ def confirm_create(filepath: Any, content: str) -> bool:
         options=_opts,
         aliases={"y": "1", "n": "3"},
         audit_cmd=f"CREATE:{filepath}",
+        card_text=_file_card_text(
+            "CREATE", filepath, [f"+ {l}" for l in lines], line_count
+        ),
     )
     if choice is None:
         _queue_for_approval(
@@ -15633,6 +15663,7 @@ def confirm_create(filepath: Any, content: str) -> bool:
             )
             if yn is None or yn.lower() != "y":
                 print(f"{Y}  ⏭  Skipped.{X}")
+                _agent_note_denied(_deny_key)
                 globals()["_LAST_DENIED_ACTION"] = {"kind": "create", "path": filepath}
                 _remember_last_action("create_denied", path=filepath)
                 return False
@@ -15662,6 +15693,7 @@ def confirm_create(filepath: Any, content: str) -> bool:
             return False
     else:
         print(_pill("SKIPPED"))
+        _agent_note_denied(_deny_key)
         globals()["_LAST_DENIED_ACTION"] = {"kind": "create", "path": filepath}
         _remember_last_action("create_denied", path=filepath)
         return False
@@ -15834,6 +15866,10 @@ def confirm_edit(filepath: Any, find_text: str, replace_text: str) -> bool:
         print(f"{D}  looking for: {find_text[:80]!r}{X}")
         return False
 
+    _deny_key = _agent_file_key("edit", filepath, find_text + "\0" + replace_text)
+    if _agent_repeat_blocked("edit", _deny_key):
+        return False
+
     # Full diff — no 120-char truncation. Line numbers prefixed so Elijah
     # can locate the change. The starting line is derived from the byte
     # offset of find_text within the file, converted to a line number.
@@ -15878,6 +15914,12 @@ def confirm_edit(filepath: Any, find_text: str, replace_text: str) -> bool:
         options=_opts,
         aliases={"y": "1", "n": "2"},
         audit_cmd=f"EDIT:{filepath}",
+        card_text=_file_card_text(
+            f"EDIT line {start_line} of",
+            filepath,
+            [f"- {l}" for l in old_lines] + [f"+ {l}" for l in new_lines],
+            len(old_lines) + len(new_lines),
+        ),
     )
     if choice is None:
         _queue_for_approval(
@@ -15914,6 +15956,7 @@ def confirm_edit(filepath: Any, find_text: str, replace_text: str) -> bool:
             return False
     else:
         print(_pill("SKIPPED"))
+        _agent_note_denied(_deny_key)
         globals()["_LAST_DENIED_ACTION"] = {"kind": "edit", "path": filepath}
         _remember_last_action("edit_denied", path=filepath)
         return False
