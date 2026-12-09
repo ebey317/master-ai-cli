@@ -112,6 +112,45 @@ flowchart LR
 
 ## Quick Start
 
+### First 10 minutes
+
+1. **Install**
+   ```bash
+   git clone https://github.com/ebey317/master-ai-cli
+   cd master-ai-cli
+   bash install.sh
+   ```
+
+2. **Add one key** (a free tier is fine)
+   ```bash
+   bash setup_keys.sh
+   # Pick OpenRouter (free tier) or Groq (free tier) when prompted.
+   ```
+
+3. **First prompt**
+   ```bash
+   master-ai
+   # Then type: "What files are in the current directory?"
+   ```
+
+4. **Run a 100-step job**
+   ```bash
+   MASTER_AI_MAX_STEPS=100 master-ai --task "Review the whole repo for bugs" --headless
+   ```
+   The job runs up to 100 steps; when the conversation fills up, older output is trimmed and the job carries on instead of stopping.
+
+5. **Stop a job**
+   - `activity cancel` — stops the currently running job
+   - `x` — exits Master AI entirely
+
+6. **Go back to the old version**
+   ```bash
+   git checkout <previous-commit>
+   bash install.sh
+   ```
+
+### Full Quick Start
+
 ```bash
 # 1. Clone
 git clone https://github.com/ebey317/master-ai-cli

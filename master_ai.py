@@ -11797,6 +11797,20 @@ def show_help() -> Any:
     """
     hidden = _load_hidden_help_sections()
     all_sections = [
+        # ── START HERE (first; keeps this order, never alphabetized) ──
+        (
+            "START HERE",
+            [
+                ("just type", "talk to it: ask a question or give it a job"),
+                ("read <path>", "pull a file into the conversation"),
+                ("ask for a file", "say 'create notes.txt with my to-do list'"),
+                ("ask for a command", "say 'run the tests' - it asks before running"),
+                ("model", "switch which AI answers"),
+                ("activity", "see your jobs"),
+                ("activity cancel", "stop the job that is running"),
+                ("help", "show every command, by topic"),
+            ],
+        ),
         # ── PURPOSE-BASED SECTIONS (first — what people actually want) ──
         (
             "GETTING STARTED",
@@ -12040,7 +12054,10 @@ def show_help() -> Any:
         blocks.sort(key=lambda block: block[0][0].lower())
         return [row for block in blocks for row in block]
 
-    all_sections = [(name, _alphabetize_rows(rows)) for name, rows in all_sections]
+    all_sections = [
+        (name, rows if name == "START HERE" else _alphabetize_rows(rows))
+        for name, rows in all_sections
+    ]
 
     # Filter out sections the user has hidden via `help hide <name>`
     sections = [s for s in all_sections if s[0].upper() not in hidden]
