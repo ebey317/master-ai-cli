@@ -329,37 +329,64 @@ window {{
 }}
 #title {{
     color: {theme.accent};
-    font-family: monospace;
-    font-size: 13px;
-    font-weight: bold;
-    margin-bottom: 4px;
+    font-family: sans-serif;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 3px;
+    margin-bottom: 6px;
 }}
 #state {{
     color: {theme.text_secondary};
-    font-family: monospace;
+    font-family: sans-serif;
     font-size: 10px;
+    letter-spacing: 2px;
     margin-top: 2px;
 }}
 #card {{
     color: {theme.text};
     font-family: monospace;
-    font-size: 12px;
+    font-size: 13px;
 }}
 #card label {{
     color: {theme.text_secondary};
 }}
 button {{
+    background-image: none;
     background-color: {theme.surface};
     color: {theme.text};
     border: 1px solid {theme.border};
-    border-radius: 6px;
-    font-family: monospace;
+    border-radius: 999px;
+    box-shadow: none;
+    text-shadow: none;
+    font-family: sans-serif;
     font-size: 12px;
-    padding: 6px 10px;
-    margin: 3px;
+    font-weight: 600;
+    padding: 8px 18px;
+    margin: 4px;
 }}
 button:hover {{
     background-color: {theme.border};
+    border-color: {theme.accent};
+}}
+button.primary {{
+    background-color: {theme.accent};
+    color: {theme.background};
+    border-color: {theme.accent};
+}}
+button.primary:hover {{
+    background-color: {theme.text};
+    border-color: {theme.text};
+}}
+button.stop {{
+    background-color: transparent;
+    color: {theme.accent};
+    border-color: {theme.accent};
+    font-size: 11px;
+    letter-spacing: 1px;
+}}
+button.stop:hover {{
+    background-color: {theme.accent};
+    color: {theme.background};
 }}
 button.selected {{
     background-color: {theme.accent};
@@ -377,13 +404,15 @@ button.success {{
 _OPAQUE_CSS_TAIL = """
 window {{
     background-color: {bg};
-    border: 2px solid {accent};
-    border-radius: 10px;
+    border: 1px solid {accent};
+    border-radius: 18px;
+    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.6);
 }}
 #panel {{
     background-color: {bg};
     border: none;
-    padding: 6px;
+    border-radius: 18px;
+    padding: 16px;
 }}
 """
 
@@ -511,6 +540,7 @@ class ThootieOverlay:
         header.pack_start(self._title_label, True, True, 0)
         self._stop_button = Gtk.Button(label="■ STOP")
         self._stop_button.set_can_focus(False)
+        self._stop_button.get_style_context().add_class("stop")
         self._stop_button.set_size_request(96, 40)  # big enough to tap
         self._stop_button.connect("clicked", lambda _b: stop_agent_work())
         header.pack_end(self._stop_button, False, False, 0)
@@ -760,6 +790,8 @@ class ThootieOverlay:
         for key, label in labels.items():
             btn = Gtk.Button(label=label)
             btn.set_can_focus(False)
+            if key in ("once", "yes", "approve"):
+                btn.get_style_context().add_class("primary")
             btn.connect("clicked", lambda _b, k=key: callback(k) if callback else None)
             self._button_box.pack_start(btn, True, True, 0)
         self._button_box.set_no_show_all(False)

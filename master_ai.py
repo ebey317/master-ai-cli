@@ -10053,13 +10053,10 @@ def show_hint(title: Any, body: str) -> None:
     global HINTS
     if not HINTS:
         return
-    print(f"\n  {C}◈ {Y}{title}{X}")
-    print(f"  {C}{'─' * 55}{X}")
-    for line in body.strip().splitlines():
-        if line.strip():
-            print(f"  {W}▸ {line}{X}")
-    print(f"  {C}{'─' * 55}{X}")
-    print(f"  {W}{Y}type hints off to disable tips{X}\n")
+    lines = [l.strip() for l in body.strip().splitlines() if l.strip()]
+    print(f"\n  \033[38;5;173m◈{X} {BOLD}{title}{X}")
+    for line in lines:
+        print(f"  \033[38;5;245m  {line}{X}")
 
 
 # ── MODE HELPERS ──────────────────────────────────────────────
@@ -13331,20 +13328,23 @@ def _cwd_fence_ok(filepath: Any) -> tuple:
 # failure/blocked, yellow for skipped/warned.
 def _pill(kind: Any, detail: str = "") -> Any:
     """Return a colored pill badge + optional trailing detail."""
-    badges = {
-        "RAN": f"{BTN_G} RAN     {X}",
-        "FOUND": f"{BTN_G} FOUND   {X}",
-        "CREATED": f"{BTN_G} CREATED {X}",
-        "EDITED": f"{BTN_G} EDITED  {X}",
-        "DONE": f"{BTN_G} DONE    {X}",
-        "SIGPIPE": f"{BTN_Y} SIGPIPE {X}",
-        "POLICY": f"{BTN_C} POLICY  {X}",
-        "BLOCKED": f"{BTN_R} BLOCKED {X}",
-        "SKIPPED": f"{BTN_Y} SKIPPED {X}",
-        "ERROR": f"{BTN_R} ERROR   {X}",
-        "WARN": f"{BTN_Y} WARN    {X}",
+    # A coloured dot and a bold word, the way Claude Code marks each step:
+    # quiet enough to read a long job, clear enough to spot a failure.
+    colours = {
+        "RAN": G,
+        "FOUND": G,
+        "CREATED": G,
+        "EDITED": G,
+        "DONE": G,
+        "SIGPIPE": Y,
+        "SKIPPED": Y,
+        "WARN": Y,
+        "POLICY": C,
+        "BLOCKED": R,
+        "ERROR": R,
     }
-    tag = badges.get(kind, f"[{kind}]")
+    colour = colours.get(kind)
+    tag = f"{colour}●{X} {BOLD}{colour}{kind}{X}" if colour else f"[{kind}]"
     return f"  {tag}  {detail}" if detail else f"  {tag}"
 
 
@@ -16414,7 +16414,7 @@ def startup_check() -> Any:
         cloud_text = "Cloud OK" if cloud_ok else "Local only"
         web_text = "Web OK" if web_ok else "Web setup needed"
         print(
-            f"  {G}● system ready{X}  │  {C}Ollama {'OK' if ollama_ok else 'OFF'}{X}  │  {C}{cloud_text}{X}  │  {C}{web_text}{X}"
+            f"  {G}●{X} \033[38;5;245mready  ·  Ollama {'OK' if ollama_ok else 'off'}  ·  {cloud_text}  ·  {web_text}{X}"
         )
         return errors
 
@@ -16761,19 +16761,33 @@ def _show_tui_credit_roll(
         return False
     host = os.uname().nodename if hasattr(os, "uname") else "localhost"
     user = os.environ.get("USER") or os.environ.get("LOGNAME") or "user"
+    brand, soft = "\033[38;5;173m", "\033[38;5;245m"
+    inner = 46
+
+    def row(text: str, shown: int, colour: str = "") -> str:
+        pad = " " * max(0, inner - 2 - shown)
+        return f"  {brand}│{X} {colour}{text}{X}{pad} {brand}│{X}"
+
     lines = [
         "",
-        f"{BC}  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{X}",
-        f"{BC}    🥷  {BW}MASTER AI{X}",
-        f"{BG}    Vision · Voice · Web · Code{X}",
-        f"{BC}    HOST:{BW} {host}{X}",
-        f"{BC}    USER:{BW} {user}{X}",
-        f"{BC}    STATUS:{BG} ● ONLINE{X}",
+        f"  {brand}╭{'─' * inner}╮{X}",
+        row(f"🥷 {BOLD}Master AI{X}", 12),
+        row("Vision · Voice · Web · Code", 27, soft),
+        row("", 0),
+        row(
+            f"{user}@{host}   {G}●{X} {soft}online{X}", len(user) + len(host) + 12, soft
+        ),
     ]
     if update_message:
-        lines.append(f"{update_color or BC}    UPDATE:{BW} {update_message}{X}")
+        lines.append(
+            row(
+                f"update: {update_message}"[: inner - 3],
+                min(inner - 3, 8 + len(update_message)),
+                soft,
+            )
+        )
     lines += [
-        f"{BC}  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{X}",
+        f"  {brand}╰{'─' * inner}╯{X}",
         "",
     ]
     for line in lines:
@@ -16782,7 +16796,7 @@ def _show_tui_credit_roll(
             sys.stdout.flush()
         except Exception:
             pass
-        time.sleep(0.10)
+        time.sleep(0.04)
     return True
 
 
@@ -18629,7 +18643,9 @@ def main() -> None:
 
     startup_check()
 
-    print(f"  {G}● engine ONLINE  │  {cloud_status}  │  {mem_count} facts{X}")
+    print(
+        f"  {G}●{X} \033[38;5;245mengine online  ·  {cloud_status}  ·  {mem_count} facts{X}"
+    )
     print()
 
     show_last_summary()

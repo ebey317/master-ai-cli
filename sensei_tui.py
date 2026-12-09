@@ -69,6 +69,18 @@ from prompt_toolkit.output import ColorDepth
 from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import Box, Dialog, Frame, RadioList, TextArea
+from prompt_toolkit.widgets.base import Border
+
+# Rounded corners on every frame and dialog: the one change that most separates
+# a polished terminal app from a boxy one.
+Border.TOP_LEFT, Border.TOP_RIGHT = "╭", "╮"
+Border.BOTTOM_LEFT, Border.BOTTOM_RIGHT = "╰", "╯"
+
+# One calm palette: warm coral brand accent, neutral greys, no filled rainbow.
+BRAND = "#d97757"
+INK = "#e6e6e6"
+MUTED = "#8b8f98"
+FAINT = "#4a4f5a"
 
 from command_registry import COMMANDS as _REGISTRY_COMMANDS
 
@@ -671,15 +683,27 @@ class SenseiApp:
         # rendering re-anchors to the invisible cursor each frame, so the
         # wheel would otherwise snap back every repaint. Overriding these
         # two methods keeps wheel and page-up/down on the same offset.
+        def _wheel_step() -> int:
+            # A flick of the wheel should travel: lines per notch grow while
+            # notches keep arriving close together, and reset when they stop.
+            now = time.monotonic()
+            self._wheel_streak = (
+                getattr(self, "_wheel_streak", 0) + 1
+                if now - getattr(self, "_wheel_last", 0.0) < 0.15
+                else 0
+            )
+            self._wheel_last = now
+            return 3 * (1 + min(3, self._wheel_streak // 3))
+
         def _wheel_up():
-            self._request_scroll(3)
+            self._request_scroll(_wheel_step())
             try:
                 self._app.invalidate()
             except Exception:
                 pass
 
         def _wheel_down():
-            self._request_scroll(-3)
+            self._request_scroll(-_wheel_step())
             try:
                 self._app.invalidate()
             except Exception:
@@ -696,8 +720,8 @@ class SenseiApp:
         # input station returns focus there.
         self._output_frame = Frame(
             self._output_window,
-            title=" chat ",
-            style="class:frame",
+            title="",
+            style="class:frame.chat",
             modal=False,
         )
 
@@ -718,7 +742,7 @@ class SenseiApp:
         self._status_window = Window(
             content=self._status_control,
             height=1,
-            align=WindowAlign.CENTER,
+            align=WindowAlign.LEFT,
             style="class:status",
         )
 
@@ -794,7 +818,7 @@ class SenseiApp:
         self._header_window = Window(
             content=self._header_control,
             height=1,
-            align=WindowAlign.CENTER,
+            align=WindowAlign.LEFT,
             style="class:header",
         )
 
@@ -893,62 +917,32 @@ class SenseiApp:
         # chrome so the mode is visible at a glance, not just in status.
         return Style.from_dict(
             {
-                "status": f"{accent} bold",
-                # 2026-09-24: per-field status colors, fixed regardless of
-                # mode — the mode accent (used everywhere else: frame,
-                # header, legend, below) is a stoplight (Plan=muted red,
-                # Review=amber, Auto=green), which meant the WHOLE status
-                # bar quietly turned red in Plan mode along with the chrome.
-                # Elijah: "I don't want red up there" + "all of them to have
-                # different colors" — these are independent of the accent
-                # and of each other, and none of them are red.
-                # 2026-09-24: first pass had two near-duplicate pairs (tts
-                # and model_pinned were both cyan-ish; mode and proj were
-                # both blue) — technically different hex values but not
-                # actually distinguishable at a glance. Elijah: "they need
-                # to all be different colors, not the same color at all.
-                # nothing on the line, the same color." Redone as 10
-                # deliberately spaced hues around the color wheel instead
-                # of picked ad hoc, so every field is genuinely tellable
-                # apart from every other, not just numerically different.
-                "status.sep": "#999999",
-                # 2026-10-22: filled badges, not just colored text — Elijah,
-                # after comparing this bar against Pupil/the Dashboard web
-                # UI's own badge/pill chips all day: "I think I need
-                # badges... it needs to be more polished." Same hues as
-                # before (the color-coding above was already meaningful,
-                # just never filled), extended with a background + an
-                # explicit contrasting text color per field, matching
-                # _pill()'s existing badge language in master_ai.py (colored
-                # bg + black text) instead of inventing a second system.
-                # Lighter/brighter hues get black text, darker/more
-                # saturated ones get white — the same contrast rule most
-                # badge systems (Material's own included) use for this
-                # exact color family.
-                "status.mode": "bg:#29b6f6 #000000 bold",
-                "status.tts": "bg:#26a69a #000000 bold",
-                # MODEL is label + value as two separate colors (2026-09-24,
-                # Elijah: "model can be a different color from the active
-                # model selection, pinned model") — label stays its own
-                # color; the value's color signals whether it's locked in
-                # (explicit pin, won't drift) or just auto-routed (could
-                # change next turn), so that state reads at a glance.
-                "status.model_label": "bg:#ab47bc #ffffff bold",
-                "status.model_pinned": "bg:#66bb6a #000000 bold",
-                "status.model_auto": "bg:#7e57c2 #ffffff bold",
-                "status.ctx": "bg:#ffa726 #000000 bold",
-                "status.mem": "bg:#c0ca33 #000000 bold",
-                "status.tasks": "bg:#fdd835 #000000 bold",
-                "status.proj": "bg:#5c6bc0 #ffffff bold",
-                "status.task": "bg:#8d6e63 #ffffff bold",
+                "status": f"{MUTED}",
+                "status.sep": f"{FAINT}",
+                "status.mode": f"{accent} bold",
+                "status.tts": "#7aa2f7",
+                "status.model_label": f"{MUTED}",
+                "status.model_pinned": f"{BRAND} bold",
+                "status.model_auto": "#bb9af7 bold",
+                "status.ctx": "#e0af68",
+                "status.mem": f"{MUTED}",
+                "status.tasks": "#e0af68",
+                "status.proj": "#7aa2f7",
+                "status.task": f"{MUTED}",
+                "header.brand": f"{BRAND} bold",
+                "header.dim": f"{FAINT}",
+                "frame.chat": f"{FAINT}",
+                "frame.chat frame.border": f"{FAINT}",
+                "frame.chat frame.label": f"{FAINT}",
+                "legend.mode": f"{accent} bold",
                 "frame": f"{accent} bold",
                 "frame.label": f"{accent} bold",
-                "legend": f"{accent}",
-                "sep": "#999999",
-                "tip": "#1a7a3a italic bold",
-                "thinking": "#c7761a bold",
-                "textinput": "#ffffff noinherit",
-                "header": f"{accent} bold",
+                "legend": f"{MUTED}",
+                "sep": f"{FAINT}",
+                "tip": f"{MUTED} italic",
+                "thinking": f"{BRAND} bold",
+                "textinput": f"{INK} noinherit",
+                "header": f"{BRAND} bold",
                 # Chat content — noinherit so the Frame's mode color doesn't
                 # bleed onto text. Semantic ANSI codes from _paint_line render
                 # true (blue=file/info, yellow=plan, green=voice, red=warning).
@@ -960,9 +954,10 @@ class SenseiApp:
                 # stoplight — Plan red / Review amber / Auto green. Track stays
                 # neutral gray so the thumb has contrast. Mouse drag works when
                 # SENSEI_MOUSE=1 (Elijah's remote/phone profile).
-                "scrollbar": "#666666 noinherit",
-                "scrollbar.background": "#444444 noinherit",
-                "scrollbar.button": f"bg:{accent} {accent} bold noinherit",
+                "scrollbar": f"{FAINT} noinherit",
+                "scrollbar.background": "bg:#1e2128 noinherit",
+                "legend.scrolled": f"{BRAND} bold",
+                "scrollbar.button": f"bg:{BRAND} {BRAND} noinherit",
                 "scrollbar.arrow": f"{accent} bold noinherit",
                 # /model picker (Dialog+RadioList, _show_picker) — 2026-09-14,
                 # Elijah: "solid blue screen is dull, doesn't match the brand."
@@ -1049,10 +1044,20 @@ class SenseiApp:
         """
         # Ensure cache is populated for this frame. If _render_output
         # hasn't been called yet this tick (cold start), populate now.
-        if self._output_render_cache is None:
-            self._render_output()
+        self._fresh_line_count()
         total = self._output_render_lines
-        y = max(0, total - self._scroll_offset - 1)
+        offset = min(self._scroll_offset, max(0, total - 1))
+        # Pin the viewport directly. Moving only the invisible cursor left the
+        # first notches "dead" (the cursor just walked up through a view that
+        # never moved), and Home/End/wheel then disagreed with the scrollbar.
+        # Chat lines are pre-wrapped, so one line is one row here.
+        info = getattr(self._output_window, "render_info", None)
+        height = (info.window_height if info is not None else 0) or max(
+            5, _term_size().lines - 9
+        )
+        top = max(0, total - height - offset)
+        self._output_window.vertical_scroll = top
+        y = min(max(0, total - 1), top + height - 1)
         return Point(x=0, y=y)
 
     def _apply_scroll_to_render(self, offset_int: int) -> None:
@@ -1183,14 +1188,17 @@ class SenseiApp:
 
     def _render_header(self):
         width = max(10, _term_size().columns)
-        clock = time.strftime("%m/%d/%Y %I:%M:%S %p")
-        title = (
-            f"MASTER AI — SENSEI {clock}"
-            if width < 76
-            else f"🥷 MASTER AI — SENSEI {clock}"
+        clock = time.strftime("%a %b %-d  %-I:%M %p")
+        brand = " 🥷 Master AI"
+        sub_title = "  Sensei" if width >= 50 else ""
+        gap = max(1, width - get_cwidth(brand) - get_cwidth(sub_title) - len(clock) - 2)
+        return FormattedText(
+            [
+                ("class:header.brand", brand),
+                ("class:header.dim", sub_title),
+                ("class:header.dim", " " * gap + clock + " "),
+            ]
         )
-        # Truncate only; don't pad to full width so the Window can actually center it.
-        return FormattedText([("class:header", _fit_text(title, width).rstrip())])
 
     def _render_label(self):
         width = max(10, _term_size().columns - 6)
@@ -1229,15 +1237,25 @@ class SenseiApp:
         # Single slash-command namespace. The legend advertises the one
         # prefix that opens the command palette, plus a few core shortcuts.
         current_mode = getattr(self, "_mode", "plan").upper()
+        behind = int(min(self._scroll_offset, self._max_offset()))
+        if behind > 0:
+            return FormattedText(
+                [
+                    ("class:legend.scrolled", f" ↑ scrolled back {behind} lines"),
+                    (
+                        "class:legend",
+                        "  ·  End = back to latest  ·  PgUp/PgDn  ·  wheel",
+                    ),
+                ]
+            )
         return FormattedText(
             [
-                ("class:legend", f"MODE {current_mode}"),
-                ("class:sep", " · "),
-                ("class:legend", "/help"),
-                ("class:sep", " · "),
+                ("class:legend.mode", f" ⏵⏵ {current_mode.lower()} mode"),
+                ("class:legend", "  (shift+tab to cycle)"),
+                ("class:sep", "  ·  "),
+                ("class:legend", "/ for commands"),
+                ("class:sep", "  ·  "),
                 ("class:legend", "/model"),
-                ("class:sep", " · "),
-                ("class:legend", "Shift+Tab mode"),
             ]
         )
 
@@ -1619,6 +1637,26 @@ class SenseiApp:
             self._scroll_to(0)
             event.app.invalidate()
 
+        # From the input box: Ctrl+Home / Ctrl+End always jump, and plain
+        # Home / End jump when nothing is typed (otherwise they move the cursor).
+        @kb.add("c-home")
+        @kb.add(
+            "home",
+            filter=Condition(lambda: not self._chat_focused and not self._input.text),
+        )
+        def _input_scroll_top(event):
+            self._scroll_to(10_000)
+            event.app.invalidate()
+
+        @kb.add("c-end")
+        @kb.add(
+            "end",
+            filter=Condition(lambda: not self._chat_focused and not self._input.text),
+        )
+        def _input_scroll_bottom(event):
+            self._scroll_to(0)
+            event.app.invalidate()
+
         # Clicking the input frame or pressing Escape returns focus to input.
         @kb.add("escape")
         def _focus_input_escape(event):
@@ -1653,6 +1691,23 @@ class SenseiApp:
         # user is scrolled up) would sit unapplied until the next wheel notch.
         self._start_scroll_anim()
 
+    def _fresh_line_count(self) -> None:
+        """Make sure the line count matches what is in the chat right now."""
+        if (
+            self._output_render_cache is None
+            or self._output_render_cache_version != self._output_version
+        ):
+            self._render_output()
+
+    def _max_offset(self) -> float:
+        """Furthest the chat can scroll back: the top line at the top of the view."""
+        self._fresh_line_count()
+        info = getattr(self._output_window, "render_info", None)
+        height = (info.window_height if info is not None else 0) or max(
+            5, _term_size().lines - 9
+        )
+        return float(max(0, self._output_render_lines - height))
+
     def _request_scroll(self, delta: int) -> None:
         """User scroll input: move the target, let the animator glide there.
 
@@ -1662,13 +1717,15 @@ class SenseiApp:
         teleports couldn't produce.
         """
         with self._scroll_anim_lock:
-            self._scroll_target = max(0.0, self._scroll_target + float(delta))
+            self._scroll_target = min(
+                self._max_offset(), max(0.0, self._scroll_target + float(delta))
+            )
         self._start_scroll_anim()
 
     def _scroll_to(self, offset: int) -> None:
         """Absolute target — top/bottom jumps glide instead of teleporting."""
         with self._scroll_anim_lock:
-            self._scroll_target = max(0.0, float(offset))
+            self._scroll_target = min(self._max_offset(), max(0.0, float(offset)))
         self._start_scroll_anim()
 
     def _start_scroll_anim(self) -> None:
