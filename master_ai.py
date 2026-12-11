@@ -156,6 +156,7 @@ import orchestration as _orchestration_mod  # noqa: E402 — after sensei_tables
 import perpetual_review
 import runtime_host
 import shell_colors
+import thread_style
 from command_registry import COMMANDS as _REGISTRY_COMMANDS
 from sensei_tables import (  # noqa: F401
     _A_APPEAR,
@@ -5225,7 +5226,7 @@ def ask_local_stream(
         # whether the NEXT thing printed needs the margin first (true right
         # after any line ending in \n; false for the very first line, which
         # continues directly after the prefix already printed).
-        _stream_margin = _reply_margin_for_prefix(f"\n{M}  🥋{X} ")
+        _stream_margin = thread_style.gutter()
         _at_line_start = [False]
 
         def _emit(s: str) -> None:
@@ -5292,7 +5293,11 @@ def ask_local_stream(
                         if not first_token_seen:
                             local_thinking_stop(_anim)
                             _anim = None
-                            print(f"\n{M}  🥋{X} ", end="", flush=True)
+                            print(
+                                thread_style.reply_prefix(_thread_model_label(model)),
+                                end="",
+                                flush=True,
+                            )
                             first_token_seen = True
                             ttft_s = time.time() - _t0
                         full_text.append(token)
@@ -9946,14 +9951,25 @@ def _ensure_rich() -> Any:
     return _RICH_OK
 
 
+def _thread_model_label(model: Any = None) -> str:
+    """Model name for the reply header: the explicit one, else the cloud slug
+    that just answered, else the pinned model, else nothing (never a guess)."""
+    if model:
+        return str(model)
+    slug = globals().get("_LAST_CLOUD_SLUG")
+    if slug:
+        return str(slug)
+    pin = globals().get("PINNED_MODEL")
+    return str(pin).split("::", 1)[-1] if pin else ""
+
+
 def _reply_margin_for_prefix(prefix: Any) -> Any:
     """Visible-width margin matching a printed reply prefix (e.g. "  🥋 "),
     so wrapped/continuation lines line up under the first instead of
     landing flush at column 0. Shared by render_reply() and
     ask_local_stream()'s line painter -- both print the same shape of
     prefix before streaming/rendering the actual reply."""
-    visible = _PREFIX_ANSI_RE.sub("", prefix or "")
-    return " " * len(visible.rsplit("\n", 1)[-1])
+    return thread_style.margin_for(prefix)
 
 
 def render_reply(
@@ -10005,14 +10021,18 @@ def render_reply(
         except Exception:
             pass
 
-    if SENSEI_REPLY_LINE_DELAY > 0 and "\n" in rendered:
+    # Every line gets the margin (the gutter bar), with or without the
+    # line-by-line pacing: the unpaced path used to print the capture raw,
+    # so wrapped/continuation lines landed flush left.
+    if "\n" in rendered:
         lines = rendered.split("\n")
         last = len(lines) - 1
         for i, line in enumerate(lines):
             out = line.rstrip() if i == 0 else margin + line.rstrip()
             if i < last:
                 print(out, flush=True)  # implicit newline
-                time.sleep(SENSEI_REPLY_LINE_DELAY)
+                if SENSEI_REPLY_LINE_DELAY > 0:
+                    time.sleep(SENSEI_REPLY_LINE_DELAY)
             else:
                 print(out, end="", flush=True)
     else:
@@ -17390,7 +17410,9 @@ def _display_reasoning_answer(user_text: Any, answer: Any, history: list) -> boo
     safe_answer = _neutralize_directive_lines((answer or "").strip())
     if not safe_answer:
         return False
-    render_reply(safe_answer, prefix=f"\n{M}  🥋{X} ", suffix="")
+    render_reply(
+        safe_answer, prefix=thread_style.reply_prefix(_thread_model_label()), suffix=""
+    )
     history.append({"role": "user", "content": user_text})
     history.append({"role": "assistant", "content": safe_answer})
     if TTS_ENABLED:
@@ -19767,7 +19789,11 @@ def main() -> None:
             _cont_reply = ask_cloud(_cont_messages, provider=_cont["provider"])
             if _cont_reply:
                 history.append({"role": "assistant", "content": _cont_reply})
-                render_reply(_cont_reply, prefix=f"\n{M}  🥋{X} ", suffix="")
+                render_reply(
+                    _cont_reply,
+                    prefix=thread_style.reply_prefix(_thread_model_label()),
+                    suffix="",
+                )
                 if PENDING_CONTINUATION:
                     # ask_cloud hit the limit again — accumulate, don't overwrite.
                     globals()["PENDING_CONTINUATION"]["so_far"] = (
@@ -21137,7 +21163,9 @@ def main() -> None:
         cached = None if _skip_exact_cache else cache_lookup(user_text)
         if cached:
             render_reply(
-                cached, prefix=f"\n{M}  🥋{X} ", suffix=f"  {BTN_C} cached {X}\n"
+                cached,
+                prefix=thread_style.reply_prefix(_thread_model_label()),
+                suffix=f"  {BTN_C} cached {X}\n",
             )
             threading.Thread(target=speak, args=(cached,), daemon=True).start()
             continue
