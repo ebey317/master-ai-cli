@@ -151,6 +151,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import approval_queue
+import chat_history
 import code_colors
 import orchestration as _orchestration_mod  # noqa: E402 — after sensei_tables
 import perpetual_review
@@ -5614,7 +5615,7 @@ def _inject_system_capabilities(force: bool = False) -> Any:
 
 def _system_prefix() -> Any:
     """Identity plus what this machine has, as one system-prompt head."""
-    parts = [MASTER_AI_IDENTITY_SYSTEM]
+    parts = [MASTER_AI_IDENTITY_SYSTEM, chat_history.where_text(CHATS_DIR, SESSION_TS)]
     caps = _inject_system_capabilities()
     if caps:
         parts.append("THIS MACHINE (probed, not assumed):\n" + caps)
@@ -17844,14 +17845,14 @@ def _sessions_list_entries(limit: int = 30) -> Any:
     preview pulled from the summary's first bullet — same shape as Hermes'
     own `sessions list` (numbered, title/preview, excludes current),
     scoped down to sensei's flat-file storage instead of a session database."""
-    chats = sorted(CHATS_DIR.glob("*.chat"), reverse=True)
+    chats = chat_history.all_files("*.chat", CHATS_DIR)
     entries = []
     needs_title_paths = []
     for chat_path in chats:
         ts = chat_path.stem
         if ts == str(SESSION_TS):
             continue  # never list the session you're already in
-        summary_path = CHATS_DIR / f"{ts}.summary"
+        summary_path = chat_path.with_suffix(".summary")
         date_str, preview, title = "", "", ""
         try:
             first_line = chat_path.read_text(errors="replace").splitlines()[0]
@@ -17918,7 +17919,7 @@ def _sessions_list_entries(limit: int = 30) -> Any:
                 # so the title sticks and the next call doesn't redo the work.
                 if title:
                     try:
-                        summary_path = CHATS_DIR / f"{entry['ts']}.summary"
+                        summary_path = Path(entry["chat_path"]).with_suffix(".summary")
                         header_date = entry.get("date") or entry["ts"]
                         _atomic_write_text(
                             summary_path,
@@ -18071,7 +18072,7 @@ def _batch_cloud_titles(chat_paths: Any) -> Any:
 def show_last_summary() -> None:
     """Compact 1-line session note. 'load summary' reveals the full bullets."""
     try:
-        summaries = sorted(CHATS_DIR.glob("*.summary"), reverse=True)
+        summaries = chat_history.all_files("*.summary", CHATS_DIR)
         if not summaries:
             return
         latest = summaries[0]
@@ -19982,7 +19983,7 @@ def main() -> None:
 
         if lo == "load session":
             try:
-                chats = sorted(CHATS_DIR.glob("*.chat"), reverse=True)
+                chats = chat_history.all_files("*.chat", CHATS_DIR)
                 if not chats:
                     print(f"  {Y}No saved sessions found.{X}")
                 else:
@@ -22344,7 +22345,7 @@ def _handle_load_summary(history: list) -> str:
     arm could be read without reading all the others.
     """
     try:
-        summaries = sorted(CHATS_DIR.glob("*.summary"), reverse=True)
+        summaries = chat_history.all_files("*.summary", CHATS_DIR)
         if not summaries:
             print(f"  {Y}No summaries found yet.{X}")
         else:
