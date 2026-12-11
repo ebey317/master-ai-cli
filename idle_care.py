@@ -89,6 +89,7 @@ class IdleCare:
         self._at_prompt = False
         self._since = clock()
         self._ticked = False
+        self._due: list[str] = []
         self._stop = threading.Event()
 
     def at_prompt(self, waiting: bool) -> None:
@@ -104,14 +105,21 @@ class IdleCare:
             if not self._at_prompt or self._ticked:
                 return False
             idle = self._clock() - self._since
-        if not self._chores_now(idle):
+        chores = self._chores_now(idle)
+        if not chores:
             return False
         with self._lock:
             if not self._at_prompt or self._ticked:
                 return False
             self._ticked = True
+            self._due = list(chores)
         self._put(TICK)
         return True
+
+    def due_chores(self) -> list[str]:
+        """The chores the last tick was sent for, computed at the real idle time."""
+        with self._lock:
+            return list(self._due)
 
     def start(self) -> None:
         def run() -> None:

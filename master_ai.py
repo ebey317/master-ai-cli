@@ -18062,7 +18062,8 @@ def _idle_chores(idle_s: float) -> list[str]:
 
 def _idle_care_run(history: Any) -> None:
     """Main thread, at the prompt, nobody typing: do the idle chores."""
-    chores = _idle_chores(1e9)  # the timer already decided it is idle
+    care = globals().get("_IDLE_CARE")
+    chores = care.due_chores() if care is not None else []
     if "compact" in chores:
         before = sum(len(m.get("content", "") or "") for m in history)
         try:

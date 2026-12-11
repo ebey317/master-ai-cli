@@ -87,8 +87,8 @@ def test_install_sh_help_exits_cleanly(tmp_path):
     assert _home_files(home) == [], f"unexpected files created: {_home_files(home)}"
 
 
-def test_install_sh_key_helper_accepts_cerebras_and_fireworks(tmp_path):
-    """install.sh's shared helper must save csk- and fw_ keys to ~/.master_ai_keys."""
+def test_install_sh_key_helper_detects_provider_from_prefix(tmp_path):
+    """install.sh's shared helper must save csk-, fw_ and sk- keys to ~/.master_ai_keys."""
     home = tmp_path / "home"
     home.mkdir()
     keys_file = home / ".master_ai_keys"
@@ -106,7 +106,12 @@ def test_install_sh_key_helper_accepts_cerebras_and_fireworks(tmp_path):
     helper_file.write_text(helper)
 
     env = {**os.environ, "HOME": str(home)}
-    script = f'source "{helper_file}"; _save_detected_key "csk-abcdefghijklmnopqrstuvwxyz1234567890"; _save_detected_key "fw_abcdefghijklmnopqrstuvwxyz1234567890"'
+    script = (
+        f'source "{helper_file}"; '
+        '_save_detected_key "csk-abcdefghijklmnopqrstuvwxyz1234567890"; '
+        '_save_detected_key "fw_abcdefghijklmnopqrstuvwxyz1234567890"; '
+        '_save_detected_key "sk-abcdefghijklmnopqrstuvwxyz1234567890"'
+    )
     result = subprocess.run(
         ["bash", "-c", script],
         capture_output=True,
@@ -117,19 +122,12 @@ def test_install_sh_key_helper_accepts_cerebras_and_fireworks(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "cerebras: saved as PRIMARY" in result.stdout
     assert "fireworks: saved as PRIMARY" in result.stdout
+    assert "deepseek: saved as PRIMARY" in result.stdout
 
     data = json.loads(keys_file.read_text())
     assert data["cerebras"] == "csk-abcdefghijklmnopqrstuvwxyz1234567890"
     assert data["fireworks"] == "fw_abcdefghijklmnopqrstuvwxyz1234567890"
-
-
-def test_install_sh_no_longer_has_inline_key_prefix_maps():
-    """The three inline Python prefix maps should have been replaced."""
-    text = INSTALL_SH.read_text()
-    assert "_save_detected_key" in text
-    assert "from setup_wizard import _detect_provider" in text
-    # The old repeated deepseek line should be gone entirely.
-    assert 'elif key.startswith("sk-"):      field = "deepseek"' not in text
+    assert data["deepseek"] == "sk-abcdefghijklmnopqrstuvwxyz1234567890"
 
 
 if __name__ == "__main__":
