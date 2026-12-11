@@ -2132,6 +2132,42 @@ def _open_file_preview(path: Any | None = None) -> bool:
         return False
 
 
+_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
+_VISION_IMAGE_PATH_RE = re.compile(
+    r"""(?:^|[\s'"(])((?:~|/)[^\s'"()]*\.(?:png|jpe?g|gif|webp|bmp))(?=$|[\s'")\].,!?])""",
+    re.IGNORECASE,
+)
+_LOOK_AT_SCREEN_RE = re.compile(
+    r"\b(?:look(?:ing)?\s+at|see|read|check|what(?:'s| is)\s+on|describe|show\s+me)\b"
+    r"[^.?!]{0,40}\b(?:my\s+|the\s+)?(?:screen|desktop|screenshot)\b",
+    re.IGNORECASE,
+)
+
+
+def _image_in_text(text: str) -> str | None:
+    """First existing image file path mentioned in a plain message, so a pasted
+    or dragged path attaches without the `i <path>` command."""
+    for m in _VISION_IMAGE_PATH_RE.finditer(text or ""):
+        p = os.path.expanduser(m.group(1))
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def _capture_screen() -> str | None:
+    """Grab the current screen to a temp PNG for 'look at my screen' requests.
+    Returns the path, or None if no capture tool worked."""
+    out = os.path.join(tempfile.gettempdir(), f"sensei-screen-{int(time.time())}.png")
+    for cmd in (["scrot", "-o", out], ["import", "-window", "root", out]):
+        try:
+            if subprocess.run(cmd, capture_output=True, timeout=15).returncode == 0:
+                if os.path.getsize(out) > 0:
+                    return out
+        except Exception:
+            continue
+    return None
+
+
 def _attach_text_file(path: Any, history: list) -> bool:
     p = Path(os.path.expanduser(str(path))).expanduser()
     if not p.exists() or not p.is_file():
@@ -6877,6 +6913,71 @@ def ask_cloud_fireworks_dsv3(messages: Any) -> Any:
         return None
 
 
+_VISION_FREE_MODELS = (
+    "nvidia/nemotron-3.5-super-vl:free",
+    "google/gemma-4-31b-it:free",
+    "google/gemma-4-26b-a4b-it:free",
+)
+
+
+def _vision_models() -> list[str]:
+    """Free OpenRouter models that can read images, in try order.
+    MASTER_AI_VISION_MODELS (comma list) overrides; non-:free slugs are
+    dropped so the free-only policy still holds."""
+    raw = os.environ.get("MASTER_AI_VISION_MODELS", "")
+    slugs = [m.strip() for m in raw.split(",") if m.strip()] or list(
+        _VISION_FREE_MODELS
+    )
+    return [m for m in slugs if m.endswith(":free")]
+
+
+def ask_cloud_vision(messages: Any, image_path: Any, timeout: int = 90) -> Any:
+    """Read an image with a free cloud vision model. Returns the reply text,
+    or None if the image can't be read or no vision model answered. Never
+    answers without the image: callers must treat None as 'I could not see it'."""
+    key = KEYS.get("openrouter")
+    if not key or not image_path:
+        return None
+    try:
+        raw = Path(image_path).expanduser().read_bytes()
+    except Exception as e:
+        log(f"VISION_IMAGE_ERROR: {e}")
+        return None
+    ext = str(image_path).lower().rsplit(".", 1)[-1]
+    mime = {"jpg": "jpeg", "jpeg": "jpeg", "gif": "gif", "webp": "webp"}.get(ext, "png")
+    url = f"data:image/{mime};base64," + base64.b64encode(raw).decode()
+    convo = [dict(m) for m in _inject_identity(messages)]
+    for m in reversed(convo):
+        if m.get("role") == "user":
+            m["content"] = [
+                {"type": "text", "text": str(m.get("content", ""))},
+                {"type": "image_url", "image_url": {"url": url}},
+            ]
+            break
+    else:
+        return None
+    for model in _vision_models():
+        log(f"CLOUD [openrouter/vision {model}]")
+        req = urllib.request.Request(
+            "https://openrouter.ai/api/v1/chat/completions",
+            data=json.dumps({"model": model, "messages": convo}).encode(),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {key}",
+                "HTTP-Referer": "http://localhost",
+                "X-Title": "master-ai",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                text = json.loads(resp.read())["choices"][0]["message"]["content"]
+            if text and text.strip():
+                return text.strip()
+        except Exception as e:
+            log(f"VISION_ERROR [{model}]: {e}")
+    return None
+
+
 def _ask_openrouter(messages: Any, model: Any, label: Any, timeout: int = 60) -> Any:
     """Generic OpenRouter caller with token tracking.
 
@@ -8092,11 +8193,24 @@ def ask_cloud(messages: Any, provider: str = "opencode") -> Any:
     # silently vanishing.
     _ok, _why = _check_cloud_send_allowed()
     if not _ok:
-        choice = _safe_input(
+        _ask = (
             f"{R}  🔒 Cloud send wants to include private content ({_why}).{X}\n"
-            f"  {D}Send to cloud anyway? (y = once / a = always this session / N = no): {X}",
-            audit_cmd=f"{provider} :: {_why}",
+            f"  {D}Send to cloud anyway? (y = once / a = always this session / N = no): {X}"
         )
+        if _agent_pane_active():
+            # Nobody watches the headless pane, so a typed y/N here freezes it
+            # (and every later goal) until someone looks. Put it on a card.
+            choice = _safe_choice(
+                _ask,
+                options=[
+                    ("y", "Y", "Yes  — send it once"),
+                    ("n", "N", "No  — keep it local"),
+                ],
+                audit_cmd=f"{provider} :: {_why}",
+                card_text=f"Send private content to the cloud ({provider}): {_why}",
+            )
+        else:
+            choice = _safe_input(_ask, audit_cmd=f"{provider} :: {_why}")
         _choice_norm = choice.strip().lower() if choice is not None else ""
         if _choice_norm in ("a", "always", "all", "yes to all", "session"):
             global _PRIVACY_APPROVED_FOR_SESSION
@@ -20925,12 +21039,23 @@ def main() -> None:
         # `agent: <task>` (handled above).
 
         # ── Check cache ───────────────────────────────────────
+        # -- Plain-message images: a pasted path, or "look at my screen" --
+        if image_path is None:
+            image_path = _image_in_text(user_text)
+            if image_path is None and _LOOK_AT_SCREEN_RE.search(user_text):
+                image_path = _capture_screen()
+                if image_path is None:
+                    print(f"  {Y}I couldn't capture the screen (no scrot/import).{X}")
+            if image_path:
+                print(f"  {D}📎 reading image: {image_path}{X}")
+
         _cache_words = set(w.lower().strip(".,!?") for w in user_text.split())
         _skip_exact_cache = (
             _is_tool_required(user_text.lower())
             or bool(_cache_words & CODE_WORDS)
             or bool(_cache_words & ALTER_WORDS)
             or globals().get("MODE", "plan") in ("plan", "review", "auto")
+            or bool(image_path)
         )
         cached = None if _skip_exact_cache else cache_lookup(user_text)
         if cached:

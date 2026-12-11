@@ -1465,6 +1465,8 @@ def handle(
     # guard below.
     if decision["route"] == "cloud_vision":
         route, model, reason = "vision", decision["model"], decision["reason"]
+    elif image_path:
+        route, model, reason = "vision", MODELS["kimi"], "image attached → vision"
     # 2026-09-01: cloud_fast/cloud/cloud_deep never had the `not PINNED_MODEL`
     # guard the local branch below got on 2026-08-29 — orchestrate()'s
     # content-based peacetime scoring (REASONING_WORDS/CODE_WORDS/etc., or
@@ -2670,38 +2672,28 @@ def handle(
             )
 
     elif route == "vision":
-        print(f"{D}  [kimi-k2.5:cloud — vision]{X}")
-        reply = _call_with_hard_timeout(
-            ask_local_stream,
-            history,
-            model=MODELS["kimi"],
-            image_path=image_path,
-            timeout=_LOCAL_HARD_TIMEOUT,
-        )
+        # Never answer an image turn blind: the old chain fell through to a
+        # text-only model that silently dropped the image and guessed.
+        print(f"{D}  [reading the image — free cloud vision]{X}")
+        _spin = local_thinking_start()
+        reply = _ma_mod.ask_cloud_vision(history, image_path)
+        local_thinking_stop(_spin)
+        streamed = False
         if not reply:
+            print(f"{D}  [kimi-k2.5:cloud — vision]{X}")
             reply = _call_with_hard_timeout(
                 ask_local_stream,
                 history,
-                model=MODELS["master"],
+                model=MODELS["kimi"],
                 image_path=image_path,
                 timeout=_LOCAL_HARD_TIMEOUT,
             )
+            streamed = bool(reply)
         if not reply:
-            _spin = local_thinking_start()
-            # Local routes pop the system message for KV-cache — the fallback
-            # cloud call must re-inject CLOUD_SYSTEM or Groq/Gemini are blind
-            # to directives, identity, machine context (classic "Do you want
-            # to create..." punt pattern).
-            # On local timeout, do NOT send the full stale local history to cloud.
-            # It often contains durable-memory slices and auto-context file blobs that
-            # bias the cloud model into continuing an older topic.
-            reply = ask_cloud(fallback_user_only, provider="gemini") or ask_cloud(
-                fallback_user_only, provider="groq"
+            reply = (
+                "I couldn't read that image: no vision model answered. "
+                "I'm not going to guess what's in it. Check the path, or try again in a minute."
             )
-            local_thinking_stop(_spin)
-            streamed = False
-        else:
-            streamed = True
 
     else:
         _tool_required_turn = _is_tool_required(user_text.lower())

@@ -852,16 +852,20 @@ class ThootieOverlay:
         if timeout is not None and timeout > 0:
             self._timer_id = GLib.timeout_add_seconds(timeout, self._on_timeout)
 
-        self._approval_loop.run()
+        try:
+            self._approval_loop.run()
+        finally:
+            # Whatever ended the wait (verdict, timeout, an exception), the
+            # card must come down and the loop must reset, or the next
+            # approval is refused as "already open" and the old card stays
+            # on screen with nothing serving its buttons.
+            if self._timer_id is not None:
+                GLib.source_remove(self._timer_id)
+                self._timer_id = None
+            self._approval_loop = None
+            self.clear_buttons()
 
-        if self._timer_id is not None:
-            GLib.source_remove(self._timer_id)
-            self._timer_id = None
-        self._approval_loop = None
-
-        verdict = self._approval_verdict or "deny"
-        self.clear_buttons()
-        return verdict
+        return self._approval_verdict or "deny"
 
     def _on_timeout(self) -> bool:
         if self._approval_loop and self._approval_loop.is_running():
