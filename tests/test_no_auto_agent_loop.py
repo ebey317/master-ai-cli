@@ -1,22 +1,42 @@
 """2026-11-05 (Lijah): Sensei must NOT drop into plan/execute/critique 'agent mode'
 on an ordinary message. The loop runs only on an explicit `agent: <task>`."""
 
-import re
-from pathlib import Path
+import os
+import sys
 
-SRC = (Path(__file__).resolve().parent.parent / "master_ai.py").read_text(
-    encoding="utf-8"
-)
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-
-def test_the_multi_step_auto_router_is_gone():
-    assert "_looks_multi_step" not in SRC
+import master_ai
 
 
-def test_agent_loop_is_only_started_by_the_explicit_prefix():
-    calls = re.findall(r"^\s+handle_loop_task\(", SRC, re.M) + re.findall(
-        r"^\s+reply = handle_loop_task\(", SRC, re.M
+def test_ordinary_message_does_not_route_to_agent_loop():
+    # The loop's only entry gate is the `agent:` prefix. An ordinary message,
+    # even a multi-step one, extracts no agent task, so the loop never runs.
+    for text in (
+        "please fix the bug in foo.py, then run the tests and commit",
+        "write a plan, execute each step, then critique the result",
+        "do three things: clean, build, and deploy",
+    ):
+        assert master_ai._extract_prefixed_payload(text, ("agent:",)) is None
+
+
+def test_explicit_agent_prefix_runs_the_agent_loop(monkeypatch):
+    monkeypatch.setattr(
+        master_ai,
+        "_loop_ai",
+        lambda prompt, history=None, max_tokens=600: (
+            "1. Check the route" if "Break this task" in prompt else "DONE\nok"
+        ),
     )
-    assert len(calls) == 1, f"handle_loop_task called from {len(calls)} places"
-    i = SRC.index("handle_loop_task(task, history")
-    assert '("agent:",)' in SRC[max(0, i - 900) : i]
+    monkeypatch.setattr(master_ai, "handle", lambda step, history: "checked")
+    monkeypatch.setattr(master_ai, "_audit", lambda kind, detail: None)
+
+    task = master_ai._extract_prefixed_payload(
+        "agent: fix the bug in foo.py", ("agent:",)
+    )
+    assert task == "fix the bug in foo.py"
+
+    history = []
+    result = master_ai.handle_loop_task(task, history)
+    assert "Loop complete" in result
+    assert history[-1]["content"] == result

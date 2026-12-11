@@ -19,6 +19,7 @@ Dependencies: stdlib + Flask.
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import sys
@@ -46,9 +47,19 @@ def _load_token() -> str | None:
 _EXT_TOKEN = _load_token()
 
 
+def _request_authorized() -> bool:
+    token = _EXT_TOKEN
+    sent = request.headers.get("X-Master-AI-Token", "")
+    if not token or not sent:
+        return False
+    return hmac.compare_digest(sent, token)
+
+
 @APP.after_request
 def _cors(resp):
-    resp.headers["Access-Control-Allow-Origin"] = "*"
+    origin = request.headers.get("Origin", "")
+    if origin.startswith("chrome-extension://") and _request_authorized():
+        resp.headers["Access-Control-Allow-Origin"] = origin
     resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
     resp.headers["Access-Control-Allow-Headers"] = "Content-Type, X-Master-AI-Token"
     resp.headers["Access-Control-Expose-Headers"] = "X-Master-AI-Token"
@@ -70,10 +81,7 @@ def info():
 
 
 def _require_auth() -> tuple[dict, int] | None:
-    if not _EXT_TOKEN:
-        return None
-    hdr = request.headers.get("X-Master-AI-Token", "")
-    if hdr != _EXT_TOKEN:
+    if not _request_authorized():
         return jsonify({"error": "unauthorized"}), 401
     return None
 
@@ -272,9 +280,13 @@ def main() -> int:
     port = int(os.environ.get("AGUI_SHIM_PORT", "5001"))
     host = os.environ.get("AGUI_SHIM_HOST", "127.0.0.1")
     sys.stderr.write(f"[agui_shim] listening on http://{host}:{port}\n")
-    sys.stderr.write(
-        f"[agui_shim] bridge={BRIDGE_BASE} token={'set' if _EXT_TOKEN else 'not required'}\n"
-    )
+    if _EXT_TOKEN:
+        sys.stderr.write(f"[agui_shim] bridge={BRIDGE_BASE} token=set\n")
+    else:
+        sys.stderr.write(
+            f"[agui_shim] bridge={BRIDGE_BASE} token=missing — set one with: "
+            f"head -c 32 /dev/urandom | xxd -p > {EXT_TOKEN_PATH}\n"
+        )
     APP.run(host=host, port=port, threaded=True, debug=False)
     return 0
 
