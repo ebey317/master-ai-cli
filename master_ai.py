@@ -151,9 +151,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import approval_queue
+import code_colors
 import orchestration as _orchestration_mod  # noqa: E402 — after sensei_tables
 import perpetual_review
 import runtime_host
+import shell_colors
 from command_registry import COMMANDS as _REGISTRY_COMMANDS
 from sensei_tables import (  # noqa: F401
     _A_APPEAR,
@@ -8170,11 +8172,45 @@ def _notice_pinned_falling_back(provider: Any, order: Any) -> None:
         log(f"FALLBACK_NOTICE_ERROR: {e}")
 
 
-def _notice_backup_answered(provider: Any, used_model: Any) -> None:
-    """Session-visible: name the model that actually produced the answer."""
+_LAST_CLOUD_SLUG = ""
+
+
+def _remember_cloud_slug(fn: Any) -> Any:
+    """Wrap a `(messages, model, label, ...)` cloud caller so the exact model
+    id it was asked for is recorded, letting the backup notice name the model
+    and not just the provider."""
+    import functools
+
+    @functools.wraps(fn)
+    def inner(messages: Any, model: Any = None, *a: Any, **kw: Any) -> Any:
+        globals()["_LAST_CLOUD_SLUG"] = str(model or "")
+        return fn(messages, model, *a, **kw)
+
+    return inner
+
+
+for _n in (
+    "_ask_groq",
+    "_ask_nvidia",
+    "_ask_qwen",
+    "_ask_opencode_zen",
+    "_ask_opencode_go",
+    "_ask_openrouter",
+    "_ask_meta",
+    "_ask_poolside",
+    "_ask_cerebras",
+    "_ask_ollama_cloud",
+):
+    if _n in globals():
+        globals()[_n] = _remember_cloud_slug(globals()[_n])
+
+
+def _notice_backup_answered(provider: Any, used_model: Any, slug: Any = None) -> None:
+    """Session-visible: name the provider AND the model that answered."""
     try:
         if used_model:
-            print(f"     {G}→ answering with backup:{X} {C}{used_model}{X}\n")
+            which = f"{used_model} · {slug}" if slug else f"{used_model}"
+            print(f"     {G}→ answering with backup:{X} {C}{which}{X}\n")
         else:
             print(
                 f"     {R}→ no backup model answered either — whole chain failed.{X}\n"
@@ -8572,6 +8608,7 @@ def ask_cloud(messages: Any, provider: str = "opencode") -> Any:
                 f"{_CLOUD_TURN_BUDGET_S:.0f}s turn budget already spent"
             )
             break
+        globals()["_LAST_CLOUD_SLUG"] = ""
         _t0 = time.time()
         r = _call_with_hard_timeout(
             fn,
@@ -8598,7 +8635,9 @@ def ask_cloud(messages: Any, provider: str = "opencode") -> Any:
             # this the "using backup: ..." line above is a promise; this is
             # the confirmation.
             if _first_choice_failed:
-                _notice_backup_answered(provider, used_model)
+                _notice_backup_answered(
+                    provider, used_model, globals().get("_LAST_CLOUD_SLUG")
+                )
             _mark_activity()
             return r
     if _first_choice_failed:
@@ -9953,9 +9992,15 @@ def render_reply(
     if _ensure_rich():
         try:
             wrap_width = max(20, SENSEI_REPLY_WRAP - len(margin))
-            cons = _RICH_CONSOLE.__class__(width=wrap_width, file=sys.stdout)
+            cons = _RICH_CONSOLE.__class__(
+                width=wrap_width, file=sys.stdout, color_system="256"
+            )
             with cons.capture() as cap:
-                cons.print(_RICH_MARKDOWN(rendered, code_theme="monokai"))
+                try:
+                    _theme = code_colors.rich_theme()
+                except Exception:
+                    _theme = "monokai"
+                cons.print(_RICH_MARKDOWN(rendered, code_theme=_theme))
             rendered = cap.get()
         except Exception:
             pass
@@ -10164,6 +10209,29 @@ def play_anim(frames: Any, delay: float = 0.13, color: Any | None = None) -> Non
 
 
 # ── HINT SYSTEM ───────────────────────────────────────────────
+def _splash_width() -> int:
+    """Usable text width for splash lines, so wrapped lines can hang-indent
+    instead of falling back to column 0."""
+    try:
+        cols = shutil.get_terminal_size((80, 24)).columns
+    except Exception:
+        cols = 80
+    return max(40, min(cols - 10, 76))
+
+
+def _wrap_hanging(text: str, indent: int = 4) -> list[str]:
+    import textwrap
+
+    pad = " " * indent
+    return textwrap.wrap(
+        text,
+        width=_splash_width(),
+        initial_indent=pad,
+        subsequent_indent=pad,
+        break_long_words=False,
+    ) or [pad]
+
+
 def show_hint(title: Any, body: str) -> None:
     global HINTS
     if not HINTS:
@@ -10171,7 +10239,8 @@ def show_hint(title: Any, body: str) -> None:
     lines = [l.strip() for l in body.strip().splitlines() if l.strip()]
     print(f"\n  \033[38;5;173m◈{X} {BOLD}{title}{X}")
     for line in lines:
-        print(f"  \033[38;5;245m  {line}{X}")
+        for wrapped in _wrap_hanging(line, 4):
+            print(f"  \033[38;5;245m{wrapped}{X}")
 
 
 # ── MODE HELPERS ──────────────────────────────────────────────
@@ -14042,7 +14111,10 @@ def run_command(cmd: Any) -> Any:
             print(f"{G}{output}{X}")
         if result.returncode == 0:
             _print_run_success_summary(shell_cmd, output)
-            print(_pill("RAN", f"{D}{shell_cmd[:70]}{X}"))
+            if not globals().get("_COLOR_LEGEND_SHOWN"):
+                globals()["_COLOR_LEGEND_SHOWN"] = True
+                print(f"  {D}colours:{X} {shell_colors.LEGEND}")
+            print(_pill("RAN", shell_colors.colorize(shell_cmd[:70])))
             _mark_turn_verified(shell_cmd)
         elif result.returncode == 141:
             print(_pill("SIGPIPE", f"{D}exit 141 · {shell_cmd[:60]}{X}"))
@@ -15717,8 +15789,9 @@ def confirm_create(filepath: Any, content: str) -> bool:
     )
     print(f"{D}║  {D}{filepath}{X}")
     print(f"{D}╠══════════════════════════════════════════════════════╣{X}")
-    for i, line in enumerate(lines[:preview_n]):
-        print(f"{D}║  {G}+{i + 1:>4}: {line}{X}")
+    _shown = code_colors.highlight_lines(content, str(filepath))
+    for i, line in enumerate(_shown[:preview_n]):
+        print(f"{D}║  {G}+{i + 1:>4}:{X} {line}{X}")
     if line_count > preview_n:
         remaining = line_count - preview_n
         print(
@@ -16015,10 +16088,12 @@ def confirm_edit(filepath: Any, find_text: str, replace_text: str) -> bool:
         f"{D}(line {start_line}){X}"
     )
     print(f"{D}╠══════════════════════════════════════════════════════╣{X}")
-    for i, line in enumerate(old_lines):
-        print(f"{D}║  {R}-{start_line + i:>4}: {line}{X}")
-    for i, line in enumerate(new_lines):
-        print(f"{D}║  {G}+{start_line + i:>4}: {line}{X}")
+    _old_c = code_colors.highlight_lines("\n".join(old_lines), str(filepath))
+    _new_c = code_colors.highlight_lines("\n".join(new_lines), str(filepath))
+    for i, line in enumerate(_old_c):
+        print(f"{D}║  {R}-{start_line + i:>4}:{X} {line}{X}")
+    for i, line in enumerate(_new_c):
+        print(f"{D}║  {G}+{start_line + i:>4}:{X} {line}{X}")
     print(f"{D}╠══════════════════════════════════════════════════════╣{X}")
     if globals().get("MODE", "plan") == "auto":
         new_content = content.replace(find_text, replace_text, 1)
@@ -16886,12 +16961,10 @@ def _show_tui_credit_roll(
     lines = [
         "",
         f"  {brand}╭{'─' * inner}╮{X}",
-        row(f"🥷 {BOLD}Master AI{X}", 12),
+        row(f"🥷 {BOLD}Master AI{X}  ·  Sensei", 21),
         row("Vision · Voice · Web · Code", 27, soft),
         row("", 0),
-        row(
-            f"{user}@{host}   {G}●{X} {soft}online{X}", len(user) + len(host) + 12, soft
-        ),
+        row(f"{user}@{host}", len(user) + len(host) + 1, soft),
     ]
     if update_message:
         lines.append(
@@ -17980,6 +18053,8 @@ def show_last_summary() -> None:
         if not summaries:
             return
         latest = summaries[0]
+        if time.time() - latest.stat().st_mtime > 14 * 86400:
+            return  # a months-old session is noise on the splash
         content = latest.read_text().strip()
         lines = content.splitlines()
         date_line = (lines[0] if lines else "").replace("[", "").replace("]", "")
@@ -17987,14 +18062,16 @@ def show_last_summary() -> None:
         title = ""
         if len(lines) > 1 and lines[1].startswith("Title:"):
             title = lines[1].split(":", 1)[1].strip()
-        if title:
-            print(
-                f"  {D}◉ last session: {title}  {C}({date_line}) → 'load summary' to restore{X}"
-            )
-        else:
-            print(
-                f"  {D}◉ last session: {date_line}  {C}→ 'load summary' to restore{X}"
-            )
+        head = (
+            f"last session: {title} ({date_line})"
+            if title
+            else f"last session: {date_line}"
+        )
+        for i, wrapped in enumerate(
+            _wrap_hanging(head + " — 'load summary' to restore", 4)
+        ):
+            lead = f"{D}◉{X} " if i == 0 else "  "
+            print(f"  {lead}{D}{wrapped.strip()}{X}")
     except Exception:
         pass
 

@@ -38,8 +38,10 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from prompt_toolkit import Application
+from prompt_toolkit.application.current import get_app
 from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.data_structures import Point
 from prompt_toolkit.document import Document
@@ -106,6 +108,17 @@ SCROLL_TAU = 0.05  # seconds — time constant of the glide (~3.5 frames to 50%)
 _OUTPUT_BUFFER_CAP_BYTES = 4_000_000
 _OUTPUT_BUFFER_TRIM_TO = 3_000_000
 _OUTPUT_BUFFER_MARKER = "\n[older output trimmed — buffer capped to keep memory flat]\n"
+
+
+def _friendly_chat_id(chat_id: str) -> str:
+    """A raw epoch like 1797016192 means nothing on screen; show when the
+    chat started instead. Non-epoch ids (names, short ids) pass through."""
+    if chat_id.isdigit() and len(chat_id) == 10:
+        try:
+            return time.strftime("%b %-d, %-I:%M %p", time.localtime(int(chat_id)))
+        except (ValueError, OverflowError, OSError):
+            pass
+    return chat_id
 
 
 def _eased_scroll_step(
@@ -287,11 +300,8 @@ _IDLE_TIPS_RAW = [
     "'/mode plan' brainstorms + drafts plans (default — no execution)",
     "'/mode review' confirms every command one at a time",
     "'/mode auto' runs commands without asking — destructive still pauses",
-    "'fast: your prompt' routes through Groq (fast cloud, needs key)",
-    "'deep: your prompt' routes to DeepSeek-R1 (deep reasoning)",
     "'max: your prompt' runs the strongest planner/critic reasoning loop",
     "'agent: your task' runs plan → execute → critique cycles",
-    "'local: your prompt' forces local model explicitly",
     "'mode connected' switches the whole session to cloud-first",
     "on a pending plan — press 1 or Enter to accept, 4 to keep talking",
     "'/copy chat' saves the full session to a markdown file",
@@ -474,6 +484,22 @@ class _TUIStdout:
             return -1
 
 
+def _drop_stale_line_heights(content: Any) -> None:
+    """prompt_toolkit keys each wrapped-line height by the redraw counter, so an
+    entry from an earlier redraw can never be used again. A layout object that is
+    reused across redraws (below) must shed them, or the table gains one entry per
+    chat line on every frame: this grew Sensei to 10-11 GB over a few days
+    (~/.master_ai_memprobe.jsonl, prompt_toolkit/layout/controls.py:197)."""
+    try:
+        cache = content._line_heights_cache
+        now = get_app().render_counter
+        stale = [k for k in cache if k[0] != now]
+        for k in stale:
+            del cache[k]
+    except Exception:
+        pass
+
+
 class SafeFormattedTextControl(FormattedTextControl):
     """FormattedTextControl that never throws IndexError from get_line.
 
@@ -503,6 +529,7 @@ class SafeFormattedTextControl(FormattedTextControl):
             last_fragments, last_key, content = self._last
             if last_key == (width, cursor) and last_fragments == fragments:
                 self._fragments = fragments
+                _drop_stale_line_heights(content)
                 return content
         content = super().create_content(width, height)
         self._last = (fragments, (width, cursor), content)
@@ -957,7 +984,7 @@ class SenseiApp:
                 "scrollbar": f"{FAINT} noinherit",
                 "scrollbar.background": "bg:#1e2128 noinherit",
                 "legend.scrolled": f"{BRAND} bold",
-                "scrollbar.button": f"bg:{BRAND} {BRAND} noinherit",
+                "scrollbar.button": "bg:#8a5a47 #8a5a47 noinherit",
                 "scrollbar.arrow": f"{accent} bold noinherit",
                 # /model picker (Dialog+RadioList, _show_picker) — 2026-09-14,
                 # Elijah: "solid blue screen is dull, doesn't match the brand."
@@ -1202,7 +1229,7 @@ class SenseiApp:
 
     def _render_label(self):
         width = max(10, _term_size().columns - 6)
-        chat_id = self._chat_id or ""
+        chat_id = _friendly_chat_id(self._chat_id or "")
         focus = "●" if self._chat_focused else "○"
         if self._label and chat_id:
             lbl = f" ✏ {self._label} · {chat_id} {focus}"
