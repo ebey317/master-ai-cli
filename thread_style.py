@@ -60,3 +60,57 @@ def margin_for(prefix: str | None) -> str:
     if prefix and GUTTER_BAR in visible(prefix):
         return gutter()
     return " " * len(visible(prefix or "").rsplit("\n", 1)[-1])
+
+
+# ── Approval card ────────────────────────────────────────────────────────────
+# 2026-12-12: Lijah — "if I have something that I need approved, it needs to
+# be noticeable, and it's not." A request for approval is the one moment the
+# agent stops and waits on the human, so it gets the loudest look in the
+# thread: an amber frame, a ⚠ title on a filled band, and a terminal bell.
+CARD_EDGE = "\x1b[1;38;5;214m"  # bold amber
+CARD_BAND = "\x1b[1;38;5;16;48;5;214m"  # black on amber
+CARD_KEY = "\x1b[1;38;5;16;48;5;255m"  # black on white key chip
+BELL = "\a"
+
+
+def approval_card(
+    title: str,
+    details: list[str],
+    options: list[tuple[str, str]],
+    width: int | None = None,
+    bell: bool = True,
+) -> str:
+    """Render an approval request. `details` are plain lines (wrapped to fit);
+    `options` are (key, label) pairs shown as key chips. Every line is
+    framed so it reads as one block, and nothing is wider than the panel."""
+    w = min(width or glyphs.screen_width(), 76)
+    inner = w - 4  # "│ " + text + " │"
+    pad = glyphs.INDENT
+
+    def row(text: str = "", fill: str = "") -> str:
+        vis = glyphs.cols(visible(text))
+        return (
+            f"{pad}{CARD_EDGE}│{RESET}{fill} {text}{fill}"
+            f"{' ' * max(inner - 2 - vis, 0)} {RESET}{CARD_EDGE}│{RESET}"
+        )
+
+    lines = [f"{pad}{CARD_EDGE}╭{'─' * (inner)}╮{RESET}"]
+    lines.append(row(f"⚠  APPROVAL NEEDED · {title}", fill=CARD_BAND))
+    lines.append(row())
+    room = inner - 2
+    for d in details:
+        # a long path has no spaces to wrap at; cut it so it can't overflow
+        d = " ".join(
+            " ".join(t[i : i + room] for i in range(0, len(t), room))
+            if len(t) > room
+            else t
+            for t in d.split(" ")
+        )
+        for part in glyphs._wrap(d, room):
+            lines.append(row(part))
+    lines.append(row())
+    chips = "   ".join(f"{CARD_KEY} {k} {RESET} {lab}" for k, lab in options)
+    for part in glyphs._wrap(chips, inner - 2):
+        lines.append(row(part))
+    lines.append(f"{pad}{CARD_EDGE}╰{'─' * (inner)}╯{RESET}")
+    return (BELL if bell else "") + "\n" + "\n".join(lines)

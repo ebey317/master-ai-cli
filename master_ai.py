@@ -8264,7 +8264,32 @@ def ask_cloud(messages: Any, provider: str = "opencode") -> Any:
                 card_text=f"Send private content to the cloud ({provider}): {_why}",
             )
         else:
-            choice = _safe_input(_ask, audit_cmd=f"{provider} :: {_why}")
+            # 2026-12-12: was one red line + a dim typed question that only
+            # its builder noticed. Now the loud approval card + single keys.
+            print(
+                thread_style.approval_card(
+                    "Private content",
+                    [
+                        f"Your message would send private content to the cloud ({provider}).",
+                        f"Why it's private: {_why}",
+                        "Choose No to keep this turn on your machine.",
+                    ],
+                    [
+                        ("y", "Yes, send once"),
+                        ("a", "Always this session"),
+                        ("n", "No, keep it local"),
+                    ],
+                )
+            )
+            choice = _safe_choice(
+                f"  {BOLD}Press y, a or n: {X}",
+                options=[
+                    ("y", BTN_G, "Yes — send once"),
+                    ("a", BTN_C, "Always this session"),
+                    ("n", BTN_R, "No — keep it local"),
+                ],
+                audit_cmd=f"{provider} :: {_why}",
+            )
         _choice_norm = choice.strip().lower() if choice is not None else ""
         if _choice_norm in ("a", "always", "all", "yes to all", "session"):
             global _PRIVACY_APPROVED_FOR_SESSION
