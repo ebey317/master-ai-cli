@@ -377,6 +377,30 @@ def _fit_text(text: str, width: int) -> str:
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
 
 
+YOU_ICON = "🗣️"  # the talking face, Lijah's pick for "you" (2026-12-12 mockup 4)
+_YOU_BAND = "\x1b[48;5;236m"  # soft shaded band, like Claude Code's prompt row
+_YOU_TEXT = "\x1b[1;38;5;255m"
+
+
+def you_line(text: str, width: int) -> str:
+    """The user's prompt as it appears in the thread: the talking face in the
+    logo column, bold text, on a soft band that spans the panel. A long prompt
+    wraps with every extra line under the first line's text, band included.
+    Every line is at most `width` columns, so the TUI never re-wraps it."""
+    import glyphs
+
+    body = glyphs.tag(
+        YOU_ICON, f"{_YOU_TEXT}{text}", indent=glyphs.INDENT, width=width - 1
+    )
+    out = []
+    for ln in body.split("\n"):
+        vis = get_cwidth(_ANSI_ESCAPE_RE.sub("", ln))
+        # any reset inside the line would end the band; re-open it
+        ln = ln.replace("\x1b[0m", "\x1b[0m" + _YOU_BAND + _YOU_TEXT)
+        out.append(f"{_YOU_BAND}{_YOU_TEXT}{ln}{' ' * max(width - 1 - vis, 0)}\x1b[0m")
+    return "\n".join(out)
+
+
 def _ansi_word_wrap(text: str, width: int) -> str:
     """Re-flow `text` to `width` visible columns at word boundaries.
 
@@ -1474,7 +1498,9 @@ class SenseiApp:
                 self._record_history_entry(text)
                 self._input.text = ""
                 self._scroll_offset = 0
-                self.write(f"\n\033[1m> {text}\033[0m\n")
+                self.write(
+                    "\n" + you_line(text, max(20, _term_size().columns - 4)) + "\n"
+                )
                 if self._on_submit:
                     t = threading.Thread(
                         target=self._safe_dispatch,
@@ -1506,7 +1532,9 @@ class SenseiApp:
             # Echo the user's message into the chat scrollback so they can
             # scroll up later and reference what they asked.
             if text:
-                self.write(f"\n\033[1m> {text}\033[0m\n")
+                self.write(
+                    "\n" + you_line(text, max(20, _term_size().columns - 4)) + "\n"
+                )
             if self._on_submit:
                 # run handler in worker so the app keeps repainting
                 t = threading.Thread(
@@ -1640,7 +1668,7 @@ class SenseiApp:
             text = f"mode {nxt}"
             self._input.text = ""
             self._scroll_offset = 0
-            self.write(f"\n\033[1m> {text}\033[0m\n")
+            self.write("\n" + you_line(text, max(20, _term_size().columns - 4)) + "\n")
             if self._on_submit:
                 t = threading.Thread(
                     target=self._safe_dispatch,
@@ -2145,7 +2173,7 @@ class SenseiApp:
             if not model_id:
                 return
             text = f"model {model_id}"
-            self.write(f"\n\033[1m> {text}\033[0m\n")
+            self.write("\n" + you_line(text, max(20, _term_size().columns - 4)) + "\n")
             if self._on_submit:
                 t = threading.Thread(
                     target=self._safe_dispatch, args=(text,), daemon=True
