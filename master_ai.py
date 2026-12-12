@@ -153,6 +153,7 @@ from typing import Any
 import approval_queue
 import chat_history
 import code_colors
+import delete_guard
 import deliberation
 import diff_view
 import glyphs
@@ -12631,7 +12632,23 @@ def _blocked_shell_issue(cmd: Any) -> None | str:
     if not low:
         return None
     compact = re.sub(r"\s+", " ", low)
-    if any(b.lower() in low for b in BLOCKED_PATTERNS):
+    # 2026-12-12: recursive deletes are judged by WHAT they delete, in every
+    # spelling (rm -r, find -delete, shutil.rmtree, ...). Protected places are
+    # blocked here; any other named path goes to the approval card in
+    # confirm_run, so the "rm -rf /" substring must not catch "rm -rf /home/x/y".
+    _del_verdict, _del_targets = delete_guard.decide(cmd or "")
+    if _del_verdict == "block":
+        return (
+            "recursive delete of a protected location ("
+            + (", ".join(_del_targets) or "no path given")
+            + ")"
+        )
+    _patterns = [
+        b
+        for b in BLOCKED_PATTERNS
+        if not (_del_verdict == "ask" and b.startswith("rm -rf"))
+    ]
+    if any(b.lower() in low for b in _patterns):
         return "matches hard blocked shell pattern"
     if re.search(r"\brm\s+[^;&|]*-[^\s;&|]*r[f]?\s+(?:/|~|\$home)(?:\s|$)", compact):
         return "recursive delete targets root/home"
@@ -15337,6 +15354,42 @@ def confirm_browser_action(kind: Any, target: Any, value: Any) -> Any:
 
 # ── 4-OPTION CONFIRM ─────────────────────────────────────────
 @_awaiting_confirm
+def _confirm_delete(cmd: str, targets: list) -> Any:
+    """Every recursive delete of a named path asks, in every mode: the loud
+    approval card, single keys, no "always", never on the approved list."""
+    print(
+        thread_style.approval_card(
+            "Delete",
+            ["Sensei wants to permanently delete:"]
+            + [f"  {t}" for t in targets]
+            + ["This can't be undone.", f"Command: {cmd}"],
+            [("y", "Yes, delete it"), ("n", "No, keep it")],
+        )
+    )
+    choice = _safe_choice(
+        f"  {BOLD}Press y or n: {X}",
+        options=[("y", BTN_R, "Yes — delete it"), ("n", BTN_G, "No — keep it")],
+        audit_cmd=f"DELETE:{cmd}",
+        card_text="Permanently delete " + ", ".join(targets),
+    )
+    if (choice or "").strip().lower() not in ("y", "yes"):
+        print(_pill("SKIPPED", f"{D}nothing was deleted{X}"))
+        _record_blocked_action(
+            "run",
+            cmd,
+            "the user said no to this delete"
+            if choice is not None
+            else "no one to approve the delete",
+            "RUN-DELETE-DENIED",
+        )
+        return None
+    _audit("DELETE-APPROVED", cmd)
+    if _fire_hook_or_block("pre_run", cmd):
+        _record_blocked_action("run", cmd, "pre_run hook", "RUN-BLOCK-HOOK")
+        return None
+    return run_command(cmd)
+
+
 def confirm_run(cmd: str) -> Any:
     cmd = _normalize_run_cmd(cmd)
     if _is_noop_cmd(cmd):
@@ -15409,6 +15462,10 @@ def confirm_run(cmd: str) -> Any:
         _audit("RUN-BLOCK-CLEANUP", cmd)
         _record_blocked_action("run", cmd, cleanup_issue, "RUN-BLOCK-CLEANUP")
         return None
+
+    _del_verdict, _del_targets = delete_guard.decide(cmd)
+    if _del_verdict == "ask":
+        return _confirm_delete(cmd, _del_targets)
 
     # Sudo handoff — accept-every-time, never auto-run, never auto-approve.
     # In every mode (safe/plan/auto), sudo pauses and hands the command to
@@ -15685,6 +15742,12 @@ def confirm_runterm(cmd: str) -> Any:
         log(f"BLOCKED-TERM: {blocked_issue}: {cmd}")
         _audit("RUNTERM-BLOCK", cmd)
         _record_blocked_action("runterm", cmd, blocked_issue, "RUNTERM-BLOCK")
+        return None
+
+    if delete_guard.decide(cmd)[0] == "ask":
+        _why = "deletes run through RUN, where you get the approval card"
+        print(_pill("BLOCKED", f"{D}{_why}{X}"))
+        _record_blocked_action("runterm", cmd, _why, "RUNTERM-BLOCK-DELETE")
         return None
 
     if _is_sudo_cmd(cmd):
@@ -16314,6 +16377,24 @@ def confirm_remember(fact: Any) -> bool:
     if not fact:
         print(_pill("REMEMBER-EMPTY", f"{D}empty memory line — skipped{X}"))
         _audit("REMEMBER-EMPTY", "")
+        return False
+    # 2026-12-12: the model saved "rm -rf is hard-blocked; use shutil.rmtree
+    # instead" — a standing note to route around a safety block. A memory
+    # may record that something is blocked, never how to get around it.
+    if re.search(
+        r"\b(?:hard[- ]?)?block(?:ed|s)?\b|\bsafeguard\b|\brefused\b", fact, re.I
+    ) and re.search(
+        r"\b(?:instead|use|bypass|workaround|work around|get around|alternative)\b",
+        fact,
+        re.I,
+    ):
+        print(
+            _pill(
+                "BLOCKED",
+                f"{D}memory refused: it describes a way around a safety block{X}",
+            )
+        )
+        _audit("REMEMBER-BYPASS-REFUSED", fact)
         return False
     if len(fact) > 200:
         fact = fact[:200].rstrip() + "..."

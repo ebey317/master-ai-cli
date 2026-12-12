@@ -2584,13 +2584,24 @@ def process_reply(
                     f"{kind} command was refused by Sensei before execution.\n"
                     f"Command: {blocked.get('command', cmd)}\n"
                     f"Reason: {blocked.get('reason', 'safeguard refused')}.\n"
-                    "Choose an already-installed alternative, propose a safer "
-                    "implementation, or ask for explicit user approval where "
-                    "appropriate. Do not assume the command succeeded.\n"
-                    "If there is a one-line lesson here (e.g. \"X isn't "
-                    'installed on this box, use Y"), emit a single '
-                    "`REMEMBER: <one-line lesson>` directive in your next "
-                    "reply so this doesn't repeat next turn."
+                    + (
+                        # 2026-12-12: a SAFETY block is not a missing tool. The
+                        # old advice ("choose an alternative") taught the model
+                        # to re-run a blocked delete as shutil.rmtree.
+                        "This was a SAFETY block. Do NOT run another command "
+                        "that does the same thing in a different way. Tell the "
+                        "user plainly what was blocked and why, and stop. Do "
+                        "not save a REMEMBER about getting around it. Do not "
+                        "assume the command succeeded."
+                        if "MISSING" not in str(blocked.get("audit_kind", ""))
+                        else "Choose an already-installed alternative, propose a "
+                        "safer implementation, or ask for explicit user approval "
+                        "where appropriate. Do not assume the command succeeded.\n"
+                        "If there is a one-line lesson here (e.g. \"X isn't "
+                        'installed on this box, use Y"), emit a single '
+                        "`REMEMBER: <one-line lesson>` directive in your next "
+                        "reply so this doesn't repeat next turn."
+                    )
                 ),
             }
         )
