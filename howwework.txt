@@ -447,3 +447,9 @@ Context saves to ~/Desktop/AI_CONTEXT/context_latest.zip every 5 min.
 - No copy-paste, no manual steps, no placeholders
 - Use absolute paths. Standard bash only. sudo when needed. apt for packages.
 - READ files before editing. EDIT for targeted changes. CREATE only for new files.
+
+RETIRED RULES (kept so they can come back)
+- 2026-12-12: the "end every longer answer with a short 'Summary' section" rule
+  was removed from Sensei's system prompt at Lijah's request (replies were doing
+  well without it). Exact text: sensei_tables.RETIRED_SUMMARY_RULE. The
+  complete-sentences / never-cut-off-the-ending part of that rule stays.

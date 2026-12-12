@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import glyphs
 import longjob
 
 __all__ = [
@@ -127,7 +128,7 @@ def _watchdog_maybe_auto_continue(reply_text: str) -> bool:
         return False
     if AUTO_NUDGE_STREAK >= AUTO_NUDGE_MAX:
         print(
-            f"  {Y}⚠ auto-continue cap reached ({AUTO_NUDGE_MAX} in a row) — "
+            f"{Y}      ⚠   auto-continue cap reached ({AUTO_NUDGE_MAX} in a row) — "
             f"{pending} task(s) still pending, waiting for you so this can't run away.{X}"
         )
         AUTO_NUDGE_STREAK = 0
@@ -136,7 +137,7 @@ def _watchdog_maybe_auto_continue(reply_text: str) -> bool:
     AUTO_NUDGE_STREAK += 1
     _ma_mod.AUTO_NUDGE_STREAK = AUTO_NUDGE_STREAK
     print(
-        f"  {D}◉ auto-continuing ({AUTO_NUDGE_STREAK}/{AUTO_NUDGE_MAX}) — "
+        f"{D}      ◉   auto-continuing ({AUTO_NUDGE_STREAK}/{AUTO_NUDGE_MAX}) — "
         f"{pending} task(s) still pending{X}"
     )
     _ma_mod.PENDING_USER_NOTE = (
@@ -364,16 +365,24 @@ def orchestrate(history: Any, user_text: Any, image_path: Any | None = None) -> 
         # running this exact same process, same turn. No restart means no
         # reason to interrupt with a menu either -- a restart needed
         # asking because it was destructive; compaction isn't.
-        print(f"\n  {BO}⚠ Context pressure — history is {_pressure_desc}.{X}")
+        print(
+            "\n"
+            + glyphs.tag("⚠", f"{BO}Context pressure — history is {_pressure_desc}.{X}")
+        )
         print(
             f"  {C}Compacting older context in place — no restart, continuing this turn.{X}"
         )
         if _compact_history_in_place(history):
             _after_chars = sum(len(m.get("content", "") or "") for m in history)
-            print(f"  {G}✓ compacted — {_after_chars:,} chars now, same session.{X}\n")
+            print(
+                glyphs.tag(
+                    "✓",
+                    f"{G}compacted — {_after_chars:,} chars now, same session.{X}\n",
+                )
+            )
         else:
             print(
-                f"  {Y}⚠ compaction call came back empty — continuing without it this turn.{X}\n"
+                f"{Y}      ⚠   compaction call came back empty — continuing without it this turn.{X}\n"
             )
 
     # 2. Explicit prefixes — user intent overrides mode. Matched against
@@ -1195,7 +1204,7 @@ def handle(
             return msg
         except Exception as e:
             log(f"XDG_OPEN_ERROR: {e}")
-            print(f"  {R}✗ Couldn't open browser: {e}{X}")
+            print(glyphs.tag("✗", f"{R}Couldn't open browser: {e}{X}"))
             # fall through to normal handling
 
     # ── Pre-flight slicer (auto-context + meta). Moved up from a prior post-routing
@@ -2712,7 +2721,7 @@ def handle(
                     "reliably. Retry after the model warms, or switch modes explicitly."
                 )
                 print(
-                    f"\n  {R}⚠ [local tool run timed out — cloud fallback blocked]{X}"
+                    f"\n{R}      ⚠   [local tool run timed out — cloud fallback blocked]{X}"
                 )
                 log("LOCAL_TOOL_TIMEOUT_NO_CLOUD_FALLBACK")
             else:
@@ -2725,11 +2734,11 @@ def handle(
                 _ls_err = str(getattr(_ma_mod, "_LAST_LOCAL_STREAM_ERROR", "") or "")
                 if "400" in _ls_err or "500" in _ls_err or "HTTP" in _ls_err:
                     print(
-                        f"\n  {R}⚠ [local model refused the request — {_ls_err[:110]}]{X}"
+                        f"\n{R}      ⚠   [local model refused the request — {_ls_err[:110]}]{X}"
                     )
                 else:
                     print(
-                        f"\n  {R}⚠ [local model timed out — answering via fallback chain]{X}"
+                        f"\n{R}      ⚠   [local model timed out — answering via fallback chain]{X}"
                     )
                 _spin = local_thinking_start()
                 # Same fallback-blindness fix as the vision branch above — inject
@@ -2928,7 +2937,7 @@ def handle(
                     f"CLOUD_CONTINUATION_PRIVACY_BLOCK: provider={provider} reason={_why}"
                 )
                 print(
-                    f"  {R}🔒 Cloud continuation blocked by privacy guard — not retrying{X}"
+                    f"{R}      🔒  Cloud continuation blocked by privacy guard — not retrying{X}"
                 )
                 return (
                     "Cloud re-ask was blocked because this turn contains private content "
@@ -2941,7 +2950,7 @@ def handle(
                     f"CLOUD_CONTINUATION_EMPTY: provider={provider} retry={attempt} in {delay:.0f}s"
                 )
                 print(
-                    f"  {D}⚠ model came back empty — retry {attempt} in {delay:.0f}s{X}"
+                    f"{D}      ⚠   model came back empty — retry {attempt} in {delay:.0f}s{X}"
                 )
 
             def _blocked() -> bool:
@@ -2972,7 +2981,7 @@ def handle(
                     f"CLOUD_CONTINUATION_PRIVACY_BLOCK_RETRY: provider={provider} reason={_why2}"
                 )
                 print(
-                    f"  {R}🔒 Cloud continuation still blocked by privacy guard — not a model failure{X}"
+                    f"{R}      🔒  Cloud continuation still blocked by privacy guard — not a model failure{X}"
                 )
                 return (
                     "Cloud re-ask was blocked because this turn contains private content "
@@ -2984,7 +2993,7 @@ def handle(
                 f"CLOUD_CONTINUATION_EMPTY_TWICE: provider={provider} — no local fallback, honest failure"
             )
             print(
-                f"  {D}⚠ cloud unavailable after retry — no local fallback (cloud-only mode){X}"
+                f"{D}      ⚠   cloud unavailable after retry — no local fallback (cloud-only mode){X}"
             )
             return (
                 "I couldn't get a response from the cloud model after several attempts "
@@ -3007,7 +3016,12 @@ def handle(
             # into the REPL's manual "type continue" path. Mirror the
             # cloud branch's single retry.
             log(f"LOCAL_CONTINUATION_EMPTY: model={_local_model} — retrying local once")
-            print(f"  {D}⚠ local continuation came back empty — retrying local once{X}")
+            print(
+                glyphs.tag(
+                    "⚠",
+                    f"{D}local continuation came back empty — retrying local once{X}",
+                )
+            )
             _local_reply = _call_with_hard_timeout(
                 ask_local_stream,
                 history,

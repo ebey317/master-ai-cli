@@ -400,6 +400,38 @@ def _ansi_word_wrap(text: str, width: int) -> str:
     """
     if width < 10:
         return text
+    # 2026-12-12: wrap each source line on its own, and start its extra lines
+    # under that line's text (keeping a reply's ┊ gutter), never at column 0.
+    # Before this, a line a few columns too wide zigzagged back to the edge.
+    return "\n".join(_wrap_one_line(src, width) for src in text.split("\n"))
+
+
+_HANG_RE = re.compile(r"^( *)(?:([^\x00-\x7f])\ufe0f?( +))?")
+
+
+def _hang_for(line: str) -> str:
+    """Indent for a wrapped line's continuation: its leading spaces, plus the
+    icon/gutter cell and gap if it starts with one (gutter bars are repeated,
+    other icons become spaces)."""
+    plain = _ANSI_ESCAPE_RE.sub("", line)
+    m = _HANG_RE.match(plain)
+    if m is None:
+        return ""
+    hang = m.group(1)
+    if m.group(2) and m.group(3):
+        icon = m.group(2)
+        if icon in "┊│▎":
+            hang += icon + m.group(3)
+        else:
+            hang += " " * (get_cwidth(icon) + len(m.group(3)))
+    return hang
+
+
+def _wrap_one_line(text: str, width: int) -> str:
+    hang = _hang_for(text)
+    if get_cwidth(hang) >= width // 2:
+        hang = ""
+    hang_cols = get_cwidth(hang)
     lines: list[str] = []
     line: list[str] = []  # tokens: either one visible char or one escape code
     col = 0
@@ -415,26 +447,20 @@ def _ansi_word_wrap(text: str, width: int) -> str:
                 line.append(m.group(0))
                 i = m.end()
                 continue
-        if ch == "\n":
-            lines.append("".join(line))
-            line, col = [], 0
-            last_space_tok_idx, last_space_col = None, 0
-            i += 1
-            continue
         if col >= width:
-            if last_space_tok_idx is not None:
+            if last_space_tok_idx is not None and last_space_col > hang_cols:
                 carry = line[last_space_tok_idx + 1 :]
                 lines.append("".join(line[:last_space_tok_idx]))
-                line = carry
-                col = col - last_space_col - 1
+                line = list(hang) + carry
+                col = hang_cols + (col - last_space_col - 1)
             else:
                 lines.append("".join(line))
-                line, col = [], 0
+                line, col = list(hang), hang_cols
             last_space_tok_idx, last_space_col = None, 0
-        if ch == " ":
+        if ch == " " and col > hang_cols:
             last_space_tok_idx, last_space_col = len(line), col
         line.append(ch)
-        col += 1
+        col += get_cwidth(ch)
         i += 1
     lines.append("".join(line))
     return "\n".join(lines)

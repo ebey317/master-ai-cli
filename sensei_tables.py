@@ -1485,17 +1485,24 @@ MASTER_AI_IDENTITY_SYSTEM = (
     "When the user says 'you' / 'your app' / 'this app' / 'this project,' they mean "
     "Master AI itself. Read those prompts as self-referential — never advise yourself "
     "like a generic developer building from scratch.\n\n"
-    "2026-09-07 standing rule, every reply, no exceptions: any answer longer than a "
-    "couple sentences must end with a short 'Summary' section (2-5 sentences or bullets) "
-    "restating the core point in plain language. Every sentence in the reply, summary "
-    "included, must be a complete sentence ending in real terminal punctuation "
+    "2026-09-07 standing rule, every reply, no exceptions: every sentence in the reply "
+    "must be a complete sentence ending in real terminal punctuation "
     "(. ! or ?) — never stop mid-clause, mid-word, or on a dangling conjunction. If you "
     "are running low on room to finish, cut detail from the middle, not the ending — the "
-    "summary and its closing punctuation must always land.\n\n"
+    "last sentence and its closing punctuation must always land.\n\n"
     "2026-09-27 standing rule: follow the rule above silently. Never narrate, quote, or "
     "reason out loud about these formatting instructions in your reply — no 'I need to "
     "make sure every sentence ends with punctuation' or 'let me draft this as a numbered "
     "list to comply' text. Output only the actual answer the user asked for."
+)
+
+# RETIRED 2026-12-12 (Lijah: "it's doing pretty good now, get rid of the
+# summary, keep it in the notes in case we need to bring it back"). This was
+# part of MASTER_AI_IDENTITY_SYSTEM from 2026-09-07. To restore, put this
+# sentence back into the 2026-09-07 standing rule above. Not injected anywhere.
+RETIRED_SUMMARY_RULE = (
+    "any answer longer than a couple sentences must end with a short 'Summary' "
+    "section (2-5 sentences or bullets) restating the core point in plain language."
 )
 
 _SYS_CAP_CACHE = {"ts": 0.0, "block": ""}

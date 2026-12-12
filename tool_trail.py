@@ -13,7 +13,8 @@ with a check or cross, the exit code and the time. Pure string functions.
 from __future__ import annotations
 
 import re
-import shutil
+
+import glyphs
 
 RESET = "\x1b[0m"
 TOOL = "\x1b[38;5;173m"  # the brand accent, like the thread gutter
@@ -24,6 +25,8 @@ BAD = "\x1b[38;5;203m"
 VERB = "\x1b[1;38;5;252m"
 
 SUCCESS_LINES = 4
+# rails sit under the tool-call marker, which is one step in (glyphs.step_indent)
+RAIL = glyphs.step_indent()
 FAILURE_LINES = 10
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -40,7 +43,7 @@ def fmt_seconds(s: float) -> str:
 
 
 def _width(width: int | None) -> int:
-    return width or shutil.get_terminal_size((100, 24)).columns
+    return width or glyphs.screen_width()
 
 
 def _fit(text: str, room: int) -> str:
@@ -51,11 +54,13 @@ def start(verb: str, target: str, width: int | None = None, colorize=None) -> st
     """Header printed the moment the call begins. `colorize` (e.g. the shell
     syntax colouring) runs after the target is cut to fit, so colour codes
     never count toward the width."""
-    room = _width(width) - len(verb) - 8
+    room = _width(width) - glyphs.step_text_column() - glyphs.LABEL_WIDTH - 3
     shown = _fit(" ".join((target or "").split()), room)
     if colorize:
         shown = colorize(shown)
-    return f"\n  {TOOL}●{RESET} {VERB}{verb}{RESET}  {shown}"
+    return "\n" + glyphs.tag(
+        "●", f"{VERB}{glyphs.label(verb)}{RESET}{shown}", colour=TOOL
+    )
 
 
 def finish(
@@ -69,17 +74,19 @@ def finish(
 ) -> str:
     """Collapsed output on rails + the result line."""
     w = _width(width)
-    rail_room = w - 8
+    rail_room = w - len(RAIL) - 8
     rows = [r for r in (output or "").splitlines() if r.strip()]
     keep = SUCCESS_LINES if ok else FAILURE_LINES
     shown = rows[:keep]
     out: list[str] = []
     for r in shown:
-        out.append(f"  {FAINT}├─{RESET} {MUTED}{_fit(r.rstrip(), rail_room)}{RESET}")
+        out.append(
+            f"{RAIL}{FAINT}├─{RESET} {MUTED}{_fit(r.rstrip(), rail_room)}{RESET}"
+        )
     left = len(rows) - len(shown)
     if left > 0:
         out.append(
-            f"  {FAINT}├─{RESET} {FAINT}… +{left} more line{'s' if left != 1 else ''}{RESET}"
+            f"{RAIL}{FAINT}├─{RESET} {FAINT}… +{left} more line{'s' if left != 1 else ''}{RESET}"
         )
     mark, colour = ("✓", OK) if ok else ("✗", BAD)
     bits = []
@@ -91,5 +98,5 @@ def finish(
     if rows:
         bits.append(f"{len(rows)} line{'s' if len(rows) != 1 else ''}")
     result = _fit(" · ".join(bits), rail_room - 2)
-    out.append(f"  {FAINT}└─{RESET} {colour}{mark}{RESET} {MUTED}{result}{RESET}")
+    out.append(f"{RAIL}{FAINT}└─{RESET} {colour}{mark}{RESET} {MUTED}{result}{RESET}")
     return "\n".join(out)

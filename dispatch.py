@@ -38,6 +38,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import glyphs
 from directive_xml_noise import strip_arg_xml_noise as _strip_arg_xml_noise
 from sensei_tables import (
     _ARG_XML_TAG_RE,
@@ -1982,7 +1983,7 @@ def process_reply(
             # anything outside allowed roots get blocked + audited.
             _ok, _why = _ma()._read_path_ok(exp)
             if not _ok:
-                print(f"{R}  🚫 READ fence: {exp}{X}")
+                print(glyphs.tag("🚫", f"{R}READ fence: {exp}{X}"))
                 print(f"  {D}reason: {_why}{X}")
                 _ma()._audit("READ-FENCE-BLOCK", f"{exp} :: {_why}")
                 _ma()._record_blocked_action("read", exp, _why, "READ-FENCE-BLOCK")
@@ -1995,7 +1996,11 @@ def process_reply(
                 )
                 if _priv_reason:
                     _ma()._mark_turn_private(f"{_priv_reason}: {exp}")
-                    print(f"  {Y}🔒 Privacy: turn marked private ({_priv_reason}){X}")
+                    print(
+                        glyphs.tag(
+                            "🔒", f"{Y}Privacy: turn marked private ({_priv_reason}){X}"
+                        )
+                    )
                 if start_line is not None:
                     file_lines = full_text.splitlines()
                     selected = file_lines[start_line - 1 : end_line]
@@ -2008,7 +2013,7 @@ def process_reply(
                         f"--- {exp}:{start_line}-{end_line} ---\n{content}"
                     )
                     print(
-                        f"{C}  📄 Read: {Y}{exp}:{start_line}-{end_line}{C} ({len(content)} chars){X}"
+                        f"{C}      📄  Read: {Y}{exp}:{start_line}-{end_line}{C} ({len(content)} chars){X}"
                     )
                 else:
                     # 2026-09-11: For framework source files, allow a larger
@@ -2016,19 +2021,27 @@ def process_reply(
                     _read_cap = 64000 if _ma()._read_path_is_framework(exp) else 8000
                     content = full_text[:_read_cap]
                     injected_block.append(f"--- {exp} ---\n{content}")
-                    print(f"{C}  📄 Read: {Y}{exp}{C} ({len(content)} chars){X}")
+                    print(
+                        glyphs.tag(
+                            "📄", f"{C}Read: {Y}{exp}{C} ({len(content)} chars){X}"
+                        )
+                    )
             elif os.path.isdir(exp):
                 _priv_reason = _ma()._privacy_check_path_or_content(exp, "")
                 if _priv_reason:
                     _ma()._mark_turn_private(f"{_priv_reason}: {exp}")
-                    print(f"  {Y}🔒 Privacy: turn marked private ({_priv_reason}){X}")
+                    print(
+                        glyphs.tag(
+                            "🔒", f"{Y}Privacy: turn marked private ({_priv_reason}){X}"
+                        )
+                    )
                 listing = subprocess.run(
                     ["ls", "-la", exp], capture_output=True, text=True
                 ).stdout
                 injected_block.append(f"--- {exp} (directory) ---\n{listing}")
-                print(f"{C}  📁 Dir: {Y}{exp}{X}")
+                print(glyphs.tag("📁", f"{C}Dir: {Y}{exp}{X}"))
             else:
-                print(f"{R}  ❌ READ: not found: {exp}{X}")
+                print(glyphs.tag("❌", f"{R}READ: not found: {exp}{X}"))
                 failed_reads.append((exp, "not found"))
         if injected_block:
             content = "[File contents]\n" + "\n\n".join(injected_block)

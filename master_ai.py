@@ -672,7 +672,7 @@ def _stall_watchdog_loop() -> None:
                 mins = max(1, int(idle // 60))
                 try:
                     print(
-                        f"\n  {Y}⚠  I seem to be stuck (no activity for {mins} min).{X}\n"
+                        f"\n{Y}      ⚠   I seem to be stuck (no activity for {mins} min).{X}\n"
                         f"  {D}Ctrl+C to interrupt what's running, or 'activity cancel' "
                         f"once the prompt is back.{X}\n"
                     )
@@ -844,6 +844,7 @@ def _ensure_sensei_app() -> Any:
     try:
         from sensei_tui import SenseiApp
 
+        glyphs.FRAME_OVERHEAD = 4  # TUI chat frame border + scrollbar
         _SENSEI_APP = SenseiApp(
             model_catalog_fn=lambda q, mode=None: (
                 live_provider_completions(q, mode=mode)
@@ -1317,7 +1318,7 @@ def print_thread_box_bottom() -> None:
 def print_legend() -> None:
     """Plain legend line — TYPE these commands at the prompt."""
     print(
-        f"  {D}⌨ type:{X}  {BC}hub{X} · {BC}help{X} · {BC}tips{X} · {BC}model{X} · {BC}mode plan{X} · {BC}chats{X} · {BC}tts{X} · {BC}e{X}=edit label · {BC}x{X}=exit"
+        f"{D}      ⌨   type:{X}  {BC}hub{X} · {BC}help{X} · {BC}tips{X} · {BC}model{X} · {BC}mode plan{X} · {BC}chats{X} · {BC}tts{X} · {BC}e{X}=edit label · {BC}x{X}=exit"
     )
 
 
@@ -2130,7 +2131,7 @@ def _open_file_preview(path: Any | None = None) -> bool:
         subprocess.Popen(
             ["xdg-open", str(p)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )
-        print(f"  {G}✅ Preview opened:{X} {p}")
+        print(glyphs.tag("✅", f"{G}Preview opened:{X} {p}"))
         log(f"PREVIEW_OPEN: {p}")
         return True
     except Exception as e:
@@ -2183,7 +2184,7 @@ def _attach_text_file(path: Any, history: list) -> bool:
     # Enforce the same read-path fence the READ directive uses.
     _ok, _why = _read_path_ok(str(p))
     if not _ok:
-        print(f"  {R}🚫 READ fence: {p}{X}")
+        print(glyphs.tag("🚫", f"{R}READ fence: {p}{X}"))
         print(f"  {D}reason: {_why}{X}")
         return False
     suffix = p.suffix.lower()
@@ -2253,7 +2254,7 @@ def _attach_text_file(path: Any, history: list) -> bool:
     )
     size = p.stat().st_size
     print(
-        f"  {G}✅ attached:{X} {p} {D}({size} bytes, {len(body)} chars{' clipped' if clipped else ''}){X}"
+        f"{G}      ✅  attached:{X} {p} {D}({size} bytes, {len(body)} chars{' clipped' if clipped else ''}){X}"
     )
     print(
         f"  {D}Ask your question now; Sensei will include this attachment in context.{X}"
@@ -2304,7 +2305,7 @@ def _launch_desktop_argv(argv: Any, label: str = "desktop app") -> Any:
     try:
         _spawn_detached_new_pgroup(argv)
         print(
-            f"  {G}✅ Opened {label}:{X} {' '.join(shlex.quote(str(a)) for a in argv)}"
+            f"{G}      ✅  Opened {label}:{X} {' '.join(shlex.quote(str(a)) for a in argv)}"
         )
         log(f"DESKTOP_OPEN: {argv}")
         return RunResult(
@@ -2420,7 +2421,7 @@ def notify_desktop(args: Any | None = None) -> Any:
         )
         if result.returncode == 0:
             log(f"NOTIFY: {title!r} body={body!r} urgency={urgency}")
-            print(f"  {G}✅ Notified:{X} {title}")
+            print(glyphs.tag("✅", f"{G}Notified:{X} {title}"))
             return RunResult(
                 output=f"[notified {title}]", ok=True, exit_code=0, command=cmd
             )
@@ -3041,7 +3042,11 @@ def _cancel_activity() -> None:
 
     task = running[-1]["task"]
     _INTERRUPT_EVENT.set()
-    print(f"  {G}✅ Sent cancel signal to running activity:{X} {C}{task[:60]}{X}")
+    print(
+        glyphs.tag(
+            "✅", f"{G}Sent cancel signal to running activity:{X} {C}{task[:60]}{X}"
+        )
+    )
     print(f"  {D}It will stop at the next safe checkpoint.{X}\n")
 
 
@@ -3870,7 +3875,7 @@ def _maybe_drift_reminder(history_ref: Any) -> None:
     lbl = load_thread_label() or "(unset)"
     kw_preview = ", ".join(keywords[:5])
     print(
-        f"\n  {BC}💡 drift check:{X} recent chat hasn't touched "
+        f"\n{BC}      💡  drift check:{X} recent chat hasn't touched "
         f"{BC}{lbl}{X} keywords ({D}{kw_preview}{X})"
     )
     print(
@@ -4156,9 +4161,9 @@ def gemini_grounded_search(query: Any, timeout: int = 20) -> Any:
             uri = (web.get("uri", "") or "").strip()
             if uri:
                 if title:
-                    sources.append(f"  • {title} — {uri}")
+                    sources.append(f"      •   {title} — {uri}")
                 else:
-                    sources.append(f"  • {uri}")
+                    sources.append(f"      •   {uri}")
     except Exception:
         pass
     if sources:
@@ -4716,7 +4721,7 @@ def cmd_unload_local_models() -> None:
     paste into his other terminal — never auto-runs sudo."""
     loaded = _ollama_ps()
     if not loaded:
-        print(f"  {G}● ollama already idle — no runners loaded.{X}")
+        print(glyphs.tag("●", f"{G}ollama already idle — no runners loaded.{X}"))
         return
     names = [m.get("name") or m.get("model") or "?" for m in loaded]
     print(f"  {BC}draining {len(names)} runner(s):{X} {', '.join(names)}")
@@ -4731,12 +4736,16 @@ def cmd_unload_local_models() -> None:
     freed = [n for n in names if n not in after_names]
     stuck = [n for n in names if n in after_names]
     for n in freed:
-        print(f"  {G}✅ unloaded {n}{X}")
+        print(glyphs.tag("✅", f"{G}unloaded {n}{X}"))
     if not stuck and not failures:
-        print(f"  {G}● ollama drained — RAM should recover within a few seconds.{X}")
+        print(
+            glyphs.tag(
+                "●", f"{G}ollama drained — RAM should recover within a few seconds.{X}"
+            )
+        )
         return
     if stuck:
-        print(f"  {Y}⚠ stuck runner(s):{X} {', '.join(stuck)}")
+        print(glyphs.tag("⚠", f"{Y}stuck runner(s):{X} {', '.join(stuck)}"))
         for n in stuck:
             pid = _ollama_runner_pid(n)
             if pid:
@@ -4751,7 +4760,7 @@ def cmd_unload_local_models() -> None:
                     f"try: ps -ef | grep ollama{X}"
                 )
     for n, err in failures:
-        print(f"  {R}✗ {n}: {err}{X}")
+        print(glyphs.tag("✗", f"{R}{n}: {err}{X}"))
 
 
 def _few_shot_enabled() -> Any:
@@ -8171,7 +8180,7 @@ def _notice_pinned_falling_back(provider: Any, order: Any) -> None:
         chain = ", ".join(order[:4]) if order else "default chain"
         more = f" (+{len(order) - 4} more)" if order and len(order) > 4 else ""
         print(
-            f"\n  {Y}⚠  Pinned model unavailable:{X} {W}{provider}{X}\n"
+            f"\n{Y}      ⚠   Pinned model unavailable:{X} {W}{provider}{X}\n"
             f"     {D}{reason_line}{X}\n"
             f"     {D}Falling back to the backup chain — no action needed.{X}\n"
             f"     {D}order: {chain}{more}{X}\n"
@@ -8219,10 +8228,10 @@ def _notice_backup_answered(provider: Any, used_model: Any, slug: Any = None) ->
     try:
         if used_model:
             which = f"{used_model} · {slug}" if slug else f"{used_model}"
-            print(f"     {G}→ answering with backup:{X} {C}{which}{X}\n")
+            print(glyphs.tag("→", f"{G}answering with backup:{X} {C}{which}{X}\n"))
         else:
             print(
-                f"     {R}→ no backup model answered either — whole chain failed.{X}\n"
+                f"{R}      →   no backup model answered either — whole chain failed.{X}\n"
             )
     except Exception as e:  # never let a notice break the call
         log(f"FALLBACK_NOTICE_ERROR: {e}")
@@ -8239,7 +8248,7 @@ def ask_cloud(messages: Any, provider: str = "opencode") -> Any:
     _ok, _why = _check_cloud_send_allowed()
     if not _ok:
         _ask = (
-            f"{R}  🔒 Cloud send wants to include private content ({_why}).{X}\n"
+            f"{R}      🔒  Cloud send wants to include private content ({_why}).{X}\n"
             f"  {D}Send to cloud anyway? (y = once / a = always this session / N = no): {X}"
         )
         if _agent_pane_active():
@@ -8263,7 +8272,7 @@ def ask_cloud(messages: Any, provider: str = "opencode") -> Any:
             _ok = True
             _audit("PRIVACY-CLOUD-APPROVED-SESSION", f"{provider} :: {_why}")
             print(
-                f"{G}  ✅ Privacy approved for the rest of this session — won't ask again until /new.{X}"
+                f"{G}      ✅  Privacy approved for the rest of this session — won't ask again until /new.{X}"
             )
         elif _choice_norm in ("y", "yes"):
             _ok = True
@@ -8809,7 +8818,7 @@ def ask_model_router(
 
 # ── STT: WHISPER ──────────────────────────────────────────────
 def record_audio(duration: int = 5) -> Any:
-    print(f"{C}  🎤 Recording {duration}s — speak now...{X}")
+    print(glyphs.tag("🎤", f"{C}Recording {duration}s — speak now...{X}"))
     tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
     tmp.close()
     subprocess.run(
@@ -8820,7 +8829,7 @@ def record_audio(duration: int = 5) -> Any:
 
 
 def transcribe(audio_file: Any) -> Any:
-    print(f"{Y}  📝 Transcribing...{X}")
+    print(glyphs.tag("📝", f"{Y}Transcribing...{X}"))
     try:
         import warnings
 
@@ -9084,7 +9093,7 @@ def handle_task_cmd(cmd: str) -> bool:
 
     if lo == "task clear":
         save_tasks([])
-        print(f"  {G}✅ All tasks cleared.{X}")
+        print(glyphs.tag("✅", f"{G}All tasks cleared.{X}"))
         return True
 
     if lo.startswith("task add "):
@@ -9093,7 +9102,7 @@ def handle_task_cmd(cmd: str) -> bool:
             tasks.append({"text": text, "done": False})
             save_tasks(tasks)
             play_anim(_A_PUNCH, delay=0.1, color=Y)
-            print(f"  {G}✅ Task added: {W}{text}{X}")
+            print(glyphs.tag("✅", f"{G}Task added: {W}{text}{X}"))
         return True
 
     if lo.startswith("task done ") or lo.startswith("task rm "):
@@ -9103,9 +9112,9 @@ def handle_task_cmd(cmd: str) -> bool:
             if 0 <= n < len(tasks):
                 tasks[n]["done"] = True
                 save_tasks(tasks)
-                print(f"  {G}✅ Done: {W}{tasks[n]['text']}{X}")
+                print(glyphs.tag("✅", f"{G}Done: {W}{tasks[n]['text']}{X}"))
             else:
-                print(f"  {R}❌ No task #{n + 1}{X}")
+                print(glyphs.tag("❌", f"{R}No task #{n + 1}{X}"))
         except (ValueError, IndexError):
             print(f"  {Y}Usage: task done <number>{X}")
         return True
@@ -9117,7 +9126,7 @@ def handle_task_cmd(cmd: str) -> bool:
                 tasks[n]["done"] = not tasks[n]["done"]
                 save_tasks(tasks)
                 state = "done" if tasks[n]["done"] else "undone"
-                print(f"  {G}✅ Marked {state}: {W}{tasks[n]['text']}{X}")
+                print(glyphs.tag("✅", f"{G}Marked {state}: {W}{tasks[n]['text']}{X}"))
         except Exception:
             pass
         return True
@@ -10014,7 +10023,10 @@ def render_reply(
     rendered = deliberation.clean(text or "")
     if _ensure_rich():
         try:
-            wrap_width = max(20, SENSEI_REPLY_WRAP - len(margin))
+            # Visible width of the margin (it carries colour codes), and never
+            # wider than the chat frame, or the TUI re-wraps lines to column 0.
+            _mw = glyphs.cols(re.sub(r"\x1b\[[0-9;]*m", "", margin))
+            wrap_width = max(20, min(SENSEI_REPLY_WRAP, glyphs.screen_width()) - _mw)
             cons = _RICH_CONSOLE.__class__(
                 width=wrap_width, file=sys.stdout, color_system="256"
             )
@@ -10031,19 +10043,18 @@ def render_reply(
     # Every line gets the margin (the gutter bar), with or without the
     # line-by-line pacing: the unpaced path used to print the capture raw,
     # so wrapped/continuation lines landed flush left.
-    if "\n" in rendered:
-        lines = rendered.split("\n")
-        last = len(lines) - 1
-        for i, line in enumerate(lines):
-            out = line.rstrip() if i == 0 else margin + line.rstrip()
-            if i < last:
-                print(out, flush=True)  # implicit newline
-                if SENSEI_REPLY_LINE_DELAY > 0:
-                    time.sleep(SENSEI_REPLY_LINE_DELAY)
-            else:
-                print(out, end="", flush=True)
-    else:
-        print(rendered, end="", flush=True)
+    # 2026-12-12: rich's capture ends with a newline, so the old loop printed
+    # one empty gutter line and left the cursor on it -- the next status line
+    # ("● RAN ...") was glued onto the end of the reply. Drop trailing empty
+    # lines and always finish the reply on its own line.
+    lines = rendered.split("\n")
+    while len(lines) > 1 and not lines[-1].strip():
+        lines.pop()
+    for i, line in enumerate(lines):
+        out = line.rstrip() if i == 0 else margin + line.rstrip()
+        print(out, flush=True)
+        if i < len(lines) - 1 and SENSEI_REPLY_LINE_DELAY > 0:
+            time.sleep(SENSEI_REPLY_LINE_DELAY)
 
     if suffix:
         print(suffix)
@@ -10283,7 +10294,7 @@ def show_plan_demo() -> None:
         (
             f"{Y}STEP 1{X} — Switch to plan mode",
             f"  {C}🥷{X}  {W}mode plan{X}",
-            f"  {G}✅ Mode: PLAN — AI shows plan first, 'go' to run{X}",
+            f"{G}      ✅  Mode: PLAN — AI shows plan first, 'go' to run{X}",
         ),
         (
             f"{Y}STEP 2{X} — Ask AI to do something",
@@ -11380,10 +11391,10 @@ def _pin_model_choice(choice: Any) -> tuple:
         catalog = {mid: free for mid, _, free in _openrouter_model_catalog()}
         is_free = catalog.get(resolved)
         if is_free is False:
-            msg += f"\n  {R}⚠ this is a PAID OpenRouter model — real-money calls if your account has a balance.{X}"
+            msg += f"\n{R}      ⚠   this is a PAID OpenRouter model — real-money calls if your account has a balance.{X}"
             msg += f"\n  {D}see free options: model or free{X}"
         elif is_free is None:
-            msg += f"\n  {Y}⚠ couldn't confirm free/paid for this id — check: model or search {resolved.split('/')[-1]}{X}"
+            msg += f"\n{Y}      ⚠   couldn't confirm free/paid for this id — check: model or search {resolved.split('/')[-1]}{X}"
     return True, msg
 
 
@@ -11626,11 +11637,11 @@ def _idle_tips_runner() -> bool:
                 if cmd == "":
                     # Trademark quote — italic, full width, centered mood
                     quote_trim = desc[: max(0, cols - 6)]
-                    sys.stdout.write(f"  💭  {_DIM}{C}“{quote_trim}”{X}")
+                    sys.stdout.write(f"      💭  {_DIM}{C}“{quote_trim}”{X}")
                 else:
                     # Command tip — yellow cmd column + cyan desc
                     desc_trim = desc[: max(0, cols - 6 - 14 - 1)]
-                    sys.stdout.write(f"  💭  {Y}{cmd:<14}{X}{C}{desc_trim}{X}")
+                    sys.stdout.write(f"      💭  {Y}{cmd:<14}{X}{C}{desc_trim}{X}")
                 sys.stdout.write("\x1b[u")
                 sys.stdout.flush()
                 tip_on_screen = True
@@ -11685,7 +11696,7 @@ def _think_runner() -> None:
             cols = shutil.get_terminal_size((80, 24)).columns
             desc_trim = desc[: max(0, cols - 6 - 14 - 1)]
             sys.stdout.write("\x1b[s\x1b[1A\r\x1b[2K")
-            sys.stdout.write(f"  💭  {Y}{cmd:<14}{X}{C}{desc_trim}{X}")
+            sys.stdout.write(f"      💭  {Y}{cmd:<14}{X}{C}{desc_trim}{X}")
             sys.stdout.write("\x1b[u")
             sys.stdout.flush()
         except Exception:
@@ -12872,7 +12883,11 @@ def _hallucination_warn(cmd: Any) -> bool:
         return True
     if _shutil.which(first):
         return True
-    print(f"{R}  ⚠ '{first}' not found on PATH — may be a hallucinated command.{X}")
+    print(
+        glyphs.tag(
+            "⚠", f"{R}'{first}' not found on PATH — may be a hallucinated command.{X}"
+        )
+    )
     print(f"  {D}  (on Linux: try `ip addr` instead of `ipconfig`, etc.){X}")
     return False
 
@@ -13134,7 +13149,11 @@ def _queue_for_approval(
         trigger=trigger,
         diff=diff,
     )
-    print(f"{Y}  ⏳ no live terminal — queued as [{entry_id}] for later approval.{X}")
+    print(
+        glyphs.tag(
+            "⏳", f"{Y}no live terminal — queued as [{entry_id}] for later approval.{X}"
+        )
+    )
     print(f"{D}     review:  python3 ~/scripts/approval_queue.py pending{X}")
     print(f"{D}     approve: python3 ~/scripts/approval_queue.py approve {entry_id}{X}")
     _audit("QUEUED-NO-TTY", f"{entry_type}:{what}")
@@ -13388,7 +13407,7 @@ def _sudo_handoff(cmd: Any) -> Any:
     Reads via _safe_input (TUI-aware) — bare input() races the @_awaiting_confirm
     stdin router and gets eaten by _CONFIRM_IQ."""
     print(
-        f"\n{Y}  🔒  sudo command — NOT running here. Run it in a SEPARATE terminal.{X}"
+        f"\n{Y}      🔒  sudo command — NOT running here. Run it in a SEPARATE terminal.{X}"
     )
     print(f"  {BOLD}{cmd}{X}")
     print(f"  {D}──────────────────────────────────────────────────────────{X}")
@@ -13554,9 +13573,15 @@ def _pill(kind: Any, detail: str = "") -> Any:
         "BLOCKED": R,
         "ERROR": R,
     }
-    colour = colours.get(kind)
-    tag = f"{colour}●{X} {BOLD}{colour}{kind}{X}" if colour else f"[{kind}]"
-    return f"  {tag}  {detail}" if detail else f"  {tag}"
+    colour = colours.get(kind) or ""
+    # 2026-12-12: one column for every icon, one for every text (glyphs.tag),
+    # and the status word padded so the details after it line up.
+    word = (
+        f"{BOLD}{colour}{glyphs.label(kind)}{X}"
+        if detail
+        else f"{BOLD}{colour}{kind}{X}"
+    )
+    return glyphs.tag("●", f"{word}{detail}", colour=colour)
 
 
 class RunResult(str):
@@ -13598,7 +13623,11 @@ def _format_tool_result(kind: Any, cmd: Any, result: Any) -> Any:
     # the model: same source of truth as the READ marking path.
     _priv_reason = _check_run_output_for_privacy(kind, cmd, output)
     if _priv_reason:
-        print(f"  {Y}🔒 Privacy: turn marked private ({_priv_reason} in {kind}){X}")
+        print(
+            glyphs.tag(
+                "🔒", f"{Y}Privacy: turn marked private ({_priv_reason} in {kind}){X}"
+            )
+        )
     if not output:
         output = "[no output]"
     max_chars = 12000
@@ -14295,13 +14324,18 @@ def set_mouse_profile(profile: Any) -> bool:
         except Exception:
             tmux_ok = False
     if enable:
-        print(f"  {G}✅ mouse remote ON — better phone/RustDesk scrolling and taps.{X}")
+        print(
+            glyphs.tag(
+                "✅",
+                f"{G}mouse remote ON — better phone/RustDesk scrolling and taps.{X}",
+            )
+        )
         print(
             f"  {D}Saved SENSEI_MOUSE=1. Restarting now so it's live immediately...{X}"
         )
     else:
         print(
-            f"  {G}✅ mouse local ON — tmux mouse off, terminal drag-select copy restored.{X}"
+            f"{G}      ✅  mouse local ON — tmux mouse off, terminal drag-select copy restored.{X}"
         )
         print(
             f"  {D}Saved SENSEI_MOUSE=0. Restarting now so it's live immediately...{X}"
@@ -15046,7 +15080,7 @@ def _check_kick_escape(choice: Any) -> None:
     if lo in ("kick", "force restart", "hard restart"):
         _RESTART_STARTED.set()
         print(
-            f"\n  {R}💥 kick at confirm prompt — restarting engine in 3s...{X}",
+            f"\n{R}      💥  kick at confirm prompt — restarting engine in 3s...{X}",
             flush=True,
         )
         # os._exit — sys.exit raises SystemExit, which the TUI's daemon-thread
@@ -15224,7 +15258,11 @@ def confirm_browser_action(kind: Any, target: Any, value: Any) -> Any:
         )
         return None
     if globals().get("MODE", "plan") == "auto":
-        print(f"{C}  ⚡ auto-flow: {Y}{label}{X}")
+        print(
+            glyphs.tag(
+                "⚡", f"{C}{glyphs.label('auto-flow')}{X}{Y}{label}{X}", colour=C
+            )
+        )
         _audit("BROWSER-AUTO", label)
         return _dispatch_browser_action(kind, target, value)
     print(f"\n{D}╔══════════════════════════════════════════════════════╗{X}")
@@ -15370,7 +15408,9 @@ def confirm_run(cmd: str) -> Any:
         return None
 
     if is_approved(cmd, cwd=os.getcwd()):
-        print(f"{C}  ⚡ Auto-approved: {Y}{cmd}{X}")
+        print(
+            glyphs.tag("⚡", f"{C}{glyphs.label('approved')}{X}{Y}{cmd}{X}", colour=C)
+        )
         _audit("RUN", cmd)
         if _fire_hook_or_block("pre_run", cmd):
             _record_blocked_action(
@@ -15390,7 +15430,9 @@ def confirm_run(cmd: str) -> Any:
     # user would want to catch before they fire. Sudo already handed
     # off above; blocked already refused above.
     if globals().get("MODE", "plan") == "auto" and not _is_destructive(cmd):
-        print(f"{C}  ⚡ auto-flow: {Y}{cmd}{X}")
+        print(
+            glyphs.tag("⚡", f"{C}{glyphs.label('auto-flow')}{X}{Y}{cmd}{X}", colour=C)
+        )
         _audit("RUN-AUTO", cmd)
         if _fire_hook_or_block("pre_run", cmd):
             _record_blocked_action(
@@ -15471,7 +15513,11 @@ def confirm_run(cmd: str) -> Any:
         # bare-command lines stay match-everywhere-forever (backward
         # compat) — see _parse_approved_line.
         save_approved(cmd, cwd=os.getcwd(), scope="cwd")
-        print(f"{G}  ✅ Added to approved list (cwd={os.getcwd()}, 24h TTL).{X}")
+        print(
+            glyphs.tag(
+                "✅", f"{G}Added to approved list (cwd={os.getcwd()}, 24h TTL).{X}"
+            )
+        )
         _audit("RUN-ALWAYS", cmd)
         return run_command(cmd)
     if choice == "4":
@@ -15490,12 +15536,12 @@ def confirm_run(cmd: str) -> Any:
             return None
         policy_issue = _agent_policy_issue_for_command(edited)
         if policy_issue:
-            print(f"{R}  🚫 BLOCKED: {policy_issue}{X}")
+            print(glyphs.tag("🚫", f"{R}BLOCKED: {policy_issue}{X}"))
             _record_blocked_action("run", edited, policy_issue, "POLICY-CMD-BLOCK")
             return None
         blocked_issue = _blocked_shell_issue(edited)
         if blocked_issue:
-            print(f"{R}  🚫 BLOCKED: {blocked_issue}{X}")
+            print(glyphs.tag("🚫", f"{R}BLOCKED: {blocked_issue}{X}"))
             _record_blocked_action("run", edited, blocked_issue, "RUN-BLOCK")
             return None
         if _fire_hook_or_block("pre_run", edited):
@@ -15514,11 +15560,11 @@ def confirm_run(cmd: str) -> Any:
             note = ""
         if note:
             globals()["PENDING_USER_NOTE"] = note
-            print(f"{C}  → will send to AI on next turn.{X}")
+            print(glyphs.tag("→", f"{C}will send to AI on next turn.{X}"))
         else:
-            print(f"{Y}  ⏭  Skipped.{X}")
+            print(glyphs.tag("⏭", f"{Y}Skipped.{X}"))
         return None
-    print(f"{Y}  ⏭  Skipped.{X}")
+    print(glyphs.tag("⏭", f"{Y}Skipped.{X}"))
     globals()["_LAST_DENIED_ACTION"] = {"kind": "run", "command": cmd}
     _record_blocked_action("run", cmd, "user declined RUN command", "RUN-DENIED")
     _remember_last_action("run_denied", command=cmd)
@@ -15619,7 +15665,9 @@ def confirm_runterm(cmd: str) -> Any:
         return _sudo_handoff(cmd)
 
     if is_approved(cmd, cwd=os.getcwd()):
-        print(f"{C}  ⚡ Auto-approved: {Y}{cmd}{X}")
+        print(
+            glyphs.tag("⚡", f"{C}{glyphs.label('approved')}{X}{Y}{cmd}{X}", colour=C)
+        )
         _audit("RUNTERM", cmd)
         if _fire_hook_or_block("pre_runterm", cmd):
             _record_blocked_action(
@@ -15634,7 +15682,13 @@ def confirm_runterm(cmd: str) -> Any:
         return result
 
     if globals().get("MODE", "plan") == "auto":
-        print(f"{C}  ⚡ auto-flow (new terminal): {Y}{cmd}{X}")
+        print(
+            glyphs.tag(
+                "⚡",
+                f"{C}{glyphs.label('auto-flow')}{X}{D}new terminal · {X}{Y}{cmd}{X}",
+                colour=C,
+            )
+        )
         _audit("RUNTERM-AUTO", cmd)
         if _fire_hook_or_block("pre_runterm", cmd):
             _record_blocked_action(
@@ -15697,7 +15751,7 @@ def confirm_runterm(cmd: str) -> Any:
         result = run_in_terminal(cmd)
         _remember_last_action("runterm", command=cmd)
         return result
-    print(f"{Y}  ⏭  Skipped.{X}")
+    print(glyphs.tag("⏭", f"{Y}Skipped.{X}"))
     globals()["_LAST_DENIED_ACTION"] = {"kind": "runterm", "command": cmd}
     _record_blocked_action(
         "runterm", cmd, "user declined RUNTERM command", "RUNTERM-DENIED"
@@ -15802,7 +15856,7 @@ def confirm_create(filepath: Any, content: str) -> bool:
     # Auto-mode CWD fence
     ok, why = _cwd_fence_ok(filepath)
     if not ok:
-        print(f"{R}  🚫 AUTO-MODE SANDBOX — refused CREATE:{X}")
+        print(glyphs.tag("🚫", f"{R}AUTO-MODE SANDBOX — refused CREATE:{X}"))
         print(f"  {filepath}")
         print(f"  {D}reason: {why}{X}")
         print(f"  {D}switch to 'mode review' to confirm manually.{X}")
@@ -15907,7 +15961,7 @@ def confirm_create(filepath: Any, content: str) -> bool:
                 f"{C}  Create this file? (y/N): {X}", audit_cmd=f"CREATE:{filepath}"
             )
             if yn is None or yn.lower() != "y":
-                print(f"{Y}  ⏭  Skipped.{X}")
+                print(glyphs.tag("⏭", f"{Y}Skipped.{X}"))
                 _agent_note_denied(_deny_key)
                 globals()["_LAST_DENIED_ACTION"] = {"kind": "create", "path": filepath}
                 _remember_last_action("create_denied", path=filepath)
@@ -16091,7 +16145,7 @@ def confirm_edit(filepath: Any, find_text: str, replace_text: str) -> bool:
     filepath = os.path.expanduser(filepath)
     ok, why = _cwd_fence_ok(filepath)
     if not ok:
-        print(f"{R}  🚫 AUTO-MODE SANDBOX — refused EDIT:{X}")
+        print(glyphs.tag("🚫", f"{R}AUTO-MODE SANDBOX — refused EDIT:{X}"))
         print(f"  {filepath}")
         print(f"  {D}reason: {why}{X}")
         print(f"  {D}switch to 'mode review' to confirm manually.{X}")
@@ -16099,15 +16153,19 @@ def confirm_edit(filepath: Any, find_text: str, replace_text: str) -> bool:
         _record_blocked_action("edit", filepath, why, "EDIT-FENCE-BLOCK")
         return False
     if not os.path.isfile(filepath):
-        print(f"{R}  ❌ EDIT: file not found: {filepath}{X}")
+        print(glyphs.tag("❌", f"{R}EDIT: file not found: {filepath}{X}"))
         return False
     try:
         content = Path(filepath).read_text(errors="replace")
     except Exception as e:
-        print(f"{R}  ❌ EDIT: read failed: {e}{X}")
+        print(glyphs.tag("❌", f"{R}EDIT: read failed: {e}{X}"))
         return False
     if find_text not in content:
-        print(f"{R}  ❌ EDIT: text not found in {os.path.basename(filepath)}{X}")
+        print(
+            glyphs.tag(
+                "❌", f"{R}EDIT: text not found in {os.path.basename(filepath)}{X}"
+            )
+        )
         print(f"{D}  looking for: {find_text[:80]!r}{X}")
         return False
 
@@ -16499,7 +16557,7 @@ def permissions_wizard() -> None:
         )
 
         if grant_all:
-            print(f"  {G}✅ Granted (Yes to All){X}")
+            print(glyphs.tag("✅", f"{G}Granted (Yes to All){X}"))
             time.sleep(0.25)
             continue
 
@@ -16537,30 +16595,40 @@ def permissions_wizard() -> None:
         # 1/2/3 — or the y/n aliases mapping onto them — grants.
         if choice == "2":
             grant_all = True
-            print(f"\n  {G}✅ Granted — all remaining permissions also granted.{X}")
+            print(
+                "\n"
+                + glyphs.tag(
+                    "✅", f"{G}Granted — all remaining permissions also granted.{X}"
+                )
+            )
         elif choice == "1":
-            print(f"\n  {G}✅ Granted.{X}")
+            print("\n" + glyphs.tag("✅", f"{G}Granted.{X}"))
         else:
             # 3, None, or anything unrecognised -> deny.
             if required:
                 print(
-                    f"\n  {R}⚠  This permission is required. Some features may not work.{X}"
+                    f"\n{R}      ⚠   This permission is required. Some features may not work.{X}"
                 )
                 denied_required += 1
             else:
-                print(f"\n  {Y}⏭  Skipped — optional feature disabled.{X}")
+                print(
+                    "\n"
+                    + glyphs.tag("⏭", f"{Y}Skipped — optional feature disabled.{X}")
+                )
 
     print(f"\n{D}  ────────────────────────────────────────────────────────────{X}")
     print(f"  {C}Permission Review Complete{X}\n")
 
     if denied_required > 0:
-        print(f"  {R}⚠  {denied_required} required permission(s) denied.{X}")
+        print(
+            glyphs.tag("⚠", f"{R}{denied_required} required permission(s) denied.{X}")
+        )
         print(f"  {Y}  Some features may not function correctly.{X}\n")
         if (_safe_text(f"  {Y}Continue anyway? (y/N): {X}") or "").lower() != "y":
             print(f"{R}  Exiting.{X}")
             sys.exit(0)
     else:
-        print(f"  {G}✅ All permissions granted.{X}")
+        print(glyphs.tag("✅", f"{G}All permissions granted.{X}"))
         time.sleep(0.6)
     print()
 
@@ -16589,9 +16657,13 @@ def startup_check() -> Any:
             if attempt < 2:
                 time.sleep(1)
     if ollama_ok and not tui_mode:
-        print(f"  {G}✅ Ollama       {C}running at {OLLAMA_URL}{X}")
+        print(glyphs.tag("✅", f"{G}Ollama       {C}running at {OLLAMA_URL}{X}"))
     elif not ollama_ok:
-        print(f"  {R}❌ Ollama       {C}not running — start with: ollama serve{X}")
+        print(
+            glyphs.tag(
+                "❌", f"{R}Ollama       {C}not running — start with: ollama serve{X}"
+            )
+        )
         errors += 1
 
     # Memory / Approved counts
@@ -16603,7 +16675,7 @@ def startup_check() -> Any:
 
     if not tui_mode:
         print(
-            f"  {G}✅ Memory       {C}{_count(MEMORY_FILE)} facts | "
+            f"{G}      ✅  Memory       {C}{_count(MEMORY_FILE)} facts | "
             f"{_count(APPROVED_FILE)} auto-approved commands{X}"
         )
 
@@ -16623,10 +16695,12 @@ def startup_check() -> Any:
     )
     if cloud_ok and not tui_mode:
         print(
-            f"  {G}✅ Cloud AI     {C}keys loaded (Groq / Fireworks / Cerebras / OpenAI / OpenRouter){X}"
+            f"{G}      ✅  Cloud AI     {C}keys loaded (Groq / Fireworks / Cerebras / OpenAI / OpenRouter){X}"
         )
     elif not cloud_ok:
-        print(f"  {Y}⚠  Cloud AI     {C}no keys found — local Ollama only{X}")
+        print(
+            glyphs.tag("⚠", f"{Y}Cloud AI     {C}no keys found — local Ollama only{X}")
+        )
 
     # Web search
     web_ok = False
@@ -16634,11 +16708,11 @@ def startup_check() -> Any:
     try:
         web_ok, web_pkg = _web_search_package_available()
         if web_ok and not tui_mode:
-            print(f"  {G}✅ Web search   {C}{web_pkg} available{X}")
+            print(glyphs.tag("✅", f"{G}Web search   {C}{web_pkg} available{X}"))
         elif not web_ok:
-            print(f"  {Y}⚠  Web search   {C}pip install ddgs to enable{X}")
+            print(glyphs.tag("⚠", f"{Y}Web search   {C}pip install ddgs to enable{X}"))
     except Exception:
-        print(f"  {Y}⚠  Web search   {C}pip install ddgs to enable{X}")
+        print(glyphs.tag("⚠", f"{Y}Web search   {C}pip install ddgs to enable{X}"))
 
     if tui_mode:
         cloud_text = "Cloud OK" if cloud_ok else "Local only"
@@ -16650,7 +16724,7 @@ def startup_check() -> Any:
 
     print()
     if errors > 0:
-        print(f"  {R}⚠  Fix the issues above before using Master AI.{X}")
+        print(glyphs.tag("⚠", f"{R}Fix the issues above before using Master AI.{X}"))
         if (_safe_text(f"  {Y}  Continue anyway? (y/N): {X}") or "").lower() != "y":
             print(f"{R}  Exiting.{X}")
             sys.exit(0)
@@ -17279,7 +17353,7 @@ def handle_loop_task(
 
     start = _t.time()
     print()
-    print(f"  {BC}🔁  AGENT MODE — {task}{X}")
+    print(glyphs.tag("🔁", f"{BC}AGENT MODE — {task}{X}"))
     print(
         f"  {D}max {LOOP_MAX_CYCLES} cycles · max {LOOP_MAX_SECONDS // 60} min · abort to stop{X}"
     )
@@ -17375,7 +17449,7 @@ def handle_loop_task(
         # Print the critique one-liner after the verdict
         first = (critique or "").splitlines()
         one = (first[1] if len(first) > 1 else (first[0] if first else "")).strip()
-        print(f"    → {verdict}  {D}{one[:120]}{X}")
+        print(glyphs.tag("→", f"{verdict}  {D}{one[:120]}{X}"))
 
         if verdict == "DONE":
             step_idx += 1
@@ -17594,9 +17668,9 @@ def handle_image_gen(user_text: Any, prompt: Any, history: list) -> None:
     out_dir = Path.home() / "scripts" / "image_engine" / "out"
     msg = (
         f"rendering, see Pupil [job {job_id}]\n"
-        f"  • status: ~/scripts/image_engine/imagegen.sh status {job_id}\n"
-        f"  • fetch when complete: image status {job_id}\n"
-        f"  • result lands in: {out_dir}/"
+        f"      •   status: ~/scripts/image_engine/imagegen.sh status {job_id}\n"
+        f"      •   fetch when complete: image status {job_id}\n"
+        f"      •   result lands in: {out_dir}/"
     )
     print(f"\n  {M}Sensei:{X} {msg}\n", flush=True)
     history.append({"role": "user", "content": user_text})
@@ -17796,7 +17870,7 @@ def _query_worker(history_ref: Any) -> None:
             _request_auto_save(history_ref)
             remaining = _QUERY_QUEUE.qsize()
             if remaining > 0:
-                print(f"  {D}— next in queue ({remaining} left) —{X}")
+                print(glyphs.tag("—", f"{D}next in queue ({remaining} left) —{X}"))
         except Exception as e:
             log(f"WORKER_ERROR: {e}")
             print(f"  {R}worker error: {e}{X}")
@@ -18219,7 +18293,7 @@ def _reload_if_code_changed(history: Any, pending_cmd: Any) -> None:
         return
 
     print(
-        f"  {C}🔄 Master AI's code changed since this session started — "
+        f"{C}      🔄  Master AI's code changed since this session started — "
         f"reloading to pick up the fix...{X}",
         flush=True,
     )
@@ -18480,19 +18554,19 @@ def _handle_hooks_cmd(lo: str, cmd: Any) -> bool:
         elif _sub == "enable":
             ok = _hooks.enable(_rest.strip())
             if ok:
-                print(f"  {G}✅ enabled: {_rest.strip()}{X}\n")
+                print(glyphs.tag("✅", f"{G}enabled: {_rest.strip()}{X}\n"))
             else:
                 print(f"  {W}unknown hook: {_rest.strip()!r}{X}\n")
         elif _sub == "disable":
             ok = _hooks.disable(_rest.strip())
             if ok:
-                print(f"  {G}✅ disabled: {_rest.strip()}{X}\n")
+                print(glyphs.tag("✅", f"{G}disabled: {_rest.strip()}{X}\n"))
             else:
                 print(f"  {W}unknown hook: {_rest.strip()!r}{X}\n")
         elif _sub == "reload":
             n = _hooks.reload_user_hooks()
             print(
-                f"  {G}✅ reloaded {n} user hook(s) from ~/.master_ai_hooks.json{X}\n"
+                f"{G}      ✅  reloaded {n} user hook(s) from ~/.master_ai_hooks.json{X}\n"
             )
         else:
             print(f"  {W}usage: hooks [list|enable <id>|disable <id>|reload]{X}\n")
@@ -18561,10 +18635,14 @@ def _handle_mesh_cmd(lo: str, cmd: Any) -> bool:
                 peer, prompt = parts[0], parts[1]
                 subprocess.run(["bash", mesh_sh, "ask", peer, prompt], check=False)
         else:
-            print(f"  {W}🕸  mesh commands:{X} ls | ping | add | ask <peer> <prompt>")
+            print(
+                glyphs.tag(
+                    "🕸", f"{W}mesh commands:{X} ls | ping | add | ask <peer> <prompt>"
+                )
+            )
             print(f"  {W}   full menu:{X} bash ~/scripts/mesh.sh")
     except Exception as e:
-        print(f"  {R}❌ mesh error: {e}{X}")
+        print(glyphs.tag("❌", f"{R}mesh error: {e}{X}"))
     return True
 
 
@@ -18669,7 +18747,7 @@ def _handle_project_cmd(lo: str, cmd: Any) -> bool:
     proj = os.path.expanduser(cmd[8:].strip())
     if os.path.isdir(proj):
         globals()["ACTIVE_PROJECT"] = proj
-        print(f"  {G}✅ Active project: {W}{proj}{X}")
+        print(glyphs.tag("✅", f"{G}Active project: {W}{proj}{X}"))
         show_hint(
             "Project context active",
             "File structure is now injected into AI context.\n"
@@ -18690,7 +18768,7 @@ def _handle_project_cmd(lo: str, cmd: Any) -> bool:
         for f in struct_text.splitlines():
             print(f"    {W}{f}{X}")
     else:
-        print(f"  {R}❌ Directory not found: {proj}{X}")
+        print(glyphs.tag("❌", f"{R}Directory not found: {proj}{X}"))
     return True
 
 
@@ -19032,7 +19110,7 @@ def main() -> None:
                         summary_text = "\n".join(raw.splitlines()[1:]).strip()
                     if summary_text:
                         print(
-                            f"\n  {C}🔄 Picked back up after a save + refresh — here's where we left off:{X}"
+                            f"\n{C}      🔄  Picked back up after a save + refresh — here's where we left off:{X}"
                         )
                         print(f"  {D}{summary_text}{X}\n")
                         # 2026-09-25: root-caused live — everything above
@@ -19224,7 +19302,7 @@ def main() -> None:
         if PENDING_USER_NOTE:
             cmd = PENDING_USER_NOTE
             globals()["PENDING_USER_NOTE"] = ""
-            print(f"{C}  ▶ Redirecting to AI:{X} {cmd}")
+            print(glyphs.tag("▶", f"{C}Redirecting to AI:{X} {cmd}"))
         else:
             draw_status_bar(history)
             maybe_auto_label(history)
@@ -19377,7 +19455,7 @@ def main() -> None:
                     start_new_session=True,
                 )
                 print(
-                    f"  {G}✓ Sensei Clean dashboard launching → http://127.0.0.1:8787/{X}"
+                    f"{G}      ✓   Sensei Clean dashboard launching → http://127.0.0.1:8787/{X}"
                 )
                 print(
                     f"  {D}  If 8787 is busy a different port is auto-picked; check your browser.{X}"
@@ -19407,15 +19485,19 @@ def main() -> None:
             if action == "hide":
                 hidden.add(name)
                 _save_hidden_help_sections(hidden)
-                print(f"  {G}✓ hidden '{name}' — type `help reset` to restore all{X}")
+                print(
+                    glyphs.tag(
+                        "✓", f"{G}hidden '{name}' — type `help reset` to restore all{X}"
+                    )
+                )
             elif action == "show":
                 hidden.discard(name)
                 _save_hidden_help_sections(hidden)
-                print(f"  {G}✓ '{name}' will show again on next `help`{X}")
+                print(glyphs.tag("✓", f"{G}'{name}' will show again on next `help`{X}"))
             continue
         if lo == "help reset":
             _save_hidden_help_sections(set())
-            print(f"  {G}✓ all help slides restored{X}")
+            print(glyphs.tag("✓", f"{G}all help slides restored{X}"))
             continue
         if lo in ("help buckets", "buckets", "bucket menu"):
             show_buckets()
@@ -19578,7 +19660,7 @@ def main() -> None:
             if "NO_MOUSE" not in settings:
                 SETTINGS_FILE.write_text(settings + "\nNO_MOUSE=1\n")
             print(
-                f"  {G}✅ No-mouse mode ON — arrow keys navigate menus, Tab/Enter to confirm.{X}"
+                f"{G}      ✅  No-mouse mode ON — arrow keys navigate menus, Tab/Enter to confirm.{X}"
             )
             continue
         if lo in ("mouse remote", "remote mouse", "phone mouse", "mouse phone"):
@@ -19604,7 +19686,7 @@ def main() -> None:
                     if "NO_MOUSE" not in l
                 ]
                 SETTINGS_FILE.write_text("\n".join(lines) + "\n")
-            print(f"  {G}✅ Mouse mode restored.{X}")
+            print(glyphs.tag("✅", f"{G}Mouse mode restored.{X}"))
             continue
         if lo == "accessibility":
             settings = SETTINGS_FILE.read_text() if SETTINGS_FILE.exists() else ""
@@ -19622,13 +19704,13 @@ def main() -> None:
                 if "TTS_OFF" not in s:
                     _SETTINGS.write_text(s + "\nTTS_OFF=1\n")
                 globals()["TTS_ENABLED"] = False
-                print(f"  {Y}🔇 Voice off. Type 'tts on' to re-enable.{X}")
+                print(glyphs.tag("🔇", f"{Y}Voice off. Type 'tts on' to re-enable.{X}"))
             elif lo == "tts on":
                 _SETTINGS.write_text(
                     "\n".join(l for l in s.splitlines() if "TTS_OFF" not in l) + "\n"
                 )
                 globals()["TTS_ENABLED"] = True
-                print(f"  {G}🔊 Voice on — replies will be spoken.{X}")
+                print(glyphs.tag("🔊", f"{G}Voice on — replies will be spoken.{X}"))
             else:
                 state = "ON" if TTS_ENABLED else "OFF"
                 print(f"  {C}Voice (TTS) is {state}.{X}")
@@ -19638,13 +19720,17 @@ def main() -> None:
         if lo == "hints off":
             HINTS_FILE.touch()
             globals()["HINTS"] = 0
-            print(f"  {Y}✅ Hints off. Type 'hints on' to bring them back.{X}")
+            print(
+                glyphs.tag(
+                    "✅", f"{Y}Hints off. Type 'hints on' to bring them back.{X}"
+                )
+            )
             continue
         if lo in ("hints on", "hints"):
             if lo == "hints on":
                 HINTS_FILE.unlink(missing_ok=True)
                 globals()["HINTS"] = 1
-                print(f"  {G}✅ Hints on.{X}")
+                print(glyphs.tag("✅", f"{G}Hints on.{X}"))
             else:
                 state = "ON" if HINTS else "OFF"
                 print(f"  {C}Hints are {state}.{X}")
@@ -19727,7 +19813,10 @@ def main() -> None:
                     _SENSEI_APP.set_mode("review")
                 except Exception:
                     pass
-            print(f"\n{C}  ▶ handoff: Plan → Review — executing plan...{X}")
+            print(
+                "\n"
+                + glyphs.tag("▶", f"{C}handoff: Plan → Review — executing plan...{X}")
+            )
             reply = execute_approved_plan(
                 PENDING_PLAN_REQUEST, PENDING_PLAN_TEXT, history
             )
@@ -19761,7 +19850,7 @@ def main() -> None:
                 except Exception:
                     pass
             print(
-                f"\n{C}  ▶ handoff: Plan → Review — plan accepted for project finish.{X}"
+                f"\n{C}      ▶   handoff: Plan → Review — plan accepted for project finish.{X}"
             )
             globals()["MODE"] = "auto"
             save_mode("auto")  # persist handoff state
@@ -19770,7 +19859,12 @@ def main() -> None:
                     _SENSEI_APP.set_mode("auto")
                 except Exception:
                     pass
-            print(f"{G}  ▶ handoff: Review → Auto — running the project in flow...{X}")
+            print(
+                glyphs.tag(
+                    "▶",
+                    f"{G}handoff: Review → Auto — running the project in flow...{X}",
+                )
+            )
             reply = execute_approved_plan(
                 PENDING_PLAN_REQUEST, PENDING_PLAN_TEXT, history
             )
@@ -19809,7 +19903,7 @@ def main() -> None:
                     ),
                 },
             ]
-            print(f"\n{C}  ▶ continuing from the length limit...{X}")
+            print("\n" + glyphs.tag("▶", f"{C}continuing from the length limit...{X}"))
             _cont_reply = ask_cloud(_cont_messages, provider=_cont["provider"])
             if _cont_reply:
                 history.append({"role": "assistant", "content": _cont_reply})
@@ -19840,7 +19934,7 @@ def main() -> None:
             and not PENDING_PLAN_TEXT
             and not PENDING_CONTINUATION
         ):
-            print(f"\n{C}  ▶ keeping going from here...{X}")
+            print("\n" + glyphs.tag("▶", f"{C}keeping going from here...{X}"))
             _cont_reply = ask_cloud(
                 history,
                 provider=globals().get("_LAST_MODEL", "").split("/")[-1] or "groq",
@@ -19891,7 +19985,10 @@ def main() -> None:
         if lo == "2" and PENDING_PLAN_TEXT:
             # Edit the stored plan text. User pastes new text (or hits
             # Enter to keep). The plan stays pending; 1/3/4 still work.
-            print(f"\n{Y}  ▶ current plan:{X}\n  {W}{PENDING_PLAN_TEXT}{X}")
+            print(
+                "\n"
+                + glyphs.tag("▶", f"{Y}current plan:{X}\n  {W}{PENDING_PLAN_TEXT}{X}")
+            )
             try:
                 edited = input(
                     f"  {C}Paste edited plan (Enter = keep as-is): {X}"
@@ -19900,7 +19997,11 @@ def main() -> None:
                 edited = ""
             if edited:
                 globals()["PENDING_PLAN_TEXT"] = edited
-                print(f"  {G}✅ plan updated. Press 1 to run, 3 to cancel.{X}")
+                print(
+                    glyphs.tag(
+                        "✅", f"{G}plan updated. Press 1 to run, 3 to cancel.{X}"
+                    )
+                )
             else:
                 print(f"  {C}plan unchanged. Press 1 to run, 3 to cancel.{X}")
             continue
@@ -19908,7 +20009,7 @@ def main() -> None:
         if lo in ("3", "no", "n") and PENDING_PLAN_TEXT:
             globals()["PENDING_PLAN_TEXT"] = ""
             globals()["PENDING_PLAN_REQUEST"] = ""
-            print(f"  {Y}✅ plan discarded.{X}")
+            print(glyphs.tag("✅", f"{Y}plan discarded.{X}"))
             continue
 
         if lo == "4" and PENDING_PLAN_TEXT:
@@ -19926,7 +20027,7 @@ def main() -> None:
             if PENDING_PLAN_TEXT:
                 globals()["PENDING_PLAN_TEXT"] = ""
                 globals()["PENDING_PLAN_REQUEST"] = ""
-                print(f"  {Y}✅ Plan cleared.{X}")
+                print(glyphs.tag("✅", f"{Y}Plan cleared.{X}"))
             else:
                 print(f"  {W}Nothing to cancel.{X}")
             continue
@@ -20023,10 +20124,10 @@ def main() -> None:
                             "content": "Full session loaded. I have the complete context from last time.",
                         }
                     )
-                    print(f"  {G}✅ Last full session loaded.{X}")
+                    print(glyphs.tag("✅", f"{G}Last full session loaded.{X}"))
                     _request_auto_save(history)
             except Exception as e:
-                print(f"  {R}❌ {e}{X}")
+                print(glyphs.tag("❌", f"{R}{e}{X}"))
             continue
 
         # ── Named session list/resume (2026-09-03) ──────────────────────
@@ -20127,7 +20228,7 @@ def main() -> None:
             except Exception:
                 pass
             print(
-                f"  {R}💥 Kicking engine — supervisor will restart in 3 sec...{X}",
+                f"{R}      💥  Kicking engine — supervisor will restart in 3 sec...{X}",
                 flush=True,
             )
             # os._exit — see _check_kick_escape above. sys.exit(42) was
@@ -20141,9 +20242,17 @@ def main() -> None:
                 dims = _tmux_resize_to_client(kill_others=False)
                 _nudge_tmux_auto_resize()
                 if dims and dims != "auto":
-                    print(f"  {G}✅ pane snapped to latest client dims: {dims}{X}")
+                    print(
+                        glyphs.tag(
+                            "✅", f"{G}pane snapped to latest client dims: {dims}{X}"
+                        )
+                    )
                 elif dims == "auto":
-                    print(f"  {G}✅ pane resized (fallback to tmux auto-fit).{X}")
+                    print(
+                        glyphs.tag(
+                            "✅", f"{G}pane resized (fallback to tmux auto-fit).{X}"
+                        )
+                    )
                 else:
                     print(
                         f"  {R}resize failed — no attached tmux client dims found.{X}"
@@ -20164,7 +20273,7 @@ def main() -> None:
                     _tmux_resize_to_client(kill_others=True)
                     _nudge_tmux_auto_resize()
                     print(
-                        f"  {G}✅ killed {n - 1} other pane(s) — Sensei is alone now.{X}"
+                        f"{G}      ✅  killed {n - 1} other pane(s) — Sensei is alone now.{X}"
                     )
                 else:
                     print(f"  {D}already the only pane.{X}")
@@ -20272,7 +20381,7 @@ def main() -> None:
             )
             if new_name:
                 save_thread_label(new_name)
-                print(f"  {G}✅ label set to:{X} {BC}{new_name}{X}")
+                print(glyphs.tag("✅", f"{G}label set to:{X} {BC}{new_name}{X}"))
             continue
 
         # ── Natural-language label setters ──────────────────────────
@@ -20288,15 +20397,19 @@ def main() -> None:
             new_name = _m_label.group(1).strip().strip(".,!?\"'").strip()
             if new_name:
                 save_thread_label(new_name)
-                print(f"  {G}✅ label set to:{X} {BC}{new_name}{X}")
+                print(glyphs.tag("✅", f"{G}label set to:{X} {BC}{new_name}{X}"))
             continue
         if lo == "clear approved":
             APPROVED_FILE.write_text("")
-            print(f"  {G}✅ Approved list cleared.{X}")
+            print(glyphs.tag("✅", f"{G}Approved list cleared.{X}"))
             continue
         if lo == "clear cache":
             _clear_runtime_cache("user command")
-            print(f"  {G}✅ Cache cleared. Fresh answers on the next turn.{X}")
+            print(
+                glyphs.tag(
+                    "✅", f"{G}Cache cleared. Fresh answers on the next turn.{X}"
+                )
+            )
             continue
 
         # ── Chats list / delete ────────────────────────────────
@@ -20319,7 +20432,7 @@ def main() -> None:
                 if l.strip()
             ]
             if lines:
-                print(f"\n{C}  📧 Memory ({len(lines)} facts):{X}")
+                print("\n" + glyphs.tag("📧", f"{C}Memory ({len(lines)} facts):{X}"))
                 for l in lines:
                     print(f"  {Y}•{X} {l}")
             else:
@@ -20332,7 +20445,7 @@ def main() -> None:
             if fact:
                 with open(MEMORY_FILE, "a") as f:
                     f.write(fact + "\n")
-                print(f"  {G}✅ Remembered: {fact}{X}")
+                print(glyphs.tag("✅", f"{G}Remembered: {fact}{X}"))
                 show_hint(
                     "Memory tip",
                     "Facts you teach me are injected into every message.\n"
@@ -20348,7 +20461,7 @@ def main() -> None:
                 kept = [l for l in lines if keyword.lower() not in l.lower()]
                 MEMORY_FILE.write_text("\n".join(kept) + "\n")
                 print(
-                    f"  {G}✅ Removed {len(lines) - len(kept)} line(s) matching: {keyword}{X}"
+                    f"{G}      ✅  Removed {len(lines) - len(kept)} line(s) matching: {keyword}{X}"
                 )
             continue
 
@@ -20379,9 +20492,11 @@ def main() -> None:
                     source = ""
                 if val:
                     masked = val[:6] + "..." + val[-4:] if len(val) > 10 else "(set)"
-                    print(f"  {G}✅ {label:<14}{C}{masked}{X}{D}{source}{X}")
+                    print(
+                        glyphs.tag("✅", f"{G}{label:<14}{C}{masked}{X}{D}{source}{X}")
+                    )
                 else:
-                    print(f"  {R}○  {label:<14}{Y}not saved{X}")
+                    print(glyphs.tag("○", f"{R}{label:<14}{Y}not saved{X}"))
             print()
             continue
 
@@ -20389,9 +20504,16 @@ def main() -> None:
         if lo == "approved":
             approved = load_approved()
             if approved:
-                print(f"\n{C}  ⚡ Auto-approved ({len(approved)}):{X}")
+                print(
+                    "\n"
+                    + glyphs.tag(
+                        "⚡",
+                        f"{C}{glyphs.label('approved')}{X}{D}{len(approved)} actions{X}",
+                        colour=C,
+                    )
+                )
                 for a in sorted(approved):
-                    print(f"  {G}✅ {a}{X}")
+                    print(glyphs.tag("✅", f"{G}{a}{X}"))
             else:
                 print(f"  {W}  (none){X}")
             print()
@@ -20458,7 +20580,7 @@ def main() -> None:
         if lo in ("privacy approve send", "privacy approve", "privacy ok"):
             _approve_cloud_send_once()
             print(
-                f"\n  {G}🔓 Cloud send approved for the next call this turn (one-shot).{X}"
+                f"\n{G}      🔓  Cloud send approved for the next call this turn (one-shot).{X}"
             )
             print(f"  {C}Re-issue your request now to send it through cloud.{X}\n")
             continue
@@ -20470,11 +20592,11 @@ def main() -> None:
                     if _TURN_PRIVATE_APPROVED
                     else "blocked"
                 )
-                print(f"\n  {Y}🔒 Turn private: {reasons}{X}")
+                print("\n" + glyphs.tag("🔒", f"{Y}Turn private: {reasons}{X}"))
                 print(f"  {C}Cloud send: {pending}{X}\n")
             else:
                 print(
-                    f"\n  {G}🔓 Turn not marked private. Cloud sends unrestricted.{X}\n"
+                    f"\n{G}      🔓  Turn not marked private. Cloud sends unrestricted.{X}\n"
                 )
             continue
 
@@ -20743,7 +20865,7 @@ def main() -> None:
             url = cmd[3:].strip()
             path = download_file(url)
             if path:
-                print(f"\n{G}  ✅ Downloaded: {path}{X}\n")
+                print("\n" + glyphs.tag("✅", f"{G}Downloaded: {path}{X}\n"))
             continue
 
         # ── Web search ────────────────────────────────────────
@@ -20767,7 +20889,7 @@ def main() -> None:
         if lo.startswith("search ") and _is_simple_search_query(cmd[7:]):
             q = cmd[7:].strip()
             results = web_search(q)
-            print(f"\n{C}  🌐 Results:\n{results}{X}\n")
+            print("\n" + glyphs.tag("🌐", f"{C}Results:\n{results}{X}\n"))
             threading.Thread(
                 target=speak,
                 args=(f"Here are the search results for {q}",),
@@ -20813,7 +20935,7 @@ def main() -> None:
                 print(f"  {Y}usage: read <local text file>  OR  read: <url>{X}")
                 continue
             if target.startswith(("http://", "https://")):
-                print(f"\n  {C}🔗 Fetching page via Firecrawl...{X}")
+                print("\n" + glyphs.tag("🔗", f"{C}Fetching page via Firecrawl...{X}"))
                 content = firecrawl_fetch(target)
                 if content:
                     print(f"\n{content}\n")
@@ -20824,7 +20946,12 @@ def main() -> None:
             else:
                 local_target = _resolve_local_text_target(target)
                 if local_target:
-                    print(f"\n  {C}📄 Reading local file:{X} {Y}{local_target}{X}")
+                    print(
+                        "\n"
+                        + glyphs.tag(
+                            "📄", f"{C}Reading local file:{X} {Y}{local_target}{X}"
+                        )
+                    )
                     _attach_text_file(str(local_target), history)
                 else:
                     print(f"  {R}local text file not found: {target}{X}")
@@ -20858,9 +20985,9 @@ def main() -> None:
             audio = record_audio(5)
             raw = transcribe(audio)
             if not raw:
-                print(f"  {Y}🎤 Didn't catch that.{X}")
+                print(glyphs.tag("🎤", f"{Y}Didn't catch that.{X}"))
                 continue
-            print(f"\n{C}  📝 Heard: {W}{raw}{X}")
+            print("\n" + glyphs.tag("📝", f"{C}Heard: {W}{raw}{X}"))
             fix = input(
                 f"{Y}  Send? Enter=yes  |  type correction  |  n=cancel: {X}"
             ).strip()
@@ -20877,9 +21004,9 @@ def main() -> None:
             audio = record_audio(secs)
             raw = transcribe(audio)
             if not raw:
-                print(f"  {Y}🎤 Didn't catch that.{X}")
+                print(glyphs.tag("🎤", f"{Y}Didn't catch that.{X}"))
                 continue
-            print(f"\n{C}  📝 Heard: {W}{raw}{X}")
+            print("\n" + glyphs.tag("📝", f"{C}Heard: {W}{raw}{X}"))
             fix = input(
                 f"{Y}  Send? Enter=yes  |  type correction  |  n=cancel: {X}"
             ).strip()
@@ -20940,7 +21067,7 @@ def main() -> None:
             }
             _NEXT_TURN_RESET_HISTORY = True
             _NEXT_TURN_MARKER = marker
-            print(f"  {G}✓ new topic armed — next message starts fresh{X}")
+            print(glyphs.tag("✓", f"{G}new topic armed — next message starts fresh{X}"))
             continue
 
         _inline_new_topic = _extract_prefixed_payload(
@@ -21174,7 +21301,7 @@ def main() -> None:
                 if image_path is None:
                     print(f"  {Y}I couldn't capture the screen (no scrot/import).{X}")
             if image_path:
-                print(f"  {D}📎 reading image: {image_path}{X}")
+                print(glyphs.tag("📎", f"{D}reading image: {image_path}{X}"))
 
         _cache_words = set(w.lower().strip(".,!?") for w in user_text.split())
         _skip_exact_cache = (
@@ -21317,7 +21444,9 @@ def _run_with_tui() -> Any:
         # feature simply not firing, which is exactly how this stayed
         # undiagnosed from 2026-04-21 to 2026-09-25.
         try:
-            _SENSEI_APP.write(f"\n  {R}⚠ number-confirm unavailable: {_nc_exc}{X}\n")
+            _SENSEI_APP.write(
+                f"\n{R}      ⚠   number-confirm unavailable: {_nc_exc}{X}\n"
+            )
         except Exception:
             pass
 
@@ -21364,7 +21493,7 @@ def _run_with_tui() -> Any:
                     try:
                         if _SENSEI_APP is not None:
                             _SENSEI_APP.write(
-                                f"\n  {R}💥 '{_label}' was stuck queued 5s — forcing restart...{X}\n"
+                                f"\n{R}      💥  '{_label}' was stuck queued 5s — forcing restart...{X}\n"
                             )
                     except Exception:
                         pass
@@ -21724,9 +21853,9 @@ def _handle_skill_cmd(cmd: str, history: list) -> str:
                     print(f"  low-risk: {_d.low_risk}")
                     print(f"  audit: {'PASS' if _d.audit.get('passed') else 'FAIL'}")
                     for r in _d.audit.get("reasons", []):
-                        print(f"    ✗ {r}")
+                        print(glyphs.tag("✗", f"{r}"))
                     for w in _d.audit.get("warnings", [])[:3]:
-                        print(f"    ⚠ {w}")
+                        print(glyphs.tag("⚠", f"{w}"))
                     if not _d.approved and _d.audit.get("passed"):
                         print(
                             f"\n  {D}Approve? Type 'yes' to save to "
@@ -21946,7 +22075,10 @@ def _handle_use_skill(cmd: str, lo: str) -> str:
         )
         return
     body = _strip_skill_frontmatter(skill_path.read_text())
-    print(f"\n  {C}📘 Loaded skill:{X} {Y}{name}{X} {D}({skill_path}){X}\n")
+    print(
+        "\n"
+        + glyphs.tag("📘", f"{C}Loaded skill:{X} {Y}{name}{X} {D}({skill_path}){X}\n")
+    )
     globals()["PENDING_USER_NOTE"] = (
         f"[SKILL: {name}]\n{body}\n\n"
         "Follow the instructions above directly, in this conversation, "
@@ -21969,7 +22101,7 @@ def _handle_done() -> str:
         print(f"  {W}🥷  no selected task to mark done. try `dojo` to see state.{X}")
         return
     if _dojo_mark_done(ACTIVE_PROJECT, ACTIVE_TASK):
-        print(f"  {G}✅ done:{X} {ACTIVE_TASK}")
+        print(glyphs.tag("✅", f"{G}done:{X} {ACTIVE_TASK}"))
         # Pick next unchecked task
         nxt = _dojo_next_task(ACTIVE_PROJECT)
         if nxt:
@@ -21987,7 +22119,7 @@ def _handle_done() -> str:
                 pass
             print(f"  {G}🥷  project complete — no unchecked tasks left.{X}")
     else:
-        print(f"  {R}❌ couldn't find that task in PROJECTS.md{X}")
+        print(glyphs.tag("❌", f"{R}couldn't find that task in PROJECTS.md{X}"))
 
 
 def _handle_agents(cmd: str) -> str:
@@ -22114,7 +22246,7 @@ def _handle_chats(lo: str) -> str:
             if conf in ("y", "yes"):
                 for f in files:
                     f.unlink(missing_ok=True)
-                print(f"  {G}✅ All {len(files)} chat files deleted.{X}")
+                print(glyphs.tag("✅", f"{G}All {len(files)} chat files deleted.{X}"))
             else:
                 print(f"  {D}Cancelled.{X}")
     else:
@@ -22123,7 +22255,7 @@ def _handle_chats(lo: str) -> str:
             if 0 <= n < len(files):
                 target = files[n]
                 target.unlink(missing_ok=True)
-                print(f"  {G}✅ Deleted: {target.name}{X}")
+                print(glyphs.tag("✅", f"{G}Deleted: {target.name}{X}"))
             else:
                 print(f"  {R}No file #{n + 1}. Type 'chats' to see the list.{X}")
         except ValueError:
@@ -22156,7 +22288,7 @@ def _handle_label(history: list) -> str:
         return
     if new_name.lower() == "clear":
         save_thread_label("")
-        print(f"  {G}✅ label cleared.{X}")
+        print(glyphs.tag("✅", f"{G}label cleared.{X}"))
         return
     if new_name.lower() == "suggest":
         msgs = [m for m in history if m.get("role") in ("user", "assistant")][-8:]
@@ -22173,12 +22305,12 @@ def _handle_label(history: list) -> str:
         suggested = re.sub(r"[^a-z0-9\-]+", "-", suggested).strip("-")[:40]
         if suggested:
             save_thread_label(suggested)
-            print(f"  {G}✅ label set to:{X} {BC}{suggested}{X}")
+            print(glyphs.tag("✅", f"{G}label set to:{X} {BC}{suggested}{X}"))
         else:
             print(f"  {Y}suggestion failed.{X}")
         return
     save_thread_label(new_name)
-    print(f"  {G}✅ label set to:{X} {BC}{new_name}{X}")
+    print(glyphs.tag("✅", f"{G}label set to:{X} {BC}{new_name}{X}"))
 
 
 def _handle_branch(history: list) -> str:
@@ -22200,7 +22332,7 @@ def _handle_branch(history: list) -> str:
         return
     if new_name.lower() == "clear":
         save_thread_label("")
-        print(f"  {G}✅ label cleared.{X}")
+        print(glyphs.tag("✅", f"{G}label cleared.{X}"))
         return
     if new_name.lower() == "suggest":
         msgs = [m for m in history if m.get("role") in ("user", "assistant")][-8:]
@@ -22220,12 +22352,12 @@ def _handle_branch(history: list) -> str:
         ).strip("-")[:40]
         if suggested:
             save_thread_label(suggested)
-            print(f"  {G}✅ label:{X} {BC}{suggested}{X}")
+            print(glyphs.tag("✅", f"{G}label:{X} {BC}{suggested}{X}"))
         else:
             print(f"  {Y}couldn't generate a label — try again later.{X}")
         return
     save_thread_label(new_name)
-    print(f"  {G}✅ label:{X} {BC}{new_name}{X}")
+    print(glyphs.tag("✅", f"{G}label:{X} {BC}{new_name}{X}"))
 
 
 def _handle_new(history: list) -> str:
@@ -22257,7 +22389,7 @@ def _handle_new(history: list) -> str:
     # get a label that actually matches the new conversation.
     save_thread_label("")
     print(
-        f"  {C}🔄 Refreshing Master AI — screen reset + engine restart...{X}",
+        f"{C}      🔄  Refreshing Master AI — screen reset + engine restart...{X}",
         flush=True,
     )
     if _SENSEI_APP is not None:
@@ -22301,7 +22433,7 @@ def _handle_copy(history: list) -> str:
             )
             if p.returncode == 0:
                 print(
-                    f"  {G}✅ Copied last reply ({len(content)} chars) via {tool[0]}.{X}"
+                    f"{G}      ✅  Copied last reply ({len(content)} chars) via {tool[0]}.{X}"
                 )
                 break
         except FileNotFoundError:
@@ -22354,10 +22486,10 @@ def _handle_sessions_resume(cmd: str, history: list) -> str:
                 _restore_structured_state(target["chat_path"], history)
             except Exception as e:
                 log(f"RESUME_STATE_HANDLER_ERROR: {e}")
-            print(f"  {G}✅ Resumed session from {target['date']}.{X}")
+            print(glyphs.tag("✅", f"{G}Resumed session from {target['date']}.{X}"))
             _request_auto_save(history)
         except Exception as e:
-            print(f"  {R}❌ {e}{X}")
+            print(glyphs.tag("❌", f"{R}{e}{X}"))
 
 
 def _handle_load_summary(history: list) -> str:
@@ -22387,7 +22519,11 @@ def _handle_load_summary(history: list) -> str:
                     "content": "Got it — I have your last session's unfinished items and next steps. What would you like to continue?",
                 }
             )
-            print(f"  {G}✅ Last session context loaded (unfinished + next).{X}")
+            print(
+                glyphs.tag(
+                    "✅", f"{G}Last session context loaded (unfinished + next).{X}"
+                )
+            )
             print(f"  {D}{trimmed[:300]}{X}")
             # 2026-10-05: the transcript pair is summaries[0] (newest .summary);
             # its sibling .state.json carries that session's structured
@@ -22398,7 +22534,7 @@ def _handle_load_summary(history: list) -> str:
                 log(f"RESUME_STATE_HANDLER_ERROR: {e}")
             _request_auto_save(history)
     except Exception as e:
-        print(f"  {R}❌ {e}{X}")
+        print(glyphs.tag("❌", f"{R}{e}{X}"))
 
 
 def _handle_copy_chat(history: list) -> str:
@@ -22423,7 +22559,7 @@ def _handle_copy_chat(history: list) -> str:
         out_path = CHATS_DIR / f"copy-{ts}.md"
         header = f"# Sensei chat — {_fmt_ampm()}\n\n"
         _atomic_write_text(out_path, header + transcript)
-        print(f"  {G}✅ chat saved → {out_path}{X}")
+        print(glyphs.tag("✅", f"{G}chat saved → {out_path}{X}"))
         print(f"  {D}   {len(turns)} turns · {len(transcript)} chars{X}")
         # Secondary: best-effort clipboard copy via xclip. Silent if
         # xclip is missing or X11 CLIPBOARD isn't reachable.
@@ -22528,22 +22664,43 @@ def _handle_mode_connected() -> str:
         pass
     print()
     print(
-        f"  {BC}☁  Connected Mode{X}  {D}(uses free cloud for speed while you're online){X}"
+        f"{BC}      ☁   Connected Mode{X}  {D}(uses free cloud for speed while you're online){X}"
     )
     print(f"  {W}What this gives you:{X}")
-    print("    · Groq Llama 3.3 70B for default asks — ~0.3 second replies.")
-    print("    · DeepSeek-R1 for reasoning — closest free path to top-tier quality.")
-    print("    · `reason:` for careful DeepSeek-R1 reasoning with local deep fallback.")
-    print("    · Gemini 2.0 Flash for vision + web-aware questions.")
+    print(glyphs.tag("·", "Groq Llama 3.3 70B for default asks — ~0.3 second replies."))
+    print(
+        glyphs.tag(
+            "·", "DeepSeek-R1 for reasoning — closest free path to top-tier quality."
+        )
+    )
+    print(
+        glyphs.tag(
+            "·",
+            "`reason:` for careful DeepSeek-R1 reasoning with local deep fallback.",
+        )
+    )
+    print(glyphs.tag("·", "Gemini 2.0 Flash for vision + web-aware questions."))
     print(f"  {W}The trade:{X}")
-    print("    · Needs internet. If it drops, Sensei falls back to your local models.")
-    print("    · Cloud prompts leave your box. Providers may log them.")
-    print("    · Cloud keys can hit daily free-tier quotas — rare, but it happens.")
+    print(
+        glyphs.tag(
+            "·", "Needs internet. If it drops, Sensei falls back to your local models."
+        )
+    )
+    print(glyphs.tag("·", "Cloud prompts leave your box. Providers may log them."))
+    print(
+        glyphs.tag(
+            "·", "Cloud keys can hit daily free-tier quotas — rare, but it happens."
+        )
+    )
     print(f"  {W}Force local anytime:{X}")
     print(
-        f"    · {BC}local:{X} <message>   → this one goes to your machine, not the cloud."
+        f"      ·   {BC}local:{X} <message>   → this one goes to your machine, not the cloud."
     )
-    print(f"    · {BC}private:{X} <message> → same, logged as privacy-intended.")
+    print(
+        glyphs.tag(
+            "·", f"{BC}private:{X} <message> → same, logged as privacy-intended."
+        )
+    )
     print()
 
 
@@ -22560,26 +22717,28 @@ def _handle_mode_local() -> str:
         pass
     print()
     print(
-        f"  {BC}🏠  Local Mode{X}  {D}(your AI, your hardware, no internet needed){X}"
+        f"{BC}      🏠  Local Mode{X}  {D}(your AI, your hardware, no internet needed){X}"
     )
     print(f"  {W}What this gives you:{X}")
     print(
-        "    · A tool, not a subscription. Like a book or a cassette — it works because"
+        "      ·   A tool, not a subscription. Like a book or a cassette — it works because"
     )
     print("      you own it, not because a company kept the lights on.")
     print(
-        "    · The same Sensei will start up in 10 years. No key to renew, no service to"
+        "      ·   The same Sensei will start up in 10 years. No key to renew, no service to"
     )
     print("      cancel on you, no cloud that might turn you off.")
-    print("    · Everything stays on your machine. Nothing leaves.")
-    print("    · Built to outlive the company that sold it.")
+    print(glyphs.tag("·", "Everything stays on your machine. Nothing leaves."))
+    print(glyphs.tag("·", "Built to outlive the company that sold it."))
     print(f"  {W}The trade:{X}")
     print(
-        "    · Answers come at human pace, not instant. That's fine — good work isn't"
+        "      ·   Answers come at human pace, not instant. That's fine — good work isn't"
     )
     print("      measured in tokens per second.")
-    print("    · You won't chase the newest cloud model. You don't need to.")
-    print("    · If you're online and want cloud speed, borrow it per-message:")
+    print(glyphs.tag("·", "You won't chase the newest cloud model. You don't need to."))
+    print(
+        glyphs.tag("·", "If you're online and want cloud speed, borrow it per-message:")
+    )
     print(
         f"        {BC}fast:{X} <your message>  → one reply through Groq (fastest free cloud)"
     )
@@ -22655,13 +22814,13 @@ def _handle_security() -> str:
             if vulns:
                 any_vulns = True
                 print(
-                    f"  {R}⚠ {dep['name']} {dep['version']} — {len(vulns)} known vuln(s){X}"
+                    f"{R}      ⚠   {dep['name']} {dep['version']} — {len(vulns)} known vuln(s){X}"
                 )
                 for v in vulns[:3]:
                     fix = ", ".join(v.get("fix_versions", [])) or "no fix yet"
                     print(f"      {D}{v['id']} — fix: {fix}{X}")
             else:
-                print(f"  {G}✓ {dep['name']} {dep['version']} — clean{X}")
+                print(glyphs.tag("✓", f"{G}{dep['name']} {dep['version']} — clean{X}"))
         if not any_vulns:
             print(f"\n  {G}No known vulnerabilities found.{X}")
         unscannable = result.get("unscannable") or {}

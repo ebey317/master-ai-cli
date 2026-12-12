@@ -18,14 +18,14 @@ def test_header_names_who_model_and_time_in_plain_text():
         .strip()
         .splitlines()[0]
     )
-    assert head.startswith("SENSEI")
+    assert head.startswith("🥋  SENSEI")
     assert "groq/llama-3.3-70b" in head
     assert re.search(r"\d{1,2}:\d{2} [AP]M$", head.strip())
 
 
 def test_header_without_a_model_still_reads_cleanly():
     head = ts.visible(ts.reply_prefix(None, now=1_800_000_000)).strip().splitlines()[0]
-    assert head.startswith("SENSEI") and "·" in head and "None" not in head
+    assert head.startswith("🥋  SENSEI") and "·" in head and "None" not in head
 
 
 def test_other_prefixes_keep_plain_indentation():
@@ -54,3 +54,12 @@ def test_render_reply_puts_the_gutter_on_every_line(capsys, monkeypatch):
     ]  # after the blank + header line
     assert len(body) >= 4
     assert all(ln.lstrip().startswith(ts.GUTTER_BAR) for ln in body), body
+
+
+def test_gi_sits_in_the_icon_column_and_reply_text_in_the_text_column():
+    import glyphs
+
+    head, first = ts.visible(ts.reply_prefix("m", now=0)).strip("\n").split("\n")
+    assert head.index("🥋") == len(glyphs.INDENT)
+    assert glyphs.cols(head[: head.index("SENSEI")]) == glyphs.text_column()
+    assert glyphs.cols(first) == glyphs.text_column()  # gutter: text starts here
