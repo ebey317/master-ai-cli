@@ -29,7 +29,19 @@ SESSION="master-ai"
 # environment that already has DISPLAY correctly set.
 SUPERVISOR='cd ~ && export DISPLAY="${DISPLAY:-:0}" && if grep -q "^SENSEI_MOUSE=0" ~/.master_ai_settings 2>/dev/null; then export SENSEI_MOUSE=0; else export SENSEI_MOUSE=1; fi && while true; do /usr/bin/python3 ~/scripts/master_ai.py 2>>~/scripts/master.crash.log; EXIT=$?; if [ $EXIT -eq 99 ]; then break; fi; if [ $EXIT -eq 42 ]; then sleep 1; continue; fi; echo "[$(date)] Master AI exited (code=$EXIT) — auto-restarting in 3s..." >> ~/scripts/master.crash.log 2>&1; sleep 3; done; clear'
 
-engine_alive() { pgrep -f "python3.*master_ai.py" >/dev/null 2>&1; }
+# 2026-12-11: ignore the Tahuti-profile engine (MASTER_AI_PROFILE=tahuti, the
+# background voice agent). It also matches this pattern, so the launcher used to
+# think Sensei was running, never restarted the engine in the master-ai window,
+# and left the user with an empty shell ("Sensei won't open").
+engine_alive() {
+    local pid
+    for pid in $(pgrep -f "python3.*master_ai.py" 2>/dev/null); do
+        if ! { tr '\0' '\n' < "/proc/$pid/environ"; tr '\0' ' ' < "/proc/$pid/cmdline"; } 2>/dev/null | grep -q "MASTER_AI_PROFILE=tahuti"; then
+            return 0
+        fi
+    done
+    return 1
+}
 
 # 2026-09-11: aoe already gives every managed pane its OWN isolated tmux
 # session (names like "aoe_<task>_<hash>") — that's how its other agent
