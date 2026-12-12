@@ -162,6 +162,7 @@ import perpetual_review
 import runtime_host
 import shell_colors
 import thread_style
+import todo_view
 import tool_trail
 from command_registry import COMMANDS as _REGISTRY_COMMANDS
 from sensei_tables import (  # noqa: F401
@@ -9101,12 +9102,7 @@ def show_tasks() -> None:
     if not tasks:
         print(f"  {W}No tasks. Use: task add <text>{X}\n")
         return
-    print(f"\n{C}  Tasks:{X}")
-    for i, t in enumerate(tasks, 1):
-        done = t.get("done", False)
-        icon = f"{G}✅{X}" if done else f"{Y}○ {X}"
-        print(f"  {icon} {i}) {W}{t.get('text', '')}{X}")
-    print()
+    print("\n" + todo_view.render(tasks, numbered=True) + "\n")
 
 
 def handle_task_cmd(cmd: str) -> bool:
@@ -9126,6 +9122,8 @@ def handle_task_cmd(cmd: str) -> bool:
     if lo.startswith("task add "):
         text = cmd[9:].strip()
         if text:
+            if todo_view.fresh_list(tasks):
+                tasks = []
             tasks.append({"text": text, "done": False})
             save_tasks(tasks)
             play_anim(_A_PUNCH, delay=0.1, color=Y)

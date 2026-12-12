@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 import glyphs
+import todo_view
 from directive_xml_noise import strip_arg_xml_noise as _strip_arg_xml_noise
 from sensei_tables import (
     _ARG_XML_TAG_RE,
@@ -2762,6 +2763,8 @@ def process_reply(
     # manually is immediately visible to the model on its next turn.
     if task_add_texts or task_done_targets:
         _tasks = _ma().load_tasks()
+        if task_add_texts and todo_view.fresh_list(_tasks):
+            _tasks = []  # a finished list makes way for the new request's list
         _task_events = []
         for _t in task_add_texts:
             _t = _t.strip()
@@ -2798,9 +2801,7 @@ def process_reply(
         _ma().save_tasks(_tasks)
         _pending = [t["text"] for t in _tasks if not t.get("done")]
         _done_count = sum(1 for t in _tasks if t.get("done"))
-        print(
-            f"\n  {BC}[tasks: {_done_count}/{len(_tasks)} done, {len(_pending)} pending]{X}"
-        )
+        print("\n" + todo_view.render(_tasks))
         if continue_after_tools:
             summary = (
                 "[TASK LIST RESULT]\n"
