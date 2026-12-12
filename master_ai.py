@@ -153,11 +153,14 @@ from typing import Any
 import approval_queue
 import chat_history
 import code_colors
+import deliberation
+import glyphs
 import orchestration as _orchestration_mod  # noqa: E402 — after sensei_tables
 import perpetual_review
 import runtime_host
 import shell_colors
 import thread_style
+import tool_trail
 from command_registry import COMMANDS as _REGISTRY_COMMANDS
 from sensei_tables import (  # noqa: F401
     _A_APPEAR,
@@ -3857,7 +3860,7 @@ def _maybe_drift_reminder(history_ref: Any) -> None:
     if ACTIVE_TASK:
         proj = ACTIVE_PROJECT or "(no project)"
         print(
-            f"\n  {BC}🥷 [reminder]{X} still on: {BW}{ACTIVE_TASK}{X}  {D}({proj}){X}"
+            f"\n  {BC}🥷  [reminder]{X} still on: {BW}{ACTIVE_TASK}{X}  {D}({proj}){X}"
         )
         print(
             f"  {D}   type 'done' when finished · 'dojo' to see status · "
@@ -5448,7 +5451,7 @@ def local_thinking_start() -> None:
                         elapsed = f" [{mm}:{ss:02d}]"
                 except Exception:
                     elapsed = ""
-                sys.stdout.write(f"\r  {C}🥷 [thinking]{elapsed} {line}{X}" + " " * 20)
+                sys.stdout.write(f"\r  {C}🥷  [thinking]{elapsed} {line}{X}" + " " * 20)
                 sys.stdout.flush()
                 stop.wait(1.8)
                 i += 1
@@ -10005,7 +10008,10 @@ def render_reply(
     # just the one immediately following the prefix.
     margin = _reply_margin_for_prefix(prefix)
 
-    rendered = text or ""
+    # 2026-12-12: drop the model's thinking-out-loud ("Wait -", "Hmm",
+    # "Should I emit a directive? The prompt says...") from what the user
+    # sees. Display only: directives are parsed from the raw reply elsewhere.
+    rendered = deliberation.clean(text or "")
     if _ensure_rich():
         try:
             wrap_width = max(20, SENSEI_REPLY_WRAP - len(margin))
@@ -11874,7 +11880,7 @@ def show_hub() -> Any:
         )
 
         try:
-            ans = read_nav_key("🥷 hub > ")
+            ans = read_nav_key("🥷  hub > ")
         except KeyboardInterrupt:
             return None
 
@@ -14074,7 +14080,7 @@ def _fire_on_blocked(
 
 
 def run_command(cmd: Any) -> Any:
-    print(f"\n🥷  {BOLD}Running:{X} {Y}{cmd}{X}")
+    print(tool_trail.start("run", cmd, colorize=shell_colors.colorize))
     _mark_activity()
     _t0 = time.time()
     import typed_actions
@@ -14128,30 +14134,25 @@ def run_command(cmd: Any) -> Any:
         # A leading `cd` has already done its job inside the throwaway
         # shell; record it so the NEXT RUN: starts there.
         _track_leading_cd(cmd, result.returncode == 0)
-        if output:
-            print(f"{G}{output}{X}")
-        if result.returncode == 0:
+        _note = ""
+        if result.returncode == 141:
+            _note = "exit 141 \u00b7 pipe closed"
+        elif informational and result.returncode != 0:
+            _note = f"informational exit {result.returncode}"
+        print(
+            tool_trail.finish(
+                "run",
+                output,
+                ok=chain_ok,
+                exit_code=result.returncode,
+                seconds=time.time() - _t0,
+                note=_note,
+            )
+        )
+        if chain_ok and result.returncode != 141:
             _print_run_success_summary(shell_cmd, output)
-            if not globals().get("_COLOR_LEGEND_SHOWN"):
-                globals()["_COLOR_LEGEND_SHOWN"] = True
-                print(f"  {D}colours:{X} {shell_colors.LEGEND}")
-            print(_pill("RAN", shell_colors.colorize(shell_cmd[:70])))
+        if result.returncode == 0:
             _mark_turn_verified(shell_cmd)
-        elif result.returncode == 141:
-            print(_pill("SIGPIPE", f"{D}exit 141 · {shell_cmd[:60]}{X}"))
-        else:
-            if informational:
-                _print_run_success_summary(shell_cmd, output)
-                print(
-                    _pill(
-                        "WARN",
-                        f"{D}informational exit {result.returncode} · {shell_cmd[:60]}{X}",
-                    )
-                )
-            else:
-                print(
-                    _pill("ERROR", f"{D}exit {result.returncode} · {shell_cmd[:60]}{X}")
-                )
         log(f"PC_CMD: {shell_cmd}")
         _router_metric(
             "execution",
@@ -14172,7 +14173,16 @@ def run_command(cmd: Any) -> Any:
             output, ok=chain_ok, exit_code=result.returncode, command=shell_cmd
         )
     except subprocess.TimeoutExpired:
-        print(_pill("ERROR", f"{D}timeout (5 min) · {cmd[:60]}{X}"))
+        print(
+            tool_trail.finish(
+                "run",
+                "",
+                ok=False,
+                exit_code=124,
+                seconds=time.time() - _t0,
+                note="timeout (5 min)",
+            )
+        )
         _router_metric(
             "execution",
             action="run",
@@ -14190,7 +14200,16 @@ def run_command(cmd: Any) -> Any:
             "timeout", ok=False, exit_code=124, command=cmd, error="timeout"
         )
     except Exception as e:
-        print(_pill("ERROR", f"{D}{e}{X}"))
+        print(
+            tool_trail.finish(
+                "run",
+                "",
+                ok=False,
+                exit_code=1,
+                seconds=time.time() - _t0,
+                note=str(e)[:120],
+            )
+        )
         _router_metric(
             "execution",
             action="run",
@@ -14967,7 +14986,7 @@ def run_in_terminal(cmd: Any) -> Any:
     'press Enter to close' so brief output doesn't vanish.
     Fallback chain: x-terminal-emulator (Debian alt) → gnome-terminal → xterm.
     Returns a status string; the actual run happens in the spawned window."""
-    print(f"\n🥷  {BOLD}Spawning in new terminal:{X} {Y}{cmd}{X}")
+    print(f"\n  🥷  {BOLD}Spawning in new terminal:{X} {Y}{cmd}{X}")
     import typed_actions
 
     _typed = typed_actions.TypedAction(
@@ -15209,7 +15228,7 @@ def confirm_browser_action(kind: Any, target: Any, value: Any) -> Any:
         _audit("BROWSER-AUTO", label)
         return _dispatch_browser_action(kind, target, value)
     print(f"\n{D}╔══════════════════════════════════════════════════════╗{X}")
-    print(f"{D}║  🥷 {BOLD}AI wants to control the browser:{X}")
+    print(f"{D}║  🥷  {BOLD}AI wants to control the browser:{X}")
     print(f"{D}║  {Y}  {label}{X}")
     print(f"{D}╠══════════════════════════════════════════════════════╣{X}")
     _opts = [
@@ -15396,7 +15415,7 @@ def confirm_run(cmd: str) -> Any:
         print(f"  {C}what:{X}  {Y}{cmd}{X}")
         print(f"  {C}where:{X} {_where}")
     print(f"\n{D}╔══════════════════════════════════════════════════════╗{X}")
-    print(f"{D}║  🥷 {BOLD}AI wants to run:{X}")
+    print(f"{D}║  🥷  {BOLD}AI wants to run:{X}")
     print(f"{D}║  {Y}  {cmd}{X}")
     print(f"{D}╠══════════════════════════════════════════════════════╣{X}")
     _opts = [
@@ -15630,7 +15649,7 @@ def confirm_runterm(cmd: str) -> Any:
         return result
 
     print(f"\n{D}╔══════════════════════════════════════════════════════╗{X}")
-    print(f"{D}║  🥷 {BOLD}AI wants to run in a NEW terminal:{X}")
+    print(f"{D}║  🥷  {BOLD}AI wants to run in a NEW terminal:{X}")
     print(f"{D}║  {Y}  {cmd}{X}")
     print(f"{D}╠══════════════════════════════════════════════════════╣{X}")
     _opts = [
@@ -15805,7 +15824,7 @@ def confirm_create(filepath: Any, content: str) -> bool:
     preview_n = 30
     print(f"\n{D}╔══════════════════════════════════════════════════════╗{X}")
     print(
-        f"{D}║  🥷 {BOLD}AI wants to create:{X} {Y}{os.path.basename(filepath)}{X}  "
+        f"{D}║  🥷  {BOLD}AI wants to create:{X} {Y}{os.path.basename(filepath)}{X}  "
         f"{D}({line_count} line{'s' if line_count != 1 else ''}){X}"
     )
     print(f"{D}║  {D}{filepath}{X}")
@@ -16105,7 +16124,7 @@ def confirm_edit(filepath: Any, find_text: str, replace_text: str) -> bool:
     new_lines = replace_text.rstrip("\n").split("\n")
     print(f"\n{D}╔══════════════════════════════════════════════════════╗{X}")
     print(
-        f"{D}║  🥷 {BOLD}AI wants to edit:{X} {Y}{os.path.basename(filepath)}{X}  "
+        f"{D}║  🥷  {BOLD}AI wants to edit:{X} {Y}{os.path.basename(filepath)}{X}  "
         f"{D}(line {start_line}){X}"
     )
     print(f"{D}╠══════════════════════════════════════════════════════╣{X}")
@@ -16491,7 +16510,7 @@ def permissions_wizard() -> None:
         # the header block above already printed name/why, so the box leads
         # with the position + required marker instead of repeating them.
         print(f"\n{D}╔══════════════════════════════════════════════════════╗{X}")
-        print(f"{D}║  🥷 {BOLD}Permission {i + 1} of {total}{X}   {req_label}")
+        print(f"{D}║  🥷  {BOLD}Permission {i + 1} of {total}{X}   {req_label}")
         print(f"{D}╠══════════════════════════════════════════════════════╣{X}")
         _opts = [
             ("1", BTN_G, "Yes          — grant this permission        "),
@@ -16982,7 +17001,10 @@ def _show_tui_credit_roll(
     lines = [
         "",
         f"  {brand}╭{'─' * inner}╮{X}",
-        row(f"🥷 {BOLD}Master AI{X}  ·  Sensei", 21),
+        row(
+            f"🥷  {BOLD}Master AI{X}  ·  Sensei",
+            glyphs.cols("🥷  Master AI  ·  Sensei"),
+        ),
         row("Vision · Voice · Web · Code", 27, soft),
         row("", 0),
         row(f"{user}@{host}", len(user) + len(host) + 1, soft),
@@ -17135,7 +17157,7 @@ def draw_status_bar(history: Any | None = None) -> Any:
     content = "  and  ".join("".join(text for _tag, text in field) for field in parts)
     # Status line is ninja-free — the header already carries the brand
     # ninja. Two ninjas across the top row reads as clutter (Elijah
-    # 2026-04-20: "🥷 MASTER AI — SENSEI … 🥷 MODE:SAFE … too much").
+    # 2026-04-20: "🥷  MASTER AI — SENSEI … 🥷  MODE:SAFE … too much").
     tag = content
 
     # In TUI mode, the status lives in the top-right overlay — not the scrollback.
@@ -20606,31 +20628,31 @@ def main() -> None:
         # are hardcoded truth about THIS system, not general knowledge.
         # Matches the "70% hardcoded, 30% AI illusion" principle.
         _self_knowledge = {
-            "chunker": f"{BY}🥷 The chunker is ARCHIVED as of 2026-04-19.{X}\n"
+            "chunker": f"{BY}🥷  The chunker is ARCHIVED as of 2026-04-19.{X}\n"
             f"  Files still on disk at ~/scripts/chunker.sh and chunker-test.sh,\n"
             f"  but no Sensei command, no shell shortcut, no Pupil lesson.\n"
             f"  UX wasn't settled — shelved until a home is decided.\n"
             f"  (Memory: project_chunked_workflow.md retains the concept.)",
             "chunk": f"{BY}Same as 'chunker' — archived. Type 'chunker' for details.{X}",
-            "pupil": f"{C}🥷 Pupil is Master AI's browser UI (menu 5).{X}\n"
+            "pupil": f"{C}🥷  Pupil is Master AI's browser UI (menu 5).{X}\n"
             f"  Lives at http://localhost:8080/pupil.html when stt_server is up.\n"
             f"  Features: Projects ▾ dropdown, lesson engine (Bash 1-6 + Python 1-6),\n"
             f"  idle thoughts, RAM bar, belt themes, any-key finder.\n"
             f"  Role: apprentice/workshop — intake for ideas before they hit Sensei.",
-            "dojo": f"{C}🥷 The dojo = Sensei (this terminal agent).{X}\n"
+            "dojo": f"{C}🥷  The dojo = Sensei (this terminal agent).{X}\n"
             f"  Optional project picker/task pinner. Sensei opens directly from menu 4.\n"
             f"  Commands: 'dojo tasks' (open list), 'done' (mark + pin next),\n"
             f"  'project <path>' (scope a directory), 'refresh' (soft reload).",
-            "sensei": f"{C}🥷 Sensei IS this thing — the tmux terminal AI you're talking to.{X}\n"
+            "sensei": f"{C}🥷  Sensei IS this thing — the tmux terminal AI you're talking to.{X}\n"
             f"  Runs master_ai.py, routes between local models + cloud.\n"
             f"  Current primary: {DEFAULT_LOCAL_MODEL} (VLM — language + vision in one).",
-            "local mode": f"{C}🥷 Local Mode:{X} the local-first state of Master AI.\n"
+            "local mode": f"{C}🥷  Local Mode:{X} the local-first state of Master AI.\n"
             f"  When cloud is unavailable, you rely on {DEFAULT_LOCAL_MODEL}.\n"
             f"  Switch with `mode local`; return to cloud-first with `mode connected`.",
-            "trifecta": f"{C}🥷 The stack:{X} {DEFAULT_LOCAL_MODEL} (VLM — language + vision) + nomic-embed-text (RAG).\n"
+            "trifecta": f"{C}🥷  The stack:{X} {DEFAULT_LOCAL_MODEL} (VLM — language + vision) + nomic-embed-text (RAG).\n"
             f"  Total ~6.4 GB disk (VLM + RAG embedder).\n"
             f"  OLLAMA_MAX_LOADED_MODELS=2 recommended for VLM + embedder residency.",
-            "master ai": f"{C}🥷 Master AI{X} is the umbrella brand — NOT a single app.\n"
+            "master ai": f"{C}🥷  Master AI{X} is the umbrella brand — NOT a single app.\n"
             f"  Includes: menu (master.sh), Sensei (master_ai.py), Pupil (pupil.html),\n"
             f"  Remote (menu 6), TTS (:5050), Ollama runtime (:11434).",
         }
@@ -20644,15 +20666,15 @@ def main() -> None:
         if lo in ("dojo", "status"):
             print()
             if ACTIVE_PROJECT:
-                print(f"  {C}🥷 Project:{X} {W}{ACTIVE_PROJECT}{X}")
+                print(f"  {C}🥷  Project:{X} {W}{ACTIVE_PROJECT}{X}")
             else:
                 print(
-                    f"  {W}🥷 No selected project. Use Projects/Dojo when you want focus.{X}"
+                    f"  {W}🥷  No selected project. Use Projects/Dojo when you want focus.{X}"
                 )
             if ACTIVE_TASK:
-                print(f"  {C}🥷 Task:{X}    {W}{ACTIVE_TASK}{X}")
+                print(f"  {C}🥷  Task:{X}    {W}{ACTIVE_TASK}{X}")
             else:
-                print(f"  {W}🥷 No selected task.{X}")
+                print(f"  {W}🥷  No selected task.{X}")
             print()
             continue
 
@@ -21944,7 +21966,7 @@ def _handle_done() -> str:
     arm could be read without reading all the others.
     """
     if not ACTIVE_PROJECT or not ACTIVE_TASK:
-        print(f"  {W}🥷 no selected task to mark done. try `dojo` to see state.{X}")
+        print(f"  {W}🥷  no selected task to mark done. try `dojo` to see state.{X}")
         return
     if _dojo_mark_done(ACTIVE_PROJECT, ACTIVE_TASK):
         print(f"  {G}✅ done:{X} {ACTIVE_TASK}")
@@ -21956,14 +21978,14 @@ def _handle_done() -> str:
                 ACTIVE_TASK_FILE.write_text(nxt)
             except Exception:
                 pass
-            print(f"  {C}🥷 next task:{X} {W}{nxt}{X}")
+            print(f"  {C}🥷  next task:{X} {W}{nxt}{X}")
         else:
             globals()["ACTIVE_TASK"] = ""
             try:
                 ACTIVE_TASK_FILE.write_text("")
             except Exception:
                 pass
-            print(f"  {G}🥷 project complete — no unchecked tasks left.{X}")
+            print(f"  {G}🥷  project complete — no unchecked tasks left.{X}")
     else:
         print(f"  {R}❌ couldn't find that task in PROJECTS.md{X}")
 
@@ -22042,7 +22064,7 @@ def _handle_jobseeker() -> str:
             stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
-        print(f"\n  {G}🥷 Job Seeker launching in a new terminal window…{X}")
+        print(f"\n  {G}🥷  Job Seeker launching in a new terminal window…{X}")
         print(
             f"  {C}Asks: company, job title, posting (optional), distance, start date.{X}"
         )

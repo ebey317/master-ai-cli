@@ -788,7 +788,7 @@ class SenseiApp:
         )
 
         # Tip/thinking slot ABOVE the ninja — rotating idle hints (💭) or
-        # thinking animation (🥷 [thinking] ...) depending on state.
+        # thinking animation (🥷  [thinking] ...) depending on state.
         # Restored 2026-04-20 per Elijah: "make sure the thoughts for
         # idle and thinking are on" — 1 row cost, real feedback benefit.
         #
@@ -947,15 +947,15 @@ class SenseiApp:
                 "status": f"{MUTED}",
                 "status.sep": f"{FAINT}",
                 "status.mode": f"{accent} bold",
-                "status.tts": "#7aa2f7",
-                "status.model_label": f"{MUTED}",
-                "status.model_pinned": f"{BRAND} bold",
+                "status.tts": "#4dd0e1 bold",
+                "status.model_label": "#f48fb1 bold",
+                "status.model_pinned": "#81c784 bold",
                 "status.model_auto": "#bb9af7 bold",
-                "status.ctx": "#e0af68",
-                "status.mem": f"{MUTED}",
-                "status.tasks": "#e0af68",
-                "status.proj": "#7aa2f7",
-                "status.task": f"{MUTED}",
+                "status.ctx": "#ffa726 bold",
+                "status.mem": "#c0ca33 bold",
+                "status.tasks": "#fdd835 bold",
+                "status.proj": "#7aa2f7 bold",
+                "status.task": "#ffab91 bold",
                 "header.brand": f"{BRAND} bold",
                 "header.dim": f"{FAINT}",
                 "frame.chat": f"{FAINT}",
@@ -965,6 +965,9 @@ class SenseiApp:
                 "frame": f"{accent} bold",
                 "frame.label": f"{accent} bold",
                 "legend": f"{MUTED}",
+                "legend.key": "#4dd0e1 bold",
+                "legend.cmd": "#81c784 bold",
+                "legend.model": "#ce93d8 bold",
                 "sep": f"{FAINT}",
                 "tip": f"{MUTED} italic",
                 "thinking": f"{BRAND} bold",
@@ -1216,7 +1219,7 @@ class SenseiApp:
     def _render_header(self):
         width = max(10, _term_size().columns)
         clock = time.strftime("%a %b %-d  %-I:%M %p")
-        brand = " 🥷 Master AI"
+        brand = " 🥷  Master AI"
         sub_title = "  Sensei" if width >= 50 else ""
         gap = max(1, width - get_cwidth(brand) - get_cwidth(sub_title) - len(clock) - 2)
         return FormattedText(
@@ -1278,18 +1281,18 @@ class SenseiApp:
         return FormattedText(
             [
                 ("class:legend.mode", f" ⏵⏵ {current_mode.lower()} mode"),
-                ("class:legend", "  (shift+tab to cycle)"),
+                ("class:legend.key", "  (shift+tab to cycle)"),
                 ("class:sep", "  ·  "),
-                ("class:legend", "/ for commands"),
+                ("class:legend.cmd", "/ for commands"),
                 ("class:sep", "  ·  "),
-                ("class:legend", "/model"),
+                ("class:legend.model", "/model"),
             ]
         )
 
     def _render_tip(self):
         """Tip line has three states:
         - typing    → empty (disappears completely)
-        - thinking  → '🥷 [thinking] <rotating>' every 1.8s
+        - thinking  → '🥷  [thinking] <rotating>' every 1.8s
         - idle      → '💭 <rotating hint>' every 30s
         """
         typing = bool(self._input.text)
@@ -1306,7 +1309,7 @@ class SenseiApp:
                 mm, ss = divmod(total, 60)
                 elapsed = f" [{mm}:{ss:02d}]"
             line = _fit_text(
-                f"🥷 [thinking]{elapsed} {self._thinking_line}",
+                f"🥷  [thinking]{elapsed} {self._thinking_line}",
                 _term_size().columns - 4,
             )
             return FormattedText(

@@ -15,7 +15,7 @@ ACCENT = "\x1b[38;5;173m"  # terracotta, the one brand accent
 MUTED = "\x1b[38;5;245m"  # secondary text
 STRONG = "\x1b[1;38;5;252m"  # role label
 
-GUTTER_BAR = "▎"
+GUTTER_BAR = "┊"  # same assistant gutter the Hermes TUI uses
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
