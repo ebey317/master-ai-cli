@@ -154,6 +154,7 @@ import approval_queue
 import chat_history
 import code_colors
 import deliberation
+import diff_view
 import glyphs
 import orchestration as _orchestration_mod  # noqa: E402 — after sensei_tables
 import perpetual_review
@@ -16205,19 +16206,16 @@ def confirm_edit(filepath: Any, find_text: str, replace_text: str) -> bool:
     start_line = content[:start_byte].count("\n") + 1 if start_byte >= 0 else 0
     old_lines = find_text.rstrip("\n").split("\n")
     new_lines = replace_text.rstrip("\n").split("\n")
-    print(f"\n{D}╔══════════════════════════════════════════════════════╗{X}")
+    # 2026-12-12: a real line diff against the whole file (only changed lines
+    # red/green, unchanged context around them, real line numbers) in the
+    # one-column layout, instead of the old box that showed the entire find
+    # block as removed and the entire replace block as added.
     print(
-        f"{D}║  🥷  {BOLD}AI wants to edit:{X} {Y}{os.path.basename(filepath)}{X}  "
-        f"{D}(line {start_line}){X}"
+        "\n"
+        + diff_view.render(
+            filepath, content, content.replace(find_text, replace_text, 1)
+        )
     )
-    print(f"{D}╠══════════════════════════════════════════════════════╣{X}")
-    _old_c = code_colors.highlight_lines("\n".join(old_lines), str(filepath))
-    _new_c = code_colors.highlight_lines("\n".join(new_lines), str(filepath))
-    for i, line in enumerate(_old_c):
-        print(f"{D}║  {R}-{start_line + i:>4}:{X} {line}{X}")
-    for i, line in enumerate(_new_c):
-        print(f"{D}║  {G}+{start_line + i:>4}:{X} {line}{X}")
-    print(f"{D}╠══════════════════════════════════════════════════════╣{X}")
     if globals().get("MODE", "plan") == "auto":
         new_content = content.replace(find_text, replace_text, 1)
         try:
@@ -16236,9 +16234,8 @@ def confirm_edit(filepath: Any, find_text: str, replace_text: str) -> bool:
         ("1", BTN_G, "Apply     — make the edit          "),
         ("2", BTN_R, "No        — skip                   "),
     ]
-    for _l in _opt_lines(_opts):
-        print(f"{D}{_l}")
-    print(f"{D}╚══════════════════════════════════════════════════════╝{X}")
+    for _l in _opt_lines(_opts, prefix=glyphs.step_indent()):
+        print(_l)
     choice = _safe_choice(
         f"  {BOLD}Choose ({'/'.join(c for c, _s, _d in _opts)}) — or y/n: {X}",
         options=_opts,
