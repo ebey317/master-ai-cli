@@ -151,9 +151,13 @@ from types import SimpleNamespace
 from typing import Any
 
 import approval_queue
+import chat_history
+import code_colors
 import orchestration as _orchestration_mod  # noqa: E402 — after sensei_tables
 import perpetual_review
 import runtime_host
+import shell_colors
+import thread_style
 from command_registry import COMMANDS as _REGISTRY_COMMANDS
 from sensei_tables import (  # noqa: F401
     _A_APPEAR,
@@ -2130,6 +2134,42 @@ def _open_file_preview(path: Any | None = None) -> bool:
         print(f"  {R}preview failed: {e}{X}")
         log(f"PREVIEW_ERROR: {e}")
         return False
+
+
+_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
+_VISION_IMAGE_PATH_RE = re.compile(
+    r"""(?:^|[\s'"(])((?:~|/)[^\s'"()]*\.(?:png|jpe?g|gif|webp|bmp))(?=$|[\s'")\].,!?])""",
+    re.IGNORECASE,
+)
+_LOOK_AT_SCREEN_RE = re.compile(
+    r"\b(?:look(?:ing)?\s+at|see|read|check|what(?:'s| is)\s+on|describe|show\s+me)\b"
+    r"[^.?!]{0,40}\b(?:my\s+|the\s+)?(?:screen|desktop|screenshot)\b",
+    re.IGNORECASE,
+)
+
+
+def _image_in_text(text: str) -> str | None:
+    """First existing image file path mentioned in a plain message, so a pasted
+    or dragged path attaches without the `i <path>` command."""
+    for m in _VISION_IMAGE_PATH_RE.finditer(text or ""):
+        p = os.path.expanduser(m.group(1))
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def _capture_screen() -> str | None:
+    """Grab the current screen to a temp PNG for 'look at my screen' requests.
+    Returns the path, or None if no capture tool worked."""
+    out = os.path.join(tempfile.gettempdir(), f"sensei-screen-{int(time.time())}.png")
+    for cmd in (["scrot", "-o", out], ["import", "-window", "root", out]):
+        try:
+            if subprocess.run(cmd, capture_output=True, timeout=15).returncode == 0:
+                if os.path.getsize(out) > 0:
+                    return out
+        except Exception:
+            continue
+    return None
 
 
 def _attach_text_file(path: Any, history: list) -> bool:
@@ -5187,7 +5227,7 @@ def ask_local_stream(
         # whether the NEXT thing printed needs the margin first (true right
         # after any line ending in \n; false for the very first line, which
         # continues directly after the prefix already printed).
-        _stream_margin = _reply_margin_for_prefix(f"\n{M}  🥋{X} ")
+        _stream_margin = thread_style.gutter()
         _at_line_start = [False]
 
         def _emit(s: str) -> None:
@@ -5254,7 +5294,11 @@ def ask_local_stream(
                         if not first_token_seen:
                             local_thinking_stop(_anim)
                             _anim = None
-                            print(f"\n{M}  🥋{X} ", end="", flush=True)
+                            print(
+                                thread_style.reply_prefix(_thread_model_label(model)),
+                                end="",
+                                flush=True,
+                            )
                             first_token_seen = True
                             ttft_s = time.time() - _t0
                         full_text.append(token)
@@ -5571,7 +5615,7 @@ def _inject_system_capabilities(force: bool = False) -> Any:
 
 def _system_prefix() -> Any:
     """Identity plus what this machine has, as one system-prompt head."""
-    parts = [MASTER_AI_IDENTITY_SYSTEM]
+    parts = [MASTER_AI_IDENTITY_SYSTEM, chat_history.where_text(CHATS_DIR, SESSION_TS)]
     caps = _inject_system_capabilities()
     if caps:
         parts.append("THIS MACHINE (probed, not assumed):\n" + caps)
@@ -6877,6 +6921,71 @@ def ask_cloud_fireworks_dsv3(messages: Any) -> Any:
         return None
 
 
+_VISION_FREE_MODELS = (
+    "nvidia/nemotron-3.5-super-vl:free",
+    "google/gemma-4-31b-it:free",
+    "google/gemma-4-26b-a4b-it:free",
+)
+
+
+def _vision_models() -> list[str]:
+    """Free OpenRouter models that can read images, in try order.
+    MASTER_AI_VISION_MODELS (comma list) overrides; non-:free slugs are
+    dropped so the free-only policy still holds."""
+    raw = os.environ.get("MASTER_AI_VISION_MODELS", "")
+    slugs = [m.strip() for m in raw.split(",") if m.strip()] or list(
+        _VISION_FREE_MODELS
+    )
+    return [m for m in slugs if m.endswith(":free")]
+
+
+def ask_cloud_vision(messages: Any, image_path: Any, timeout: int = 90) -> Any:
+    """Read an image with a free cloud vision model. Returns the reply text,
+    or None if the image can't be read or no vision model answered. Never
+    answers without the image: callers must treat None as 'I could not see it'."""
+    key = KEYS.get("openrouter")
+    if not key or not image_path:
+        return None
+    try:
+        raw = Path(image_path).expanduser().read_bytes()
+    except Exception as e:
+        log(f"VISION_IMAGE_ERROR: {e}")
+        return None
+    ext = str(image_path).lower().rsplit(".", 1)[-1]
+    mime = {"jpg": "jpeg", "jpeg": "jpeg", "gif": "gif", "webp": "webp"}.get(ext, "png")
+    url = f"data:image/{mime};base64," + base64.b64encode(raw).decode()
+    convo = [dict(m) for m in _inject_identity(messages)]
+    for m in reversed(convo):
+        if m.get("role") == "user":
+            m["content"] = [
+                {"type": "text", "text": str(m.get("content", ""))},
+                {"type": "image_url", "image_url": {"url": url}},
+            ]
+            break
+    else:
+        return None
+    for model in _vision_models():
+        log(f"CLOUD [openrouter/vision {model}]")
+        req = urllib.request.Request(
+            "https://openrouter.ai/api/v1/chat/completions",
+            data=json.dumps({"model": model, "messages": convo}).encode(),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {key}",
+                "HTTP-Referer": "http://localhost",
+                "X-Title": "master-ai",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                text = json.loads(resp.read())["choices"][0]["message"]["content"]
+            if text and text.strip():
+                return text.strip()
+        except Exception as e:
+            log(f"VISION_ERROR [{model}]: {e}")
+    return None
+
+
 def _ask_openrouter(messages: Any, model: Any, label: Any, timeout: int = 60) -> Any:
     """Generic OpenRouter caller with token tracking.
 
@@ -8069,11 +8178,45 @@ def _notice_pinned_falling_back(provider: Any, order: Any) -> None:
         log(f"FALLBACK_NOTICE_ERROR: {e}")
 
 
-def _notice_backup_answered(provider: Any, used_model: Any) -> None:
-    """Session-visible: name the model that actually produced the answer."""
+_LAST_CLOUD_SLUG = ""
+
+
+def _remember_cloud_slug(fn: Any) -> Any:
+    """Wrap a `(messages, model, label, ...)` cloud caller so the exact model
+    id it was asked for is recorded, letting the backup notice name the model
+    and not just the provider."""
+    import functools
+
+    @functools.wraps(fn)
+    def inner(messages: Any, model: Any = None, *a: Any, **kw: Any) -> Any:
+        globals()["_LAST_CLOUD_SLUG"] = str(model or "")
+        return fn(messages, model, *a, **kw)
+
+    return inner
+
+
+for _n in (
+    "_ask_groq",
+    "_ask_nvidia",
+    "_ask_qwen",
+    "_ask_opencode_zen",
+    "_ask_opencode_go",
+    "_ask_openrouter",
+    "_ask_meta",
+    "_ask_poolside",
+    "_ask_cerebras",
+    "_ask_ollama_cloud",
+):
+    if _n in globals():
+        globals()[_n] = _remember_cloud_slug(globals()[_n])
+
+
+def _notice_backup_answered(provider: Any, used_model: Any, slug: Any = None) -> None:
+    """Session-visible: name the provider AND the model that answered."""
     try:
         if used_model:
-            print(f"     {G}→ answering with backup:{X} {C}{used_model}{X}\n")
+            which = f"{used_model} · {slug}" if slug else f"{used_model}"
+            print(f"     {G}→ answering with backup:{X} {C}{which}{X}\n")
         else:
             print(
                 f"     {R}→ no backup model answered either — whole chain failed.{X}\n"
@@ -8092,11 +8235,24 @@ def ask_cloud(messages: Any, provider: str = "opencode") -> Any:
     # silently vanishing.
     _ok, _why = _check_cloud_send_allowed()
     if not _ok:
-        choice = _safe_input(
+        _ask = (
             f"{R}  🔒 Cloud send wants to include private content ({_why}).{X}\n"
-            f"  {D}Send to cloud anyway? (y = once / a = always this session / N = no): {X}",
-            audit_cmd=f"{provider} :: {_why}",
+            f"  {D}Send to cloud anyway? (y = once / a = always this session / N = no): {X}"
         )
+        if _agent_pane_active():
+            # Nobody watches the headless pane, so a typed y/N here freezes it
+            # (and every later goal) until someone looks. Put it on a card.
+            choice = _safe_choice(
+                _ask,
+                options=[
+                    ("y", "Y", "Yes  — send it once"),
+                    ("n", "N", "No  — keep it local"),
+                ],
+                audit_cmd=f"{provider} :: {_why}",
+                card_text=f"Send private content to the cloud ({provider}): {_why}",
+            )
+        else:
+            choice = _safe_input(_ask, audit_cmd=f"{provider} :: {_why}")
         _choice_norm = choice.strip().lower() if choice is not None else ""
         if _choice_norm in ("a", "always", "all", "yes to all", "session"):
             global _PRIVACY_APPROVED_FOR_SESSION
@@ -8458,6 +8614,7 @@ def ask_cloud(messages: Any, provider: str = "opencode") -> Any:
                 f"{_CLOUD_TURN_BUDGET_S:.0f}s turn budget already spent"
             )
             break
+        globals()["_LAST_CLOUD_SLUG"] = ""
         _t0 = time.time()
         r = _call_with_hard_timeout(
             fn,
@@ -8484,7 +8641,9 @@ def ask_cloud(messages: Any, provider: str = "opencode") -> Any:
             # this the "using backup: ..." line above is a promise; this is
             # the confirmation.
             if _first_choice_failed:
-                _notice_backup_answered(provider, used_model)
+                _notice_backup_answered(
+                    provider, used_model, globals().get("_LAST_CLOUD_SLUG")
+                )
             _mark_activity()
             return r
     if _first_choice_failed:
@@ -9793,14 +9952,25 @@ def _ensure_rich() -> Any:
     return _RICH_OK
 
 
+def _thread_model_label(model: Any = None) -> str:
+    """Model name for the reply header: the explicit one, else the cloud slug
+    that just answered, else the pinned model, else nothing (never a guess)."""
+    if model:
+        return str(model)
+    slug = globals().get("_LAST_CLOUD_SLUG")
+    if slug:
+        return str(slug)
+    pin = globals().get("PINNED_MODEL")
+    return str(pin).split("::", 1)[-1] if pin else ""
+
+
 def _reply_margin_for_prefix(prefix: Any) -> Any:
     """Visible-width margin matching a printed reply prefix (e.g. "  🥋 "),
     so wrapped/continuation lines line up under the first instead of
     landing flush at column 0. Shared by render_reply() and
     ask_local_stream()'s line painter -- both print the same shape of
     prefix before streaming/rendering the actual reply."""
-    visible = _PREFIX_ANSI_RE.sub("", prefix or "")
-    return " " * len(visible.rsplit("\n", 1)[-1])
+    return thread_style.margin_for(prefix)
 
 
 def render_reply(
@@ -9839,21 +10009,31 @@ def render_reply(
     if _ensure_rich():
         try:
             wrap_width = max(20, SENSEI_REPLY_WRAP - len(margin))
-            cons = _RICH_CONSOLE.__class__(width=wrap_width, file=sys.stdout)
+            cons = _RICH_CONSOLE.__class__(
+                width=wrap_width, file=sys.stdout, color_system="256"
+            )
             with cons.capture() as cap:
-                cons.print(_RICH_MARKDOWN(rendered, code_theme="monokai"))
+                try:
+                    _theme = code_colors.rich_theme()
+                except Exception:
+                    _theme = "monokai"
+                cons.print(_RICH_MARKDOWN(rendered, code_theme=_theme))
             rendered = cap.get()
         except Exception:
             pass
 
-    if SENSEI_REPLY_LINE_DELAY > 0 and "\n" in rendered:
+    # Every line gets the margin (the gutter bar), with or without the
+    # line-by-line pacing: the unpaced path used to print the capture raw,
+    # so wrapped/continuation lines landed flush left.
+    if "\n" in rendered:
         lines = rendered.split("\n")
         last = len(lines) - 1
         for i, line in enumerate(lines):
             out = line.rstrip() if i == 0 else margin + line.rstrip()
             if i < last:
                 print(out, flush=True)  # implicit newline
-                time.sleep(SENSEI_REPLY_LINE_DELAY)
+                if SENSEI_REPLY_LINE_DELAY > 0:
+                    time.sleep(SENSEI_REPLY_LINE_DELAY)
             else:
                 print(out, end="", flush=True)
     else:
@@ -10050,6 +10230,29 @@ def play_anim(frames: Any, delay: float = 0.13, color: Any | None = None) -> Non
 
 
 # ── HINT SYSTEM ───────────────────────────────────────────────
+def _splash_width() -> int:
+    """Usable text width for splash lines, so wrapped lines can hang-indent
+    instead of falling back to column 0."""
+    try:
+        cols = shutil.get_terminal_size((80, 24)).columns
+    except Exception:
+        cols = 80
+    return max(40, min(cols - 10, 76))
+
+
+def _wrap_hanging(text: str, indent: int = 4) -> list[str]:
+    import textwrap
+
+    pad = " " * indent
+    return textwrap.wrap(
+        text,
+        width=_splash_width(),
+        initial_indent=pad,
+        subsequent_indent=pad,
+        break_long_words=False,
+    ) or [pad]
+
+
 def show_hint(title: Any, body: str) -> None:
     global HINTS
     if not HINTS:
@@ -10057,7 +10260,8 @@ def show_hint(title: Any, body: str) -> None:
     lines = [l.strip() for l in body.strip().splitlines() if l.strip()]
     print(f"\n  \033[38;5;173m◈{X} {BOLD}{title}{X}")
     for line in lines:
-        print(f"  \033[38;5;245m  {line}{X}")
+        for wrapped in _wrap_hanging(line, 4):
+            print(f"  \033[38;5;245m{wrapped}{X}")
 
 
 # ── MODE HELPERS ──────────────────────────────────────────────
@@ -13928,7 +14132,10 @@ def run_command(cmd: Any) -> Any:
             print(f"{G}{output}{X}")
         if result.returncode == 0:
             _print_run_success_summary(shell_cmd, output)
-            print(_pill("RAN", f"{D}{shell_cmd[:70]}{X}"))
+            if not globals().get("_COLOR_LEGEND_SHOWN"):
+                globals()["_COLOR_LEGEND_SHOWN"] = True
+                print(f"  {D}colours:{X} {shell_colors.LEGEND}")
+            print(_pill("RAN", shell_colors.colorize(shell_cmd[:70])))
             _mark_turn_verified(shell_cmd)
         elif result.returncode == 141:
             print(_pill("SIGPIPE", f"{D}exit 141 · {shell_cmd[:60]}{X}"))
@@ -15603,8 +15810,9 @@ def confirm_create(filepath: Any, content: str) -> bool:
     )
     print(f"{D}║  {D}{filepath}{X}")
     print(f"{D}╠══════════════════════════════════════════════════════╣{X}")
-    for i, line in enumerate(lines[:preview_n]):
-        print(f"{D}║  {G}+{i + 1:>4}: {line}{X}")
+    _shown = code_colors.highlight_lines(content, str(filepath))
+    for i, line in enumerate(_shown[:preview_n]):
+        print(f"{D}║  {G}+{i + 1:>4}:{X} {line}{X}")
     if line_count > preview_n:
         remaining = line_count - preview_n
         print(
@@ -15901,10 +16109,12 @@ def confirm_edit(filepath: Any, find_text: str, replace_text: str) -> bool:
         f"{D}(line {start_line}){X}"
     )
     print(f"{D}╠══════════════════════════════════════════════════════╣{X}")
-    for i, line in enumerate(old_lines):
-        print(f"{D}║  {R}-{start_line + i:>4}: {line}{X}")
-    for i, line in enumerate(new_lines):
-        print(f"{D}║  {G}+{start_line + i:>4}: {line}{X}")
+    _old_c = code_colors.highlight_lines("\n".join(old_lines), str(filepath))
+    _new_c = code_colors.highlight_lines("\n".join(new_lines), str(filepath))
+    for i, line in enumerate(_old_c):
+        print(f"{D}║  {R}-{start_line + i:>4}:{X} {line}{X}")
+    for i, line in enumerate(_new_c):
+        print(f"{D}║  {G}+{start_line + i:>4}:{X} {line}{X}")
     print(f"{D}╠══════════════════════════════════════════════════════╣{X}")
     if globals().get("MODE", "plan") == "auto":
         new_content = content.replace(find_text, replace_text, 1)
@@ -16772,12 +16982,10 @@ def _show_tui_credit_roll(
     lines = [
         "",
         f"  {brand}╭{'─' * inner}╮{X}",
-        row(f"🥷 {BOLD}Master AI{X}", 12),
+        row(f"🥷 {BOLD}Master AI{X}  ·  Sensei", 21),
         row("Vision · Voice · Web · Code", 27, soft),
         row("", 0),
-        row(
-            f"{user}@{host}   {G}●{X} {soft}online{X}", len(user) + len(host) + 12, soft
-        ),
+        row(f"{user}@{host}", len(user) + len(host) + 1, soft),
     ]
     if update_message:
         lines.append(
@@ -17203,7 +17411,9 @@ def _display_reasoning_answer(user_text: Any, answer: Any, history: list) -> boo
     safe_answer = _neutralize_directive_lines((answer or "").strip())
     if not safe_answer:
         return False
-    render_reply(safe_answer, prefix=f"\n{M}  🥋{X} ", suffix="")
+    render_reply(
+        safe_answer, prefix=thread_style.reply_prefix(_thread_model_label()), suffix=""
+    )
     history.append({"role": "user", "content": user_text})
     history.append({"role": "assistant", "content": safe_answer})
     if TTS_ENABLED:
@@ -17635,14 +17845,14 @@ def _sessions_list_entries(limit: int = 30) -> Any:
     preview pulled from the summary's first bullet — same shape as Hermes'
     own `sessions list` (numbered, title/preview, excludes current),
     scoped down to sensei's flat-file storage instead of a session database."""
-    chats = sorted(CHATS_DIR.glob("*.chat"), reverse=True)
+    chats = chat_history.all_files("*.chat", CHATS_DIR)
     entries = []
     needs_title_paths = []
     for chat_path in chats:
         ts = chat_path.stem
         if ts == str(SESSION_TS):
             continue  # never list the session you're already in
-        summary_path = CHATS_DIR / f"{ts}.summary"
+        summary_path = chat_path.with_suffix(".summary")
         date_str, preview, title = "", "", ""
         try:
             first_line = chat_path.read_text(errors="replace").splitlines()[0]
@@ -17709,7 +17919,7 @@ def _sessions_list_entries(limit: int = 30) -> Any:
                 # so the title sticks and the next call doesn't redo the work.
                 if title:
                     try:
-                        summary_path = CHATS_DIR / f"{entry['ts']}.summary"
+                        summary_path = Path(entry["chat_path"]).with_suffix(".summary")
                         header_date = entry.get("date") or entry["ts"]
                         _atomic_write_text(
                             summary_path,
@@ -17862,10 +18072,12 @@ def _batch_cloud_titles(chat_paths: Any) -> Any:
 def show_last_summary() -> None:
     """Compact 1-line session note. 'load summary' reveals the full bullets."""
     try:
-        summaries = sorted(CHATS_DIR.glob("*.summary"), reverse=True)
+        summaries = chat_history.all_files("*.summary", CHATS_DIR)
         if not summaries:
             return
         latest = summaries[0]
+        if time.time() - latest.stat().st_mtime > 14 * 86400:
+            return  # a months-old session is noise on the splash
         content = latest.read_text().strip()
         lines = content.splitlines()
         date_line = (lines[0] if lines else "").replace("[", "").replace("]", "")
@@ -17873,14 +18085,16 @@ def show_last_summary() -> None:
         title = ""
         if len(lines) > 1 and lines[1].startswith("Title:"):
             title = lines[1].split(":", 1)[1].strip()
-        if title:
-            print(
-                f"  {D}◉ last session: {title}  {C}({date_line}) → 'load summary' to restore{X}"
-            )
-        else:
-            print(
-                f"  {D}◉ last session: {date_line}  {C}→ 'load summary' to restore{X}"
-            )
+        head = (
+            f"last session: {title} ({date_line})"
+            if title
+            else f"last session: {date_line}"
+        )
+        for i, wrapped in enumerate(
+            _wrap_hanging(head + " — 'load summary' to restore", 4)
+        ):
+            lead = f"{D}◉{X} " if i == 0 else "  "
+            print(f"  {lead}{D}{wrapped.strip()}{X}")
     except Exception:
         pass
 
@@ -19577,7 +19791,11 @@ def main() -> None:
             _cont_reply = ask_cloud(_cont_messages, provider=_cont["provider"])
             if _cont_reply:
                 history.append({"role": "assistant", "content": _cont_reply})
-                render_reply(_cont_reply, prefix=f"\n{M}  🥋{X} ", suffix="")
+                render_reply(
+                    _cont_reply,
+                    prefix=thread_style.reply_prefix(_thread_model_label()),
+                    suffix="",
+                )
                 if PENDING_CONTINUATION:
                     # ask_cloud hit the limit again — accumulate, don't overwrite.
                     globals()["PENDING_CONTINUATION"]["so_far"] = (
@@ -19766,7 +19984,7 @@ def main() -> None:
 
         if lo == "load session":
             try:
-                chats = sorted(CHATS_DIR.glob("*.chat"), reverse=True)
+                chats = chat_history.all_files("*.chat", CHATS_DIR)
                 if not chats:
                     print(f"  {Y}No saved sessions found.{X}")
                 else:
@@ -20926,17 +21144,30 @@ def main() -> None:
         # `agent: <task>` (handled above).
 
         # ── Check cache ───────────────────────────────────────
+        # -- Plain-message images: a pasted path, or "look at my screen" --
+        if image_path is None:
+            image_path = _image_in_text(user_text)
+            if image_path is None and _LOOK_AT_SCREEN_RE.search(user_text):
+                image_path = _capture_screen()
+                if image_path is None:
+                    print(f"  {Y}I couldn't capture the screen (no scrot/import).{X}")
+            if image_path:
+                print(f"  {D}📎 reading image: {image_path}{X}")
+
         _cache_words = set(w.lower().strip(".,!?") for w in user_text.split())
         _skip_exact_cache = (
             _is_tool_required(user_text.lower())
             or bool(_cache_words & CODE_WORDS)
             or bool(_cache_words & ALTER_WORDS)
             or globals().get("MODE", "plan") in ("plan", "review", "auto")
+            or bool(image_path)
         )
         cached = None if _skip_exact_cache else cache_lookup(user_text)
         if cached:
             render_reply(
-                cached, prefix=f"\n{M}  🥋{X} ", suffix=f"  {BTN_C} cached {X}\n"
+                cached,
+                prefix=thread_style.reply_prefix(_thread_model_label()),
+                suffix=f"  {BTN_C} cached {X}\n",
             )
             threading.Thread(target=speak, args=(cached,), daemon=True).start()
             continue
@@ -22115,7 +22346,7 @@ def _handle_load_summary(history: list) -> str:
     arm could be read without reading all the others.
     """
     try:
-        summaries = sorted(CHATS_DIR.glob("*.summary"), reverse=True)
+        summaries = chat_history.all_files("*.summary", CHATS_DIR)
         if not summaries:
             print(f"  {Y}No summaries found yet.{X}")
         else:

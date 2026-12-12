@@ -29,6 +29,11 @@ if str(_ROOT / "scripts") not in sys.path:
 
 from scripts.theme import Theme, hex_to_rgb, load_theme  # noqa: E402
 
+try:
+    from ninja.card_markup import card_markup  # noqa: E402
+except ImportError:  # run as a loose script
+    from card_markup import card_markup  # type: ignore[no-redef]  # noqa: E402
+
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+(?=[A-Z\"“(])")
 
 
@@ -361,8 +366,8 @@ button {{
     font-family: sans-serif;
     font-size: 12px;
     font-weight: 600;
-    padding: 8px 18px;
-    margin: 4px;
+    padding: 8px 12px;
+    margin: 3px;
 }}
 button:hover {{
     background-color: {theme.border};
@@ -423,6 +428,25 @@ def _build_css_active(theme: Theme) -> bytes:
     return (base + tail).encode("utf-8")
 
 
+_STATE_WORDS = {
+    "IDLE": "READY",
+    "TALKING": "SPEAKING",
+    "WORKING": "WORKING",
+    "SORTING": "THINKING",
+    "APPROVAL_INCOMING": "ONE MOMENT",
+    "APPROVAL_PRESENTED": "NEEDS YOUR OK",
+    "APPROVED_RUN": "APPROVED",
+    "DENIED": "DENIED",
+    "EDIT": "EDITING",
+}
+
+
+def _friendly_state(state: Any) -> str:
+    """Plain words for the status line; the raw state name is internal."""
+    raw = str(getattr(state, "name", state)).upper().replace("-", "_")
+    return _STATE_WORDS.get(raw, raw.replace("_", " "))
+
+
 _STOP_SCRIPT = Path.home() / "ai-controller" / "scripts" / "tahuti_stop.py"
 
 
@@ -443,14 +467,17 @@ class ThootieOverlay:
 
     IDLE_SIZE = 128
     AVATAR_SIZE = 108
-    ACTIVE_WIDTH = 420
-    ACTIVE_HEIGHT = 280
+    ACTIVE_WIDTH = 380  # phone-width column; height fits the content
+    ACTIVE_HEIGHT = 280  # default until a card sets its text
+    MIN_CARD_HEIGHT = 370
+    MAX_CARD_HEIGHT = 620  # hard ceiling: longer text scrolls inside the card
+    CARD_CHROME_HEIGHT = 330  # header + buttons + padding around the text
 
     SHAKE_AMP = 2
     SHAKE_DURATION = 15
     FLOURISH_DURATION = 25
     FLOURISH_SPIN = 0.0
-    SPAWN_DURATION = 10
+    SPAWN_DURATION = 3  # ~0.4 s: card and avatar come on together, quickly
     MAX_DISP_PER_TICK = 3.0  # total window move cap per tick (few px)
     TICK_MS = 120
 
@@ -509,42 +536,47 @@ class ThootieOverlay:
             screen, self._css_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
         )
 
-        self._panel = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        # Phone-style card: one narrow, tall column. Header row (portrait,
+        # name + status, STOP), then the details, then the buttons.
+        self._panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self._panel.set_name("panel")
         self._win.add(self._panel)
 
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
         left.set_size_request(self.IDLE_SIZE, self.IDLE_SIZE)
         left.set_halign(Gtk.Align.CENTER)
         self._avatar = self._make_avatar_area()
         left.pack_start(self._avatar, True, True, 0)
+        top.pack_start(left, False, False, 0)
 
+        names = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        names.set_valign(Gtk.Align.CENTER)
         self._agent_label = Gtk.Label(label=self._agent.upper())
         self._agent_label.set_name("title")
-        left.pack_start(self._agent_label, False, False, 0)
-
+        self._agent_label.set_xalign(0.0)
+        names.pack_start(self._agent_label, False, False, 0)
         self._state_label = Gtk.Label(label=ThootieState.IDLE.value.upper())
         self._state_label.set_name("state")
-        left.pack_start(self._state_label, False, False, 0)
+        self._state_label.set_xalign(0.0)
+        names.pack_start(self._state_label, False, False, 0)
+        top.pack_start(names, True, True, 0)
 
-        self._panel.pack_start(left, False, False, 0)
-
-        # Right: card spawned FROM avatar — same window family, anchored beside
-        self._right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        self._right.set_no_show_all(True)
-
+        # (kept for callers that set it; the header already names the agent)
         self._title_label = Gtk.Label(label=f"{self._agent.upper()} RUN CARD")
-        self._title_label.set_name("title")
-        self._title_label.set_xalign(0.0)
-        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        header.pack_start(self._title_label, True, True, 0)
         self._stop_button = Gtk.Button(label="■ STOP")
         self._stop_button.set_can_focus(False)
         self._stop_button.get_style_context().add_class("stop")
-        self._stop_button.set_size_request(96, 40)  # big enough to tap
+        self._stop_button.set_size_request(84, 36)  # still big enough to tap
+        self._stop_button.set_valign(Gtk.Align.CENTER)
         self._stop_button.connect("clicked", lambda _b: stop_agent_work())
-        header.pack_end(self._stop_button, False, False, 0)
-        self._right.pack_start(header, False, False, 0)
+        self._stop_button.set_no_show_all(True)
+        top.pack_end(self._stop_button, False, False, 0)
+        self._panel.pack_start(top, False, False, 0)
+
+        # Details + buttons live below the header, hidden until a card shows
+        self._right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self._right.set_no_show_all(True)
 
         self._card_label = Gtk.Label(label="")
         self._card_label.set_name("card")
@@ -555,13 +587,22 @@ class ThootieOverlay:
         self._card_scroll = Gtk.ScrolledWindow()
         self._card_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         self._card_scroll.set_shadow_type(Gtk.ShadowType.NONE)
+        self._card_scroll.set_overlay_scrolling(False)  # a real, visible scrollbar
         self._card_scroll.add(self._card_label)
         self._right.pack_start(self._card_scroll, True, True, 0)
+        # "more below" cue: shown only while there is unread text under the fold
+        self._more_hint = Gtk.Label(label="▼  more below, scroll to read")
+        self._more_hint.set_name("state")
+        self._more_hint.set_xalign(0.0)
+        self._more_hint.set_no_show_all(True)
+        self._right.pack_start(self._more_hint, False, False, 0)
+        _adj = self._card_scroll.get_vadjustment()
+        _adj.connect("changed", lambda *_a: self._update_more_hint())
+        _adj.connect("value-changed", lambda *_a: self._update_more_hint())
 
-        self._button_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        self._button_box.set_halign(Gtk.Align.CENTER)
+        self._button_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        self._button_box.set_halign(Gtk.Align.FILL)
         self._button_box.set_valign(Gtk.Align.END)
-        self._button_box.set_homogeneous(True)
         self._button_box.set_no_show_all(True)
         self._right.pack_start(self._button_box, False, False, 0)
 
@@ -579,6 +620,8 @@ class ThootieOverlay:
         self._active = False
         self._approval_verdict: str | None = None
         self._approval_loop: Any | None = None
+        self._aw = self.ACTIVE_WIDTH  # current card size (content-fitted)
+        self._ah = self.ACTIVE_HEIGHT
 
         self._living_idle = LivingIdle(tick_s=0.12)
         self._shake_phase = 0.0
@@ -618,18 +661,13 @@ class ThootieOverlay:
         if not path:
             return None
         try:
-            # Crisp scaling: HYPER is highest quality for downscale
-            interp = GdkPixbuf.InterpType.HYPER
+            # Fit the WIDTH of the circle (portraits are tall); the top of
+            # the image, where the face is, is aligned to the circle.
             return GdkPixbuf.Pixbuf.new_from_file_at_scale(
-                str(path), self.AVATAR_SIZE, self.AVATAR_SIZE, True
+                str(path), self.AVATAR_SIZE, -1, True
             )
         except Exception:
-            try:
-                return GdkPixbuf.Pixbuf.new_from_file_at_scale(
-                    str(path), self.AVATAR_SIZE, self.AVATAR_SIZE, True
-                )
-            except Exception:
-                return None
+            return None
 
     def _draw_avatar(self, widget: Gtk.DrawingArea, cr: Any) -> bool:
         w = widget.get_allocated_width()
@@ -652,9 +690,26 @@ class ThootieOverlay:
         if self._base_pixbuf:
             pw = self._base_pixbuf.get_width()
             ph = self._base_pixbuf.get_height()
-            # No gray box: paint with alpha preservation, crisp
-            Gdk.cairo_set_source_pixbuf(cr, self._base_pixbuf, -pw / 2.0, -ph / 2.0)
+            # A round portrait inside an accent ring reads as a profile photo,
+            # not a pasted rectangle.
+            radius = min(pw, ph) / 2.0
+            top = -radius  # align the top of the portrait (the face) to the circle
+            cr.save()
+            cr.arc(0, 0, radius, 0, 2 * math.pi)
+            cr.clip()
+            Gdk.cairo_set_source_pixbuf(cr, self._base_pixbuf, -pw / 2.0, top)
             cr.paint()
+            cr.restore()
+            try:
+                ring = hex_to_rgb(self._theme.accent)
+                cr.set_source_rgba(
+                    ring[0], ring[1], ring[2], 1.0 if self._active else 0.55
+                )
+                cr.set_line_width(2.5 if self._active else 1.5)
+                cr.arc(0, 0, radius - 1.0, 0, 2 * math.pi)
+                cr.stroke()
+            except Exception:
+                pass
         else:
             # Theme-palette fallback: no gray boxes, use theme surface + accent
             try:
@@ -727,7 +782,7 @@ class ThootieOverlay:
                 self._spawn_progress = 0.0
             self._state_pulse = 0.0
 
-        self._state_label.set_text(self.machine.state.value.upper())
+        self._state_label.set_text(_friendly_state(self.machine.state))
         self._win.queue_draw()
 
     def set_agent(self, agent: str) -> None:
@@ -736,11 +791,67 @@ class ThootieOverlay:
         self._title_label.set_text(f"{agent.upper()} RUN CARD")
         self._refresh_avatar()
 
+    def card_height_for(self, label_height: int) -> int:
+        """Window height for a card whose text needs *label_height* pixels:
+        as tall as the text needs, never past the maximum."""
+        want = label_height + self.CARD_CHROME_HEIGHT
+        return max(self.MIN_CARD_HEIGHT, min(self.MAX_CARD_HEIGHT, int(want)))
+
+    def _measure_text_height(self, width_px: int) -> int:
+        """Pixels the card text needs at *width_px*. Measured with Pango
+        directly: a hidden GTK label (the card starts hidden) reports 0."""
+        from gi.repository import Pango
+
+        layout = self._card_label.create_pango_layout(None)
+        font = Pango.FontDescription("monospace")
+        font.set_absolute_size(13 * Pango.SCALE)  # matches #card in the CSS
+        layout.set_font_description(font)
+        layout.set_markup(self._card_label.get_label() or "", -1)
+        layout.set_width(int(width_px) * Pango.SCALE)
+        layout.set_wrap(Pango.WrapMode.WORD_CHAR)
+        return int(layout.get_pixel_size()[1] * 1.06) + 8
+
+    def _fit_card(self) -> None:
+        """Size the card to its text (up to the maximum) and keep it on screen."""
+        try:
+            text_w = max(160, self._aw - 78)
+            nat = self._measure_text_height(text_w)
+            self._ah = self.card_height_for(nat)
+            self._card_label.set_size_request(text_w, -1)
+            if self._active:
+                self._win.resize(self._aw, self._ah)
+                self._clamp_on_screen(self._aw, self._ah)
+        except Exception:
+            pass
+        self._update_more_hint()
+
+    def _update_more_hint(self) -> None:
+        try:
+            adj = self._card_scroll.get_vadjustment()
+            more = adj.get_value() + adj.get_page_size() < adj.get_upper() - 2
+            if more:
+                self._more_hint.set_no_show_all(False)
+                self._more_hint.show()
+            else:
+                self._more_hint.hide()
+        except Exception:
+            pass
+
     def set_card_text(self, text: str, prose: bool = False) -> None:
         """`prose=True` (an ANSWER being read) puts a blank line between sentences.
         Approval and command cards must show their text exactly as given — a command
         or path being approved must never be re-flowed."""
-        self._card_label.set_text(space_sentences(text) if prose else text)
+        if prose:
+            self._card_label.set_text(space_sentences(text))
+            self._fit_card()
+            return
+        try:
+            self._card_label.set_markup(
+                card_markup(text, self._theme.text_secondary, self._theme.text)
+            )
+        except Exception:
+            self._card_label.set_text(text)  # styling must never block the words
+        self._fit_card()
 
     def _set_active(self, active: bool) -> None:
         self._active = active
@@ -749,6 +860,8 @@ class ThootieOverlay:
             self._state_label.show()
             self._right.set_no_show_all(False)
             self._right.show_all()
+            self._stop_button.set_no_show_all(False)
+            self._stop_button.show()
             self._clickthrough = False
             self._css_provider.load_from_data(_build_css_active(self._theme))
             # Spawn animation: card emerges FROM avatar
@@ -756,12 +869,13 @@ class ThootieOverlay:
             self._spawn_progress = 0.0
             # Start small, grow to active size for spawn-from-avatar feel
             self._win.resize(self.IDLE_SIZE + 20, self.IDLE_SIZE + 20)
-            self._clamp_on_screen(self.ACTIVE_WIDTH, self.ACTIVE_HEIGHT)
+            self._clamp_on_screen(self._aw, self._ah)
         else:
             self._agent_label.hide()
             self._state_label.hide()
             self._right.set_no_show_all(True)
             self._right.hide()
+            self._stop_button.hide()
             self._win.resize(self.IDLE_SIZE, self.IDLE_SIZE)
             self._clickthrough = True
             self._css_provider.load_from_data(_build_css(self._theme))
@@ -787,13 +901,18 @@ class ThootieOverlay:
             "always": "Approve always",
             "deny": "Deny",
         }
-        for key, label in labels.items():
+        row: Any = None
+        for i, (key, label) in enumerate(labels.items()):
+            if i % 2 == 0:  # two buttons per row keeps the card compact
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+                row.set_homogeneous(True)
+                self._button_box.pack_start(row, False, False, 0)
             btn = Gtk.Button(label=label)
             btn.set_can_focus(False)
             if key in ("once", "yes", "approve"):
                 btn.get_style_context().add_class("primary")
             btn.connect("clicked", lambda _b, k=key: callback(k) if callback else None)
-            self._button_box.pack_start(btn, True, True, 0)
+            row.pack_start(btn, True, True, 0)
         self._button_box.set_no_show_all(False)
         self._button_box.show_all()
 
@@ -852,16 +971,20 @@ class ThootieOverlay:
         if timeout is not None and timeout > 0:
             self._timer_id = GLib.timeout_add_seconds(timeout, self._on_timeout)
 
-        self._approval_loop.run()
+        try:
+            self._approval_loop.run()
+        finally:
+            # Whatever ended the wait (verdict, timeout, an exception), the
+            # card must come down and the loop must reset, or the next
+            # approval is refused as "already open" and the old card stays
+            # on screen with nothing serving its buttons.
+            if self._timer_id is not None:
+                GLib.source_remove(self._timer_id)
+                self._timer_id = None
+            self._approval_loop = None
+            self.clear_buttons()
 
-        if self._timer_id is not None:
-            GLib.source_remove(self._timer_id)
-            self._timer_id = None
-        self._approval_loop = None
-
-        verdict = self._approval_verdict or "deny"
-        self.clear_buttons()
-        return verdict
+        return self._approval_verdict or "deny"
 
     def _on_timeout(self) -> bool:
         if self._approval_loop and self._approval_loop.is_running():
@@ -887,7 +1010,7 @@ class ThootieOverlay:
         self._win.show_all()
         self._win.move(x, y)
         if self._active:
-            self._clamp_on_screen(self.ACTIVE_WIDTH, self.ACTIVE_HEIGHT)
+            self._clamp_on_screen(self._aw, self._ah)
         GLib.timeout_add(self.TICK_MS, self._drift_tick)
 
     def _waypoint_px(self, index: int) -> tuple[int, int]:
@@ -896,8 +1019,8 @@ class ThootieOverlay:
         sh = screen.get_height()
         fx, fy = _WAYPOINTS[index % len(_WAYPOINTS)]
         # Clamp active window fully on-screen; idle is small so original math works
-        base_w = self.ACTIVE_WIDTH if self._active else self.IDLE_SIZE
-        base_h = self.ACTIVE_HEIGHT if self._active else self.IDLE_SIZE
+        base_w = self._aw if self._active else self.IDLE_SIZE
+        base_h = self._ah if self._active else self.IDLE_SIZE
         return (int((sw - base_w) * fx), int((sh - base_h) * fy))
 
     def _clamp_on_screen(self, w: int, h: int) -> None:
@@ -1028,8 +1151,8 @@ class ThootieOverlay:
             self._spawn_progress = 1.0 - (self._spawn_remaining / self.SPAWN_DURATION)
             t = self._spawn_progress
             smooth = t * t * (3 - 2 * t)
-            cur_w = int(self.IDLE_SIZE + (self.ACTIVE_WIDTH - self.IDLE_SIZE) * smooth)
-            cur_h = int(self.IDLE_SIZE + (self.ACTIVE_HEIGHT - self.IDLE_SIZE) * smooth)
+            cur_w = int(self.IDLE_SIZE + (self._aw - self.IDLE_SIZE) * smooth)
+            cur_h = int(self.IDLE_SIZE + (self._ah - self.IDLE_SIZE) * smooth)
             if self._active:
                 self._win.resize(cur_w, cur_h)
                 self._clamp_on_screen(cur_w, cur_h)
@@ -1037,7 +1160,7 @@ class ThootieOverlay:
             if self._spawn_remaining == 0:
                 self._spawn_progress = 1.0
                 if self._active:
-                    self._win.resize(self.ACTIVE_WIDTH, self.ACTIVE_HEIGHT)
+                    self._win.resize(self._aw, self._ah)
         else:
             self._spawn_progress = 1.0
 
