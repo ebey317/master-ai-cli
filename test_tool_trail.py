@@ -62,3 +62,31 @@ def test_header_can_colour_the_command_after_fitting_it():
     p = plain(h)
     assert "<<ls -la" in p and p.rstrip().endswith(">>")
     assert len(p.splitlines()[-1]) <= 54
+
+
+def test_long_output_folds_short_by_default_and_full_with_ctrl_o(monkeypatch):
+    monkeypatch.setattr(tt, "FOLDS", True)
+    out = "\n".join(f"line {i}" for i in range(1, 21))
+    block = tt.finish("run", out, ok=True, exit_code=0, seconds=0.1, width=80)
+    short = tt.visible(tt.apply_folds(block, expanded=False))
+    full = tt.visible(tt.apply_folds(block, expanded=True))
+    # oracle: 20 lines of output, SUCCESS_LINES (4) shown collapsed, all 20 expanded
+    assert "line 4" in short and "line 5" not in short and "ctrl+o to show" in short
+    assert "line 20" in full and "ctrl+o to hide" in full
+    assert "" not in short + full and "" not in full
+    assert (
+        short.rstrip().splitlines()[-1] == full.rstrip().splitlines()[-1]
+    )  # same result line
+
+
+def test_short_output_and_plain_terminals_never_get_markers(monkeypatch):
+    monkeypatch.setattr(tt, "FOLDS", True)
+    assert "" not in tt.finish("run", "one\ntwo", ok=True, exit_code=0, seconds=0.1)
+    monkeypatch.setattr(tt, "FOLDS", False)
+    many = "\n".join(str(i) for i in range(30))
+    assert "" not in tt.finish("run", many, ok=True, exit_code=0, seconds=0.1)
+
+
+def test_a_fold_cut_in_half_by_the_buffer_trim_leaves_no_marker_lines():
+    text = "kept line\n\nfull body\n\nafter"
+    assert "" not in tt.apply_folds(text, expanded=False)

@@ -28,6 +28,26 @@ SUCCESS_LINES = 4
 # rails sit under the tool-call marker, which is one step in (glyphs.step_indent)
 RAIL = glyphs.step_indent()
 FAILURE_LINES = 10
+# 2026-12-12 collapsible tool calls. In the TUI (FOLDS = True, set when it
+# starts) a long result is printed twice, short and full, between marker
+# lines; the TUI draws one of them and Ctrl+O switches every fold at once.
+# Plain terminals never see markers: they get the short view only.
+FOLDS = False
+FOLD_START, FOLD_SWAP, FOLD_END = "\ue000", "\ue001", "\ue002"
+EXPANDED_MAX = 200
+_FOLD_RE = re.compile("\ue000\n(.*?)\n\ue001\n(.*?)\n\ue002", re.S)
+_STRAY_RE = re.compile("^[\ue000\ue001\ue002]\n?", re.M)
+
+
+def apply_folds(text: str, expanded: bool) -> str:
+    """Pick the short or the full body of every fold; drop stray markers
+    (a fold whose start was trimmed off the top of the buffer)."""
+    if "\ue000" not in text and "\ue001" not in text and "\ue002" not in text:
+        return text
+    text = _FOLD_RE.sub(lambda m: m.group(2 if expanded else 1), text)
+    return _STRAY_RE.sub("", text)
+
+
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -85,9 +105,22 @@ def finish(
         )
     left = len(rows) - len(shown)
     if left > 0:
+        hint = f" · {RESET}{VERB}ctrl+o{RESET}{MUTED} to show" if FOLDS else ""
         out.append(
-            f"{RAIL}{FAINT}├─{RESET} {FAINT}… +{left} more line{'s' if left != 1 else ''}{RESET}"
+            f"{RAIL}{FAINT}├─{RESET} {FAINT}… +{left} more line{'s' if left != 1 else ''}{hint}{RESET}"
         )
+        if FOLDS:
+            full = [
+                f"{RAIL}{FAINT}├─{RESET} {MUTED}{_fit(r.rstrip(), rail_room)}{RESET}"
+                for r in rows[:EXPANDED_MAX]
+            ]
+            past = len(rows) - EXPANDED_MAX
+            if past > 0:
+                full.append(f"{RAIL}{FAINT}├─ … +{past} more lines{RESET}")
+            full.append(
+                f"{RAIL}{FAINT}├─{RESET} {VERB}ctrl+o{RESET}{MUTED} to hide{RESET}"
+            )
+            out = [FOLD_START, *out, FOLD_SWAP, *full, FOLD_END]
     mark, colour = ("✓", OK) if ok else ("✗", BAD)
     bits = []
     if note:

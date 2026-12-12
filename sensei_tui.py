@@ -626,6 +626,7 @@ class SenseiApp:
         self._status: list = []
         self._chat_id = ""
         self._output_chunks: list[str] = []
+        self._folds_open = False  # Ctrl+O: show full tool output
         self._output_lock = threading.Lock()
         # Output render cache keyed by a monotonic write-version.
         # prompt_toolkit calls the text getter multiple times per frame;
@@ -1101,6 +1102,9 @@ class SenseiApp:
             ):
                 return self._output_render_cache
             text = "".join(self._output_chunks)
+        import tool_trail
+
+        text = tool_trail.apply_folds(text, self._folds_open)
         rendered = ANSI(text)
         self._output_render_cache = rendered
         self._output_render_cache_version = version
@@ -1723,6 +1727,14 @@ class SenseiApp:
 
         # From the input box: Ctrl+Home / Ctrl+End always jump, and plain
         # Home / End jump when nothing is typed (otherwise they move the cursor).
+        @kb.add("c-o")
+        def _toggle_folds(event):
+            """Ctrl+O: show / hide the full output of every tool call."""
+            with self._output_lock:
+                self._folds_open = not self._folds_open
+                self._output_version += 1
+            event.app.invalidate()
+
         @kb.add("c-home")
         @kb.add(
             "home",

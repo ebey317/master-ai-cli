@@ -848,6 +848,7 @@ def _ensure_sensei_app() -> Any:
         from sensei_tui import SenseiApp
 
         glyphs.FRAME_OVERHEAD = 4  # TUI chat frame border + scrollbar
+        tool_trail.FOLDS = True  # long tool output can be expanded with Ctrl+O
         _SENSEI_APP = SenseiApp(
             model_catalog_fn=lambda q, mode=None: (
                 live_provider_completions(q, mode=mode)
