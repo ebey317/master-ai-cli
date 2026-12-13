@@ -9998,8 +9998,15 @@ def _show_schedules() -> None:
 # validation. A server that fails probing is stored DISABLED with the
 # reason recorded — config is never trusted blindly (same philosophy as
 # the typed_actions validation gate).
-def _handle_connections() -> None:
-    """Print the live connections report (see connections.py)."""
+def _handle_connections(history: list | None = None) -> None:
+    """Print the live connections report (see connections.py) AND put it in
+    the conversation.
+
+    2026-12-13, live: Elijah ran `connections`, then asked "what two are not
+    set up?" — and Sensei had no idea. The report only printed to the
+    screen; the model never saw it, so it guessed, tried to `cat` the keys
+    file (blocked), and asked him which two he meant. Same fix as `read:`:
+    the result goes into history, so follow-up questions have it."""
     import connections as _conn
 
     print(glyphs.tag("🔌", f"{C}Testing every connection — a few seconds…{X}"))
@@ -10013,6 +10020,14 @@ def _handle_connections() -> None:
         else:  # section heading
             print(f"{glyphs.INDENT}{BOLD}{line}{X}")
     print(f"\n{glyphs.INDENT}{D}{lines[-1]}{X}\n")
+    if history is not None:
+        history.append({"role": "user", "content": "connections"})
+        history.append(
+            {
+                "role": "assistant",
+                "content": _conn.history_text(checks),
+            }
+        )
 
 
 def _mcp_show() -> None:
@@ -15452,19 +15467,23 @@ def _dispatch_browser_action(
     # 2026-12-13: with Chrome closed, an action used to wait the full
     # wait_seconds and then STAY in the bridge queue — so it would fire
     # later, out of nowhere, whenever Chrome next opened. Refuse up front.
-    if not _chrome_running():
-        return _BrowserResult(
-            False,
-            {
-                "reason": "chrome_not_running",
-                "error": (
-                    "Chrome isn't running, so no BROWSER_* action can work. "
-                    "For facts use SEARCH:, to read a page's text use "
-                    'MCP_CALL: websearch scrape_page {"url": "..."}, or ask '
-                    "the user to open Chrome with the Sensei side panel."
-                ),
-            },
-        )
+    # 2026-12-13 (later): Chrome closed now means Sensei's OWN headless
+    # browser (headless_browser.py), not a refusal -- the extension is no
+    # longer a dependency. MASTER_AI_BROWSER=headless forces it even while
+    # Chrome is open.
+    _force_headless = os.environ.get("MASTER_AI_BROWSER", "").lower() == "headless"
+    if _force_headless or not _chrome_running():
+        import headless_browser
+
+        data = headless_browser.run(kind, target, value)
+        if "error" in data:
+            data.setdefault(
+                "hint",
+                "headless browser failed. For facts use SEARCH:; to read one "
+                'page use MCP_CALL: websearch scrape_page {"url": "..."}.',
+            )
+        log(f"BROWSER_HEADLESS: {kind} {str(target)[:80]} ok={'error' not in data}")
+        return _BrowserResult("error" not in data, data)
     action = {"kind": kind, "target": target, "value": value}
     body = json.dumps({"session_id": session_id, "actions": [action]}).encode("utf-8")
     req = urllib.request.Request(
@@ -19914,7 +19933,7 @@ def main() -> None:
         # each piece REALLY works (it tries each one, it doesn't trust
         # health flags). Elijah: "I don't know where I can check those."
         if lo.lstrip("/") in ("connections", "connected", "tools status"):
-            _handle_connections()
+            _handle_connections(history)
             continue
 
         # ── Skill marketplace + learning loop slash commands ──

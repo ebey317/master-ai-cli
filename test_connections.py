@@ -5,8 +5,11 @@ browser refusing fast when Chrome is closed."""
 import types
 import urllib.request
 
+import pytest
+
 import connections
 import dispatch
+import headless_browser
 import keychain_kv
 import master_ai
 import sensei_mcp_client
@@ -99,6 +102,9 @@ def test_prompt_inventory_names_servers_and_the_call_syntax(monkeypatch):
 def test_report_marks_working_broken_and_unconfigured(monkeypatch):
     monkeypatch.setattr(connections, "_mcp_probes", lambda: [])
     monkeypatch.setattr(tinyfish_client, "has_key", lambda: False)
+    monkeypatch.setattr(
+        headless_browser, "available", lambda: (False, "Chrome isn't installed")
+    )
 
     def boom(*a, **k):
         raise TimeoutError("dead")
@@ -120,9 +126,32 @@ def test_report_marks_working_broken_and_unconfigured(monkeypatch):
     assert by_name["Wikipedia"].ok is False  # crashed, reported, not raised
     assert by_name["DuckDuckGo"].ok is False
     assert by_name["Sensei bridge"].ok is False
-    assert by_name["Chrome"].ok is False
+    # Chrome closed is "not in use" (headless covers it), not broken.
+    assert by_name["Chrome extension"].ok is None
+    assert by_name["Headless browser"].ok is False
     summary = connections.render(list(by_name.values()))[-1]
     assert summary.startswith("1 working")
+
+
+def test_report_reaches_the_conversation_in_plain_words(monkeypatch):
+    """Live bug 2026-12-13: after `connections`, "what two are not set up?"
+    got "which two do you mean?" — the report never entered history."""
+    checks = [
+        connections.Check("Search", "TinyFish", True, "searched"),
+        connections.Check("Search", "Brave", None, "no key in ~/.master_ai_keys"),
+        connections.Check("Search", "Google (Gemini)", None, "no key"),
+        connections.Check("Browser", "Sensei bridge", False, "refused"),
+    ]
+    monkeypatch.setattr(connections, "check_all", lambda ma: checks)
+    history = []
+    master_ai._handle_connections(history)
+    text = history[-1]["content"]
+    assert (
+        "NOT SET UP / NOT IN USE: Brave (no key in ~/.master_ai_keys); Google (Gemini) (no key)"
+        in text
+    )
+    assert "BROKEN: Sensei bridge (refused)" in text
+    assert "WORKING: TinyFish (searched)" in text
 
 
 # ── Reading a page ──────────────────────────────────────────────────────
@@ -171,12 +200,58 @@ def test_serper_and_brave_lines_are_read_from_the_keys_file():
 
 
 # ── Browser ─────────────────────────────────────────────────────────────
-def test_browser_action_refuses_fast_when_chrome_is_closed(monkeypatch):
+def test_chrome_closed_routes_to_headless_and_never_queues(monkeypatch):
     monkeypatch.setattr(master_ai, "_chrome_running", lambda: False)
 
     def must_not_queue(*a, **k):
-        raise AssertionError("queued an action with Chrome closed")
+        raise AssertionError("queued an extension action with Chrome closed")
 
     monkeypatch.setattr(urllib.request, "urlopen", must_not_queue)
+    sent = []
+    monkeypatch.setattr(
+        headless_browser,
+        "run",
+        lambda k, t, v: sent.append((k, t)) or {"ok": True, "via": "headless"},
+    )
+    res = master_ai._dispatch_browser_action("BROWSER_NAV", "https://a.b", "")
+    assert sent == [("BROWSER_NAV", "https://a.b")]
+    assert master_ai._action_ok(res)
+
+
+def test_headless_failure_is_a_failed_action_with_a_hint(monkeypatch):
+    monkeypatch.setattr(master_ai, "_chrome_running", lambda: False)
+    monkeypatch.setattr(headless_browser, "run", lambda k, t, v: {"error": "boom"})
     res = master_ai._dispatch_browser_action("BROWSER_NAV", "https://a.b", "")
     assert not master_ai._action_ok(res)
+    assert "SEARCH:" in res.data["hint"]
+
+
+def test_headless_rejects_actions_it_cannot_do():
+    assert (
+        "isn't available"
+        in headless_browser.run("BROWSER_CDP_MOUSE", "click 1 2")["error"]
+    )
+
+
+_PAGE = (
+    "data:text/html,<title>T</title><h1>Hello there</h1>"
+    "<input name=q><button onclick=\"document.querySelector('h1').innerText="
+    "document.querySelector('input').value\">Go</button>"
+)
+
+
+@pytest.mark.skipif(
+    not headless_browser.available()[0], reason="no Chrome/Playwright here"
+)
+def test_real_headless_browser_fills_clicks_and_reads_offline():
+    """Drives the real headless Chrome on a local data: page (no network):
+    type into a field, click a button that copies it into the heading, read
+    it back — the same NAV → FILL → CLICK → READ chain the model emits."""
+    assert headless_browser.run("BROWSER_NAV", _PAGE, timeout=60).get("title") == "T"
+    assert "error" not in headless_browser.run(
+        "BROWSER_FILL", "input[name=q]", "typed!"
+    )
+    assert "error" not in headless_browser.run("BROWSER_CLICK", "button")
+    assert headless_browser.run("BROWSER_READ", "h1")["text"] == "typed!"
+    miss = headless_browser.run("BROWSER_READ", "#nope")
+    assert "no element matches" in miss["error"]

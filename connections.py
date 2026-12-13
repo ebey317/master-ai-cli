@@ -101,9 +101,22 @@ def _probes(ma: Any) -> list[tuple[str, str, Callable[[], tuple[bool | None, str
         return ok, "bridge up on :8791" if ok else "bridge answered not-ok"
 
     def chrome() -> tuple[bool | None, str]:
+        # Closed Chrome is no longer "broken": BROWSER_* falls back to the
+        # headless browser. It's just a path that isn't in use right now.
         if ma._chrome_running():
-            return True, "Chrome is running (side panel must be open too)"
-        return False, "Chrome isn't running — BROWSER_* actions can't work"
+            return True, "Chrome is open — BROWSER_* uses the extension"
+        return None, "Chrome is closed — BROWSER_* uses the headless browser"
+
+    def headless() -> tuple[bool | None, str]:
+        import headless_browser
+
+        ok, why = headless_browser.available()
+        if not ok:
+            return False, why
+        res = headless_browser.run("BROWSER_NAV", PROBE_URL, timeout=40)
+        if "error" in res:
+            return False, str(res["error"])[:120]
+        return True, f"opened {PROBE_URL} ({res.get('title') or 'no title'})"
 
     return [
         ("Search", "TinyFish", tinyfish_search),
@@ -152,7 +165,8 @@ def _probes(ma: Any) -> list[tuple[str, str, Callable[[], tuple[bool | None, str
         ("Read a page", "TinyFish fetch", tinyfish_fetch),
         ("Read a page", "Firecrawl", firecrawl),
         ("Browser", "Sensei bridge", bridge),
-        ("Browser", "Chrome", chrome),
+        ("Browser", "Headless browser", headless),
+        ("Browser", "Chrome extension", chrome),
     ]
 
 
@@ -207,9 +221,28 @@ def check_all(ma: Any) -> list[Check]:
     return out
 
 
+def history_text(checks: list[Check]) -> str:
+    """The report in plain words for the conversation, so a follow-up like
+    "which two aren't set up?" can be answered from it (the screen version
+    leans on ✅/❌/➖ marks; here each state is spelled out)."""
+
+    def names(state: bool | None) -> str:
+        hits = [f"{c.name} ({c.detail})" for c in checks if c.ok is state]
+        return "; ".join(hits) if hits else "none"
+
+    return (
+        "[CONNECTIONS REPORT — live test just run by the `connections` command]\n"
+        f"WORKING: {names(True)}\n"
+        f"BROKEN: {names(False)}\n"
+        f"NOT SET UP / NOT IN USE: {names(None)}\n"
+        "Answer questions about connections from this report. Never read "
+        "the keys file to check one — the report already tested them."
+    )
+
+
 def render(checks: list[Check]) -> list[str]:
     """Plain lines (no colour codes) grouped by section: ✅ works,
-    ❌ broken, ➖ not set up."""
+    ❌ broken, ➖ not set up or not in use."""
     lines: list[str] = []
     group = None
     for c in checks:
@@ -225,7 +258,7 @@ def render(checks: list[Check]) -> list[str]:
     broken = sum(1 for c in checks if c.ok is False)
     lines.append("")
     lines.append(
-        f"{working} working · {broken} broken · {len(checks) - working - broken} not set up"
+        f"{working} working · {broken} broken · {len(checks) - working - broken} not set up or not in use"
     )
     return lines
 
