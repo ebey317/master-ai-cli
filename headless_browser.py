@@ -41,6 +41,56 @@ ACTION_TIMEOUT_MS = 10000
 TEXT_CAP = 6000
 VIEWPORT: Any = {"width": 1280, "height": 800}
 
+# Steps that change what the page looks like: after each, a viewport frame
+# is captured for the in-thread browser box (browser_box.py).
+FRAME_KINDS = frozenset(
+    {
+        "BROWSER_NAV",
+        "BROWSER_TAB_CREATE",
+        "BROWSER_CLICK",
+        "BROWSER_DOUBLE_CLICK",
+        "BROWSER_FILL",
+        "BROWSER_SCROLL",
+        "BROWSER_RESIZE_WINDOW",
+    }
+)
+KEEP_FRAMES = 40
+
+# The newest frame: {"png": bytes, "path": str, "url": str, "title": str,
+# "ts": float}, or empty. Written on the worker thread, read by Sensei.
+LAST_FRAME: dict[str, Any] = {}
+
+
+def _capture_frame(page: Any) -> None:
+    """Grab the viewport, keep it in LAST_FRAME, save it to disk (only the
+    newest KEEP_FRAMES are kept). Never raises: a missed frame must not
+    fail the step it was taken after."""
+    try:
+        png = page.screenshot(type="png")
+        SHOTS_DIR.mkdir(parents=True, exist_ok=True)
+        path = (
+            SHOTS_DIR
+            / f"live_{time.strftime('%Y%m%d_%H%M%S')}_{int(time.time() * 1000) % 1000:03d}.png"
+        )
+        path.write_bytes(png)
+        LAST_FRAME.clear()
+        LAST_FRAME.update(
+            png=png, path=str(path), url=page.url, title=page.title(), ts=time.time()
+        )
+        for old in sorted(SHOTS_DIR.glob("live_*.png"))[:-KEEP_FRAMES]:
+            old.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def take_frame() -> dict[str, Any]:
+    """Hand over the newest frame once (empty if none since last time), so
+    a step that didn't change the page doesn't redraw an old box."""
+    frame = dict(LAST_FRAME)
+    LAST_FRAME.clear()
+    return frame
+
+
 SUPPORTED = frozenset(
     {
         "BROWSER_NAV",
@@ -164,6 +214,8 @@ class _Worker:
                     _watch_console(page)
                     kind = "BROWSER_NAV"
                 box["result"] = _do(ensure(), kind, target, value, console)
+                if kind in FRAME_KINDS and "error" not in box["result"]:
+                    _capture_frame(page)
             except Exception as e:
                 msg = str(e).splitlines()[0][:300] if str(e) else type(e).__name__
                 box["result"] = {"error": f"{type(e).__name__}: {msg}"}

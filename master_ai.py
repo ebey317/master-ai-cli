@@ -15429,6 +15429,32 @@ def _sensei_bridge_alive() -> bool:
         return False
 
 
+def _show_browser_box() -> None:
+    """Draw the headless browser's newest frame in the thread as a framed
+    picture (browser_box.py) — the terminal's version of the live browser a
+    web agent shows in its chat. No frame since last time = nothing drawn.
+    Never raises: the picture is a view, not part of the action."""
+    try:
+        import browser_box
+        import headless_browser
+
+        frame = headless_browser.take_frame()
+        if not frame.get("png"):
+            return
+        print(
+            browser_box.render(
+                frame["png"],
+                title=frame.get("title", ""),
+                url=frame.get("url", ""),
+                width=glyphs.screen_width(),
+                indent=glyphs.step_indent(),
+                shot_path=frame.get("path"),
+            )
+        )
+    except Exception as e:
+        log(f"BROWSER_BOX_ERROR: {type(e).__name__}: {e}")
+
+
 _CHROME_PROCESS_NAMES = ("chrome", "google-chrome", "chromium", "chromium-browser")
 
 
@@ -15497,6 +15523,7 @@ def _dispatch_browser_action(
                 'page use MCP_CALL: websearch scrape_page {"url": "..."}.',
             )
         log(f"BROWSER_HEADLESS: {kind} {str(target)[:80]} ok={'error' not in data}")
+        _show_browser_box()
         return _BrowserResult("error" not in data, data)
     action = {"kind": kind, "target": target, "value": value}
     body = json.dumps({"session_id": session_id, "actions": [action]}).encode("utf-8")
@@ -15541,6 +15568,7 @@ def _dispatch_browser_action(
                         "ran in Sensei's headless browser"
                     )
                     log(f"BROWSER_HEADLESS_FALLBACK: {kind} ok={'error' not in data}")
+                    _show_browser_box()
                     return _BrowserResult("error" not in data, data)
                 return _BrowserResult(ok, result)
         except Exception:
