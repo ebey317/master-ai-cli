@@ -2570,7 +2570,12 @@ def _app_name_matches(app_name: str, candidate: str) -> bool:
     app_low = app_name.lower()
     cand_low = candidate.lower()
     tokens = [t for t in re.split(r"[\s._-]+", app_low) if len(t) > 2]
-    if tokens and all(t in cand_low for t in tokens):
+    # 2026-12-13, live: "try opening up the box now with aol" opened
+    # RHYTHMBOX — "box" was a substring of "rhythmbox-device". A word must
+    # now START one of the candidate's words ("rhythm" still finds
+    # Rhythmbox; "box" no longer does).
+    cand_words = [w for w in re.split(r"[\s._-]+", cand_low) if w]
+    if tokens and all(any(w.startswith(t) for w in cand_words) for t in tokens):
         return True
     app_compact = re.sub(r"[\s._-]+", "", app_low)
     cand_compact = re.sub(r"[\s._-]+", "", cand_low)
@@ -15429,16 +15434,102 @@ def _sensei_bridge_alive() -> bool:
         return False
 
 
+_BROWSER_MODES = {
+    "headless": "Sensei's own browser — every page is drawn in the thread's browser box",
+    "chrome": "your Chrome via the Sensei extension (logged-in sites; no box)",
+    "auto": "your Chrome when it's open, otherwise the headless browser + box",
+}
+
+
+def _set_browser_mode(mode: str) -> str:
+    """`browser [headless|chrome|auto]` — set or show which browser BROWSER_*
+    drives. Stored in MASTER_AI_BROWSER (read per action, so it applies at
+    once, no restart)."""
+    mode = (mode or "").strip().lower()
+    current = os.environ.get("MASTER_AI_BROWSER", "").lower() or "auto"
+    if not mode:
+        return glyphs.tag(
+            "🌐", f"browser: {current} — {_BROWSER_MODES.get(current, '')}"
+        )
+    if mode not in _BROWSER_MODES:
+        return glyphs.tag("⚠", "usage: browser headless | chrome | auto")
+    if mode == "auto":
+        os.environ.pop("MASTER_AI_BROWSER", None)
+    else:
+        os.environ["MASTER_AI_BROWSER"] = mode
+    log(f"BROWSER_MODE: {mode}")
+    return glyphs.tag("🌐", f"browser: {mode} — {_BROWSER_MODES[mode]}")
+
+
+def _show_chrome_box(kind: Any, target: Any, result: Any, session_id: str) -> None:
+    """The browser box for the user's OWN Chrome (extension path).
+
+    2026-12-13. Elijah: "I don't want to type anything" — the box must show
+    whichever browser did the step, not only the headless one. After a
+    page-changing step succeeds in Chrome, ask the extension for a
+    screenshot (chrome.tabs.captureVisibleTab → a PNG data URL) and draw it.
+    The capture brings the Chrome window to the front (Chrome can only
+    photograph a visible tab). The picture never enters history, and a
+    failed capture never fails the step."""
+    import headless_browser
+
+    if kind not in headless_browser.FRAME_KINDS:
+        return
+    try:
+        import base64
+
+        shot = _dispatch_browser_action(
+            "BROWSER_SCREENSHOT", "viewport", "", session_id=session_id, wait_seconds=8
+        )
+        data = getattr(shot, "data", None) or {}
+        url_data = str(data.get("dataUrl") or "")
+        if not (
+            getattr(shot, "ok", False) and url_data.startswith("data:image/png;base64,")
+        ):
+            return
+        png = base64.b64decode(url_data.split(",", 1)[1])
+        headless_browser.SHOTS_DIR.mkdir(parents=True, exist_ok=True)
+        path = (
+            headless_browser.SHOTS_DIR / f"chrome_{time.strftime('%Y%m%d_%H%M%S')}.png"
+        )
+        path.write_bytes(png)
+        for old in sorted(headless_browser.SHOTS_DIR.glob("chrome_*.png"))[
+            : -headless_browser.KEEP_FRAMES
+        ]:
+            old.unlink(missing_ok=True)
+        where = ""
+        if isinstance(result, dict):
+            where = str(result.get("navigated") or result.get("url") or "")
+        _draw_box(
+            {
+                "png": png,
+                "title": "your Chrome",
+                "url": where or (str(target) if kind == "BROWSER_NAV" else ""),
+                "path": str(path),
+            }
+        )
+    except Exception as e:
+        log(f"CHROME_BOX_ERROR: {type(e).__name__}: {e}")
+
+
 def _show_browser_box() -> None:
     """Draw the headless browser's newest frame in the thread as a framed
     picture (browser_box.py) — the terminal's version of the live browser a
     web agent shows in its chat. No frame since last time = nothing drawn.
     Never raises: the picture is a view, not part of the action."""
     try:
-        import browser_box
         import headless_browser
 
-        frame = headless_browser.take_frame()
+        _draw_box(headless_browser.take_frame())
+    except Exception as e:
+        log(f"BROWSER_BOX_ERROR: {type(e).__name__}: {e}")
+
+
+def _draw_box(frame: dict) -> None:
+    """Print one browser-box frame ({png, title, url, path}) in the thread."""
+    try:
+        import browser_box
+
         if not frame.get("png"):
             return
         print(
@@ -15511,8 +15602,19 @@ def _dispatch_browser_action(
     # browser (headless_browser.py), not a refusal -- the extension is no
     # longer a dependency. MASTER_AI_BROWSER=headless forces it even while
     # Chrome is open.
-    _force_headless = os.environ.get("MASTER_AI_BROWSER", "").lower() == "headless"
-    if _force_headless or not _chrome_running():
+    _mode = os.environ.get("MASTER_AI_BROWSER", "").lower()
+    _chrome_up = _chrome_running()
+    if _mode == "chrome" and not _chrome_up:
+        # Don't queue an action for a Chrome that isn't there (it would
+        # fire later, out of nowhere) and don't silently switch browsers.
+        return _BrowserResult(
+            False,
+            {
+                "error": "browser mode is 'chrome' but Chrome isn't open",
+                "hint": "ask the user to open Chrome, or to run `browser auto`",
+            },
+        )
+    if _mode == "headless" or (_mode != "chrome" and not _chrome_up):
         import headless_browser
 
         data = headless_browser.run(kind, target, value)
@@ -15570,6 +15672,8 @@ def _dispatch_browser_action(
                     log(f"BROWSER_HEADLESS_FALLBACK: {kind} ok={'error' not in data}")
                     _show_browser_box()
                     return _BrowserResult("error" not in data, data)
+                if ok:
+                    _show_chrome_box(kind, target, result, session_id)
                 return _BrowserResult(ok, result)
         except Exception:
             pass
@@ -19993,6 +20097,14 @@ def main() -> None:
         # health flags). Elijah: "I don't know where I can check those."
         if lo.lstrip("/") in ("connections", "connected", "tools status"):
             _handle_connections(history)
+            continue
+
+        # 2026-12-13: which browser BROWSER_* drives. headless = Sensei's own
+        # (drawn in the thread's browser box); chrome = the user's Chrome via
+        # the extension; auto = Chrome when it's open, else headless.
+        _bw = lo.lstrip("/").split()
+        if _bw[:1] == ["browser"] and len(_bw) <= 2:
+            print(_set_browser_mode(_bw[1] if len(_bw) == 2 else ""))
             continue
 
         # ── Skill marketplace + learning loop slash commands ──

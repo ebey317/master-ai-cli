@@ -28,6 +28,12 @@ COMMANDS = [
     ("clear chats", "clear saved chats", False, "general"),
     ("clear history", "clear input history", False, "general"),
     ("commands", "print the full alphabetical command list", False, "general"),
+    (
+        "browser",
+        "which browser: headless (box in thread) | chrome | auto",
+        False,
+        "tools",
+    ),
     ("compact", "save + summarize + restart fresh", False, "general"),
     (
         "connections",

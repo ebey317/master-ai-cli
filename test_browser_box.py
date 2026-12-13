@@ -78,3 +78,128 @@ def test_show_box_is_silent_without_a_frame(monkeypatch, capsys):
     monkeypatch.setattr(headless_browser, "take_frame", lambda: {})
     master_ai._show_browser_box()
     assert capsys.readouterr().out == ""
+
+
+# ── 2026-12-13 live thread: "try opening up the box now with aol" ──────
+def test_the_word_box_no_longer_opens_rhythmbox():
+    assert not master_ai._app_name_matches("box", "rhythmbox-device")
+    assert (
+        master_ai._try_desktop_open_intent("try opening up the box now with aol.")
+        is None
+    )
+
+
+def test_real_app_names_still_match():
+    assert master_ai._app_name_matches("rhythm", "rhythmbox-device")
+    assert master_ai._app_name_matches("fredtv", "Fred TV")
+    assert master_ai._app_name_matches("libreoffice writer", "libreoffice-writer")
+    assert not master_ai._app_name_matches(
+        "savings account", "cinnamon-settings-online-accounts"
+    )
+
+
+def test_browser_mode_headless_uses_headless_even_with_chrome_open(monkeypatch):
+    monkeypatch.delenv("MASTER_AI_BROWSER", raising=False)
+    master_ai._set_browser_mode("headless")
+    monkeypatch.setattr(master_ai, "_chrome_running", lambda: True)
+    sent = []
+    monkeypatch.setattr(
+        headless_browser, "run", lambda k, t, v: sent.append(k) or {"ok": True}
+    )
+    master_ai._dispatch_browser_action("BROWSER_NAV", "https://aol.com", "")
+    assert sent == ["BROWSER_NAV"]
+    master_ai._set_browser_mode("auto")
+    assert "MASTER_AI_BROWSER" not in __import__("os").environ
+
+
+def test_browser_mode_chrome_refuses_when_chrome_is_closed(monkeypatch):
+    monkeypatch.setenv("MASTER_AI_BROWSER", "chrome")
+    monkeypatch.setattr(master_ai, "_chrome_running", lambda: False)
+
+    def must_not_run(*a, **k):
+        raise AssertionError("ran an action with Chrome closed in chrome mode")
+
+    monkeypatch.setattr(headless_browser, "run", must_not_run)
+    monkeypatch.setattr(master_ai.urllib.request, "urlopen", must_not_run)
+    res = master_ai._dispatch_browser_action("BROWSER_NAV", "https://aol.com", "")
+    assert not master_ai._action_ok(res)
+    assert "isn't open" in res.data["error"]
+
+
+def test_browser_mode_rejects_unknown_values(monkeypatch):
+    monkeypatch.delenv("MASTER_AI_BROWSER", raising=False)
+    assert "usage" in master_ai._set_browser_mode("firefox")
+    assert "MASTER_AI_BROWSER" not in __import__("os").environ
+
+
+# ── Box for the user's own Chrome (extension path) ──────────────────────
+def _chrome_bridge(monkeypatch, step_result, shot_result):
+    """Fake the extension bridge: queue → result, for the step then the
+    screenshot. Records which actions were sent."""
+    import json as _json
+
+    sent = []
+    results = iter([step_result, shot_result])
+
+    class _R:
+        def __init__(self, body):
+            self.body = _json.dumps(body).encode()
+
+        def read(self):
+            return self.body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def urlopen(req, timeout=None):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        if url.endswith("/extension/queue"):
+            sent.append(_json.loads(req.data)["actions"][0]["kind"])
+            return _R({"action_id": f"a{len(sent)}"})
+        return _R({"ok": True, "result": next(results)})
+
+    monkeypatch.delenv("MASTER_AI_BROWSER", raising=False)
+    monkeypatch.setattr(master_ai, "_chrome_running", lambda: True)
+    monkeypatch.setattr(master_ai.urllib.request, "urlopen", urlopen)
+    return sent
+
+
+def test_chrome_step_draws_the_box_from_the_extension_screenshot(
+    monkeypatch, capsys, tmp_path
+):
+    import base64
+
+    monkeypatch.setattr(headless_browser, "SHOTS_DIR", tmp_path)
+    data_url = "data:image/png;base64," + base64.b64encode(_png()).decode()
+    sent = _chrome_bridge(
+        monkeypatch,
+        {"ok": True, "navigated": "https://www.aol.com"},
+        {"ok": True, "screenshot": "visible_tab_png", "dataUrl": data_url},
+    )
+    res = master_ai._dispatch_browser_action("BROWSER_NAV", "https://www.aol.com", "")
+    assert master_ai._action_ok(res)
+    assert sent == ["BROWSER_NAV", "BROWSER_SCREENSHOT"]
+    out = capsys.readouterr().out
+    assert "your Chrome" in out and "https://www.aol.com" in out and "▀" in out
+    assert "dataUrl" not in str(res)  # the picture never goes to the model
+
+
+def test_chrome_read_step_takes_no_screenshot(monkeypatch, capsys):
+    sent = _chrome_bridge(monkeypatch, {"ok": True, "text": "hi"}, {})
+    master_ai._dispatch_browser_action("BROWSER_READ", "main", "")
+    assert sent == ["BROWSER_READ"]
+    assert "▀" not in capsys.readouterr().out
+
+
+def test_failed_chrome_screenshot_never_fails_the_step(monkeypatch, capsys):
+    _chrome_bridge(
+        monkeypatch,
+        {"ok": True, "navigated": "https://x.y"},
+        {"ok": False, "error": "no active tab"},
+    )
+    res = master_ai._dispatch_browser_action("BROWSER_NAV", "https://x.y", "")
+    assert master_ai._action_ok(res)
+    assert "▀" not in capsys.readouterr().out
