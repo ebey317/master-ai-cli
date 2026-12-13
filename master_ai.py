@@ -6174,8 +6174,13 @@ def _nvidia_live_nemotron_slugs() -> Any:
 
 
 def ask_cloud_nvidia_nano(messages: Any) -> Any:
+    # 2026-12-13: nemotron-3-nano-30b-a3b left NVIDIA's catalog (HTTP 410
+    # end-of-life). nemotron-3.5-lightning-30b-a3b is its same-size
+    # successor — verified live: answered "pong." in 3.4s on both keys.
     return _ask_nvidia(
-        messages, "nvidia/nemotron-3-nano-30b-a3b", "nemotron-3-nano-30b"
+        messages,
+        "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "nemotron-3.5-lightning-30b",
     )
 
 
