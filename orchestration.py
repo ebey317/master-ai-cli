@@ -1642,6 +1642,17 @@ def handle(
         f"[MEMORY]\n{memory_content}"
         f"{project_ctx}"
     )
+    # 2026-12-13: the MCP servers Sensei is connected to were callable
+    # (MCP_CALL) but never named in the prompt, so the model didn't know it
+    # had them. Read from the catalog — no network on the hot path.
+    try:
+        import connections as _connections
+
+        _tool_server_block = _connections.prompt_inventory()
+        if _tool_server_block:
+            _tool_server_block += "\n"
+    except Exception:
+        _tool_server_block = ""
     CLOUD_SYSTEM = (
         f"You are Master AI — a task-executing AI service agent built by "
         f"{_operator_first_name() or 'its operator'}, "
@@ -1802,7 +1813,7 @@ def handle(
         "READ: <filepath>\n"
         "CREATE: <filepath>\n<<<CONTENT\n<content>\n>>>CONTENT\n"
         "EDIT: <filepath>\n<<<FIND\n<text>\n>>>FIND\n<<<REPLACE\n<text>\n>>>REPLACE\n"
-        "SEARCH: <query>                          — live web lookup (Gemini grounding, Brave, Serper, Wikipedia, DDG). No browser tab needed, always works even if Chrome isn't open.\n"
+        "SEARCH: <query>                          — live web lookup (TinyFish first; then Google via Serper, Wikipedia, DuckDuckGo). No browser tab needed, always works even if Chrome isn't open.\n"
         "SCREENSHOT: [optional question]          — capture the LOCAL DESKTOP (all windows/overlays, not just a browser tab) and describe it via the local vision model. Use for 'what's on my screen', 'look at this window', UI questions about the desktop. An optional question focuses the description (e.g. SCREENSHOT: what error is shown?).\n"
         "BROWSER_CLICK: <css-selector>            — click an element on the active browser tab\n"
         "BROWSER_FILL: <css-selector> :: <value>  — type text into a form field (separator :: or => or :=)\n"
@@ -1830,6 +1841,7 @@ def handle(
         'REMOTE_MCP: {"server":"name-or-url","method":"tools/list"|"tools/call","params":{...}} — call a configured remote MCP server after extension-side REMOTE_MCP approval\n'
         "REMEMBER: <fact>                         — save a durable note to memory\n"
         "DONE: <one-line summary>                 — explicit completion signal; ends the agent loop\n\n"
+        f"{_tool_server_block}"
         "SEARCH: vs BROWSER_NAV: — two different tools, do not reach for the wrong "
         "one. SEARCH: is the default for facts/current events/prices/identifying "
         "an unfamiliar term/product/name, or anything the user just wants to KNOW. "

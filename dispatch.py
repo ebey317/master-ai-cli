@@ -871,6 +871,26 @@ def _run_mcp_call_spec(spec: Any, history: list) -> None:
         args = _json.loads(parts[2].strip() or "{}") if len(parts) > 2 else {}
 
         print(f"\n🔌 {BOLD}MCP{X} {C}{server}{X} → {tool}")
+        # 2026-12-13: there was no approval step at all — the model could
+        # send/delete email or run a desktop shell command (tahuti
+        # cua_run_command) the moment it emitted the line. Read-only tools
+        # still run straight through; everything else asks first.
+        import connections as _conn
+
+        if _conn.needs_approval(server, tool) and not _ma().confirm_mcp_call(
+            server, tool, args
+        ):
+            history.append(
+                {
+                    "role": "user",
+                    "content": (
+                        f"[MCP BLOCKED] {server}/{tool} did not run: the user "
+                        "did not approve it. Do not report this step as done, "
+                        "and do not try the same thing another way."
+                    ),
+                }
+            )
+            return
         result = _mcp.call_tool(server, tool, args)
 
         if result.get("ok"):

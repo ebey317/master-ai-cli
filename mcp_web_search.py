@@ -61,10 +61,11 @@ def web_search(query: str, num_results: int = 5) -> str:
     Returns:
         A formatted string with search results (title, URL, snippet).
     """
-    if not _SERPER_KEY:
-        return "[ERROR] SERPER_API_KEY not found in ~/.master_ai_keys or environment."
-
     num_results = max(1, min(10, num_results))
+    if not _SERPER_KEY:
+        # 2026-12-13: no Serper key on this machine, so this tool returned
+        # an error every time. TinyFish Search is the configured default.
+        return _tinyfish_search(query, num_results)
 
     url = "https://google.serper.dev/search"
     headers = {
@@ -102,6 +103,24 @@ def web_search(query: str, num_results: int = 5) -> str:
             lines.insert(1, f"📌 Answer: {ans_text}\n")
 
     return "\n".join(lines)
+
+
+def _tinyfish_search(query: str, num_results: int) -> str:
+    """TinyFish Search fallback, via the repo's own tinyfish_client."""
+    import sys
+
+    here = os.path.dirname(os.path.realpath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        import tinyfish_client as tf
+
+        if not tf.has_key():
+            return "[ERROR] No search key: neither SERPER_API_KEY nor a TinyFish key is set."
+        block = tf.format_search(tf.search(query), max_results=num_results)
+    except Exception as e:
+        return f"[ERROR] TinyFish search failed: {type(e).__name__}: {e}"
+    return block or f"No results for: {query}"
 
 
 @mcp.tool()
@@ -198,7 +217,8 @@ def scrape_page(url: str, max_chars: int = 8000) -> str:
 
     max_chars = max(500, min(20000, max_chars))
 
-    api_url = "https://api.firecrawl.dev/v1/scrape"
+    # 2026-12-13: /v1 was retired (HTTP 410 ENDPOINT_REMOVED).
+    api_url = "https://api.firecrawl.dev/v2/scrape"
     headers = {
         "Authorization": f"Bearer {_FIRECRAWL_KEY}",
         "Content-Type": "application/json",

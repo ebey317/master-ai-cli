@@ -206,12 +206,17 @@ def test_run_mcp_call_spec_feeds_result_into_history():
     import sensei_mcp_client
 
     original = sensei_mcp_client.call_tool
+    original_confirm = master_ai.confirm_mcp_call
     sensei_mcp_client.call_tool = _Fake.call_tool
+    # "stub" isn't a known read-only tool, so the approval gate (2026-12-13)
+    # asks first; this test is about what happens once it's approved.
+    master_ai.confirm_mcp_call = lambda s, t, a: True
     try:
         history = []
         master_ai._run_mcp_call_spec('stub echo {"text": "hi"}', history)
     finally:
         sensei_mcp_client.call_tool = original
+        master_ai.confirm_mcp_call = original_confirm
 
     assert called == {"server": "stub", "tool": "echo", "args": {"text": "hi"}}
     assert any("[MCP RESULT]" in m["content"] for m in history)
@@ -227,12 +232,15 @@ def test_failed_call_tells_the_model_it_did_not_run():
         return {"ok": False, "result": None, "error": "server exploded"}
 
     original = sensei_mcp_client.call_tool
+    original_confirm = master_ai.confirm_mcp_call
     sensei_mcp_client.call_tool = _fail
+    master_ai.confirm_mcp_call = lambda s, t, a: True  # get past the gate
     try:
         history = []
         master_ai._run_mcp_call_spec("stub echo {}", history)
     finally:
         sensei_mcp_client.call_tool = original
+        master_ai.confirm_mcp_call = original_confirm
 
     assert history, "a failed call produced no feedback at all"
     text = history[-1]["content"]

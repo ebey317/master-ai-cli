@@ -29,6 +29,12 @@ COMMANDS = [
     ("clear history", "clear input history", False, "general"),
     ("commands", "print the full alphabetical command list", False, "general"),
     ("compact", "save + summarize + restart fresh", False, "general"),
+    (
+        "connections",
+        "test every search, page reader, browser + tool server",
+        False,
+        "tools",
+    ),
     ("compress", "alias for compact", False, "general"),
     ("controls", "terminal shortcuts and copy/paste rules", False, "general"),
     ("dl", "download helper", False, "tools"),

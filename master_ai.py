@@ -4452,19 +4452,30 @@ def firecrawl_fetch(url: str, timeout: int = 45) -> Any:
     Useful after web_search finds an interesting article and you want to
     read/summarize the full piece. Free tier: 500 credits on signup at
     firecrawl.dev. Keys file field: 'firecrawl' (prefix 'fc-...')."""
+    # 2026-12-13: Firecrawl retired /v1 (HTTP 410 ENDPOINT_REMOVED), and
+    # every failure here used to come back as a STRING ("Firecrawl error
+    # 410: ...") that callers printed and fed to the model as if it were the
+    # page. Now: /v2, and every failure returns None (reason in the log and
+    # in _LAST_FETCH_ERROR) so no caller can mistake an error for content.
+    globals()["_LAST_FETCH_ERROR"] = ""
+
+    def _fail(reason: str) -> None:
+        globals()["_LAST_FETCH_ERROR"] = f"Firecrawl: {reason}"
+        log(f"FIRECRAWL_ERROR: {reason}")
+
     try:
         keys = load_keys()
     except Exception:
-        return None
+        return _fail("keys file unreadable")
     api_key = (keys.get("firecrawl") or "").strip()
     if not api_key:
-        return "Firecrawl key not set — paste an fc-... key via Pupil or menu 11 to enable page fetching."
+        return _fail("no key set")
     if not (url.startswith("http://") or url.startswith("https://")):
-        return f"Not a valid URL: {url}"
+        return _fail(f"not a valid URL: {url}")
     payload = {"url": url, "formats": ["markdown"]}
     try:
         req = urllib.request.Request(
-            "https://api.firecrawl.dev/v1/scrape",
+            "https://api.firecrawl.dev/v2/scrape",
             data=json.dumps(payload).encode(),
             headers={
                 "Authorization": f"Bearer {api_key}",
@@ -4478,15 +4489,15 @@ def firecrawl_fetch(url: str, timeout: int = 45) -> Any:
             err_body = e.read().decode()
         except Exception:
             err_body = ""
-        log(f"FIRECRAWL_ERROR: HTTP {e.code} {err_body[:200]}")
-        return f"Firecrawl error {e.code}: {err_body[:200] or e.reason}"
+        return _fail(f"HTTP {e.code} {err_body[:200] or e.reason}")
     except Exception as e:
-        log(f"FIRECRAWL_ERROR: {e}")
-        return f"Firecrawl unavailable: {e}"
+        return _fail(f"unavailable: {e}")
     if not body.get("success"):
-        return f"Firecrawl returned unsuccessful: {body.get('error', '(no error message)')}"
+        return _fail(f"unsuccessful: {body.get('error', '(no error message)')}")
     data = body.get("data", {}) or {}
     markdown = (data.get("markdown") or "").strip()
+    if not markdown:
+        return _fail("page came back empty")
     meta = data.get("metadata", {}) or {}
     title = (meta.get("title") or "").strip()
     # Cap at a reasonable length — full articles can be very long.
@@ -4494,6 +4505,43 @@ def firecrawl_fetch(url: str, timeout: int = 45) -> Any:
         markdown = markdown[:12000] + "\n\n[…truncated — full page is longer]"
     header = f"# {title}\n\n{url}\n\n" if title else f"{url}\n\n"
     return header + markdown
+
+
+def fetch_page(url: str) -> tuple[str | None, str]:
+    """Read ONE web page's full text without a browser.
+
+    Returns (text, source) on success, or (None, reasons) when every
+    fetcher failed. TinyFish first (free, fast), Firecrawl second. Errors
+    are never returned as text, so nothing downstream can summarize an
+    error message as if it were the page."""
+    reasons = []
+    try:
+        import tinyfish_client as _tf
+
+        if _tf.has_key():
+            res = _tf.fetch_content([url], timeout=60)
+            for item in res.get("results") or []:
+                content = (item.get("content") or item.get("text") or "").strip()
+                if content:
+                    title = (item.get("title") or "").strip()
+                    head = f"# {title}\n\n{url}\n\n" if title else f"{url}\n\n"
+                    if len(content) > 12000:
+                        content = (
+                            content[:12000] + "\n\n[…truncated — full page is longer]"
+                        )
+                    return head + content, "TinyFish"
+            errs = res.get("errors") or []
+            reasons.append(f"TinyFish: {errs[0] if errs else 'no content'}")
+        else:
+            reasons.append("TinyFish: no key")
+    except Exception as e:
+        reasons.append(f"TinyFish: {type(e).__name__}: {e}")
+        log(f"FETCH_PAGE_TINYFISH_ERROR: {e}")
+    text = firecrawl_fetch(url)
+    if text:
+        return text, "Firecrawl"
+    reasons.append(globals().get("_LAST_FETCH_ERROR") or "Firecrawl: failed")
+    return None, "; ".join(str(r)[:160] for r in reasons)
 
 
 def wikihow_via_gemini(query: Any, timeout: int = 15) -> Any:
@@ -9950,6 +9998,23 @@ def _show_schedules() -> None:
 # validation. A server that fails probing is stored DISABLED with the
 # reason recorded — config is never trusted blindly (same philosophy as
 # the typed_actions validation gate).
+def _handle_connections() -> None:
+    """Print the live connections report (see connections.py)."""
+    import connections as _conn
+
+    print(glyphs.tag("🔌", f"{C}Testing every connection — a few seconds…{X}"))
+    checks = _conn.check_all(_sys.modules[__name__])
+    lines = _conn.render(checks)
+    for line in lines[:-1]:
+        if not line:
+            print()
+        elif line.startswith("  "):  # one check
+            print(f"{glyphs.step_indent()}{line.strip()}")
+        else:  # section heading
+            print(f"{glyphs.INDENT}{BOLD}{line}{X}")
+    print(f"\n{glyphs.INDENT}{D}{lines[-1]}{X}\n")
+
+
 def _mcp_show() -> None:
     import sensei_mcp_client as _mcp
 
@@ -15349,6 +15414,28 @@ def _sensei_bridge_alive() -> bool:
         return False
 
 
+_CHROME_PROCESS_NAMES = ("chrome", "google-chrome", "chromium", "chromium-browser")
+
+
+def _chrome_running() -> bool:
+    """True when a desktop Chrome/Chromium process exists (the extension the
+    BROWSER_* family drives lives inside it). Reads /proc directly: no
+    subprocess, and Sensei's own RUN sandbox can't skew it."""
+    try:
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit():
+                continue
+            try:
+                with open(f"/proc/{pid}/comm") as f:
+                    if f.read().strip() in _CHROME_PROCESS_NAMES:
+                        return True
+            except OSError:
+                continue
+    except OSError:
+        return True  # can't tell: don't block on a guess
+    return False
+
+
 def _dispatch_browser_action(
     kind: Any,
     target: Any,
@@ -15362,6 +15449,22 @@ def _dispatch_browser_action(
     Sensei side panel must actually be open for this to do anything;
     if the bridge is unreachable or nothing drains the queue, this
     returns a clean ok=False rather than hanging past wait_seconds."""
+    # 2026-12-13: with Chrome closed, an action used to wait the full
+    # wait_seconds and then STAY in the bridge queue — so it would fire
+    # later, out of nowhere, whenever Chrome next opened. Refuse up front.
+    if not _chrome_running():
+        return _BrowserResult(
+            False,
+            {
+                "reason": "chrome_not_running",
+                "error": (
+                    "Chrome isn't running, so no BROWSER_* action can work. "
+                    "For facts use SEARCH:, to read a page's text use "
+                    'MCP_CALL: websearch scrape_page {"url": "..."}, or ask '
+                    "the user to open Chrome with the Sensei side panel."
+                ),
+            },
+        )
     action = {"kind": kind, "target": target, "value": value}
     body = json.dumps({"session_id": session_id, "actions": [action]}).encode("utf-8")
     req = urllib.request.Request(
@@ -15468,6 +15571,45 @@ def confirm_browser_action(kind: Any, target: Any, value: Any) -> Any:
 
 # ── 4-OPTION CONFIRM ─────────────────────────────────────────
 @_awaiting_confirm
+def confirm_mcp_call(server: str, tool: str, args: Any) -> bool:
+    """Ask before an MCP tool that can change something (send, delete,
+    click, type, write, run). Every mode, no "always": these tools act
+    outside Sensei's RUN sandbox, so the sandbox can't be the safety net."""
+    try:
+        shown = json.dumps(args, ensure_ascii=False)
+    except Exception:
+        shown = str(args)
+    if len(shown) > 400:
+        shown = shown[:400] + "…"
+    print(
+        thread_style.approval_card(
+            "Tool server",
+            [
+                f"Sensei wants to use {server} → {tool}",
+                f"With: {shown}",
+                "This tool can change things outside Sensei.",
+            ],
+            [("y", "Yes, run it"), ("n", "No, skip it")],
+        )
+    )
+    choice = _safe_choice(
+        f"  {BOLD}Press y or n: {X}",
+        options=[("y", BTN_G, "Yes — run it"), ("n", BTN_R, "No — skip it")],
+        audit_cmd=f"MCP_CALL:{server}/{tool}",
+        card_text=f"Use {server} → {tool}",
+    )
+    if (choice or "").strip().lower() in ("y", "yes"):
+        _audit("MCP_CALL-APPROVED", f"{server}/{tool} {shown}")
+        return True
+    _record_blocked_action(
+        "mcp",
+        f"{server}/{tool}",
+        "the user said no" if choice is not None else "no one to approve it",
+        "MCP-CALL-DENIED",
+    )
+    return False
+
+
 def _confirm_delete(cmd: str, targets: list) -> Any:
     """Every recursive delete of a named path asks, in every mode: the loud
     approval card, single keys, no "always", never on the approved list."""
@@ -19768,6 +19910,13 @@ def main() -> None:
         if _handle_mcp_cmd(lo, cmd):
             continue
 
+        # 2026-12-13: one place to see what Sensei is wired to and whether
+        # each piece REALLY works (it tries each one, it doesn't trust
+        # health flags). Elijah: "I don't know where I can check those."
+        if lo.lstrip("/") in ("connections", "connected", "tools status"):
+            _handle_connections()
+            continue
+
         # ── Skill marketplace + learning loop slash commands ──
         # 2026-09-01. Sits on Claude's skill_marketplace.py +
         # learning_loop.py modules (same module/dispatch split as `mcp`
@@ -21163,14 +21312,15 @@ def main() -> None:
                 print(f"  {Y}usage: read <local text file>  OR  read: <url>{X}")
                 continue
             if target.startswith(("http://", "https://")):
-                print("\n" + glyphs.tag("🔗", f"{C}Fetching page via Firecrawl...{X}"))
-                content = firecrawl_fetch(target)
-                if content:
-                    print(f"\n{content}\n")
+                print("\n" + glyphs.tag("🔗", f"{C}Fetching page...{X}"))
+                page_text, source = fetch_page(target)
+                if page_text:
+                    print(glyphs.tag("✓", f"{D}read via {source}{X}"))
+                    print(f"\n{page_text}\n")
                     history.append({"role": "user", "content": f"read: {target}"})
-                    history.append({"role": "assistant", "content": content})
+                    history.append({"role": "assistant", "content": page_text})
                 else:
-                    print(f"  {R}Firecrawl returned nothing.{X}")
+                    print(glyphs.tag("✗", f"{R}Couldn't read that page — {source}{X}"))
             else:
                 local_target = _resolve_local_text_target(target)
                 if local_target:

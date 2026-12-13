@@ -1,0 +1,182 @@
+"""2026-12-13: Sensei's connections — live report, MCP approval gate,
+page reading without fake-content errors, Serper key mapping, and the
+browser refusing fast when Chrome is closed."""
+
+import types
+import urllib.request
+
+import connections
+import dispatch
+import keychain_kv
+import master_ai
+import sensei_mcp_client
+import tinyfish_client
+
+
+# ── MCP approval gate ────────────────────────────────────────────────────
+def test_tools_that_change_things_need_approval():
+    for server, tool in [
+        ("email", "send_email"),
+        ("email", "delete_email"),
+        ("email", "move_to_trash"),
+        ("tahuti", "cua_run_command"),
+        ("tahuti", "cua_type_text"),
+        ("sensei", "run"),
+        ("sensei", "click"),
+        ("sensei", "write_file"),
+        ("sensei", "get_cookies"),
+        ("brand_new_server", "anything"),
+    ]:
+        assert connections.needs_approval(server, tool), (server, tool)
+
+
+def test_read_only_tools_run_without_asking():
+    for server, tool in [
+        ("websearch", "scrape_page"),
+        ("email", "check_inbox"),
+        ("sensei", "tab_list"),
+        ("tahuti", "cua_screenshot"),
+    ]:
+        assert not connections.needs_approval(server, tool), (server, tool)
+
+
+def _fake_mcp(monkeypatch, approve):
+    calls = []
+    monkeypatch.setattr(
+        sensei_mcp_client,
+        "call_tool",
+        lambda s, t, a=None: calls.append((s, t)) or {"ok": True, "result": "done"},
+    )
+    asked = []
+    monkeypatch.setattr(
+        master_ai,
+        "confirm_mcp_call",
+        lambda s, t, a: asked.append((s, t)) or approve,
+    )
+    return calls, asked
+
+
+def test_declined_send_email_never_runs_and_model_is_told(monkeypatch):
+    calls, asked = _fake_mcp(monkeypatch, approve=False)
+    history = []
+    dispatch._run_mcp_call_spec('email send_email {"to": "x@y.z"}', history)
+    assert asked == [("email", "send_email")]
+    assert calls == []
+    assert "did not run" in history[-1]["content"]
+    assert "Do not report this step as done" in history[-1]["content"]
+
+
+def test_approved_call_runs(monkeypatch):
+    calls, _asked = _fake_mcp(monkeypatch, approve=True)
+    history = []
+    dispatch._run_mcp_call_spec('email send_email {"to": "x@y.z"}', history)
+    assert calls == [("email", "send_email")]
+
+
+def test_read_only_call_runs_without_asking(monkeypatch):
+    calls, asked = _fake_mcp(monkeypatch, approve=False)
+    dispatch._run_mcp_call_spec('websearch scrape_page {"url": "https://a.b"}', [])
+    assert asked == []
+    assert calls == [("websearch", "scrape_page")]
+
+
+def test_prompt_inventory_names_servers_and_the_call_syntax(monkeypatch):
+    monkeypatch.setattr(
+        sensei_mcp_client,
+        "list_servers",
+        lambda: {
+            "websearch": {"enabled": True, "tool_names": ["web_search", "scrape_page"]},
+            "off": {"enabled": False, "tool_names": ["x"]},
+        },
+    )
+    block = connections.prompt_inventory()
+    assert "websearch: web_search, scrape_page" in block
+    assert "MCP_CALL:" in block
+    assert "off:" not in block  # disabled servers aren't offered
+
+
+# ── Live report ─────────────────────────────────────────────────────────
+def test_report_marks_working_broken_and_unconfigured(monkeypatch):
+    monkeypatch.setattr(connections, "_mcp_probes", lambda: [])
+    monkeypatch.setattr(tinyfish_client, "has_key", lambda: False)
+
+    def boom(*a, **k):
+        raise TimeoutError("dead")
+
+    fake = types.SimpleNamespace(
+        KEYS={"serper": "k"},  # serper set; brave/gemini/firecrawl not
+        serper_search=lambda q, n: "• result",
+        brave_search=boom,
+        gemini_grounded_search=boom,
+        wikipedia_search=boom,  # configured-free engine that crashes
+        duckduckgo_search=lambda q, max_results: "",
+        firecrawl_fetch=lambda u: None,
+        _SENSEI_BRIDGE_URL="http://127.0.0.1:1",  # nothing listens
+        _chrome_running=lambda: False,
+    )
+    by_name = {c.name: c for c in connections.check_all(fake)}
+    assert by_name["Google (Serper)"].ok is True
+    assert by_name["Brave"].ok is None  # no key = not set up, not broken
+    assert by_name["Wikipedia"].ok is False  # crashed, reported, not raised
+    assert by_name["DuckDuckGo"].ok is False
+    assert by_name["Sensei bridge"].ok is False
+    assert by_name["Chrome"].ok is False
+    summary = connections.render(list(by_name.values()))[-1]
+    assert summary.startswith("1 working")
+
+
+# ── Reading a page ──────────────────────────────────────────────────────
+def test_fetch_page_failure_returns_none_not_error_text(monkeypatch):
+    monkeypatch.setattr(tinyfish_client, "has_key", lambda: True)
+    monkeypatch.setattr(
+        tinyfish_client,
+        "fetch_content",
+        lambda urls, **k: {"results": [], "errors": ["blocked"]},
+    )
+    monkeypatch.setattr(master_ai, "firecrawl_fetch", lambda u: None)
+    text, why = master_ai.fetch_page("https://example.com")
+    assert text is None
+    assert "TinyFish: blocked" in why
+
+
+def test_fetch_page_uses_tinyfish_text(monkeypatch):
+    monkeypatch.setattr(tinyfish_client, "has_key", lambda: True)
+    monkeypatch.setattr(
+        tinyfish_client,
+        "fetch_content",
+        lambda urls, **k: {"results": [{"title": "T", "text": "page body"}]},
+    )
+    text, source = master_ai.fetch_page("https://example.com")
+    assert source == "TinyFish" and "page body" in text
+
+
+def test_firecrawl_http_error_is_none(monkeypatch):
+    monkeypatch.setattr(master_ai, "load_keys", lambda: {"firecrawl": "fc-x"})
+
+    def gone(*a, **k):
+        raise urllib.error.HTTPError("u", 410, "Gone", {}, None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", gone)
+    assert master_ai.firecrawl_fetch("https://example.com") is None
+    assert "410" in master_ai._LAST_FETCH_ERROR
+
+
+# ── Keys ────────────────────────────────────────────────────────────────
+def test_serper_and_brave_lines_are_read_from_the_keys_file():
+    keys = keychain_kv.parse_kv_keys(
+        "SERPER_API_KEY=a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0\n"
+        "BRAVE_API_KEY=BSAx9y8z7w6v5u4t3s2r1q0p9o8n7m6\n"
+    )
+    assert keys.get("serper") and keys.get("brave")
+
+
+# ── Browser ─────────────────────────────────────────────────────────────
+def test_browser_action_refuses_fast_when_chrome_is_closed(monkeypatch):
+    monkeypatch.setattr(master_ai, "_chrome_running", lambda: False)
+
+    def must_not_queue(*a, **k):
+        raise AssertionError("queued an action with Chrome closed")
+
+    monkeypatch.setattr(urllib.request, "urlopen", must_not_queue)
+    res = master_ai._dispatch_browser_action("BROWSER_NAV", "https://a.b", "")
+    assert not master_ai._action_ok(res)

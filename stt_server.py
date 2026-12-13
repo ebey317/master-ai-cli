@@ -4759,8 +4759,12 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
                 if _here not in _sys.path:
                     _sys.path.insert(0, _here)
                 import master_ai as _m
-                markdown = _m.firecrawl_fetch(url)
-                self._json({'url': url, 'markdown': markdown}); return
+                # 2026-12-13: TinyFish first, Firecrawl second; a failure
+                # comes back as an error field, never as fake page text.
+                markdown, source = _m.fetch_page(url)
+                if markdown:
+                    self._json({'url': url, 'markdown': markdown, 'source': source}); return
+                self._json({'url': url, 'markdown': None, 'error': source}, 502); return
             except Exception as e:
                 self._json({'error': str(e)}, 500); return
 
