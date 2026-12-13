@@ -151,6 +151,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import approval_queue
+import at_mentions
 import chat_history
 import code_colors
 import delete_guard
@@ -2180,7 +2181,7 @@ def _capture_screen() -> str | None:
     return None
 
 
-def _attach_text_file(path: Any, history: list) -> bool:
+def _attach_text_file(path: Any, history: list, hint: bool = True) -> bool:
     p = Path(os.path.expanduser(str(path))).expanduser()
     if not p.exists() or not p.is_file():
         print(f"  {R}attachment not found: {p}{X}")
@@ -2260,10 +2261,51 @@ def _attach_text_file(path: Any, history: list) -> bool:
     print(
         f"{G}      ✅  attached:{X} {p} {D}({size} bytes, {len(body)} chars{' clipped' if clipped else ''}){X}"
     )
-    print(
-        f"  {D}Ask your question now; Sensei will include this attachment in context.{X}"
-    )
+    if hint:
+        print(
+            f"  {D}Ask your question now; Sensei will include this attachment in context.{X}"
+        )
     return True
+
+
+def _expand_at_mentions(user_text: str, history: list) -> list:
+    """2026-12-13: @file mentions. Every existing @path in a plain
+    message attaches through the same path as `attach <file>` — same
+    READ fence, same document reader, same clipping — so "explain
+    @master_ai.py's routing" just works. @folders attach a listing.
+    @handles and email addresses that aren't files are left alone
+    (at_mentions.find only returns paths that exist on disk). Returns
+    the list of paths actually attached."""
+    try:
+        found = at_mentions.find(user_text)
+    except Exception:
+        return []
+    attached = []
+    for path in found:
+        if os.path.isdir(path):
+            _ok, _why = _read_path_ok(path)
+            if not _ok:
+                print(glyphs.tag("🚫", f"{R}READ fence: {path}{X}"))
+                print(f"  {D}reason: {_why}{X}")
+                continue
+            listing = at_mentions.folder_listing(path)
+            history.append(
+                {
+                    "role": "user",
+                    "content": (
+                        "[Attached folder listing]\n"
+                        f"--- {path} ---\n"
+                        f"{listing}\n\n"
+                        "Use this attachment as context for my next request."
+                    ),
+                }
+            )
+            attached.append(path)
+            print(glyphs.tag("📎", f"{D}folder listing attached: {path}{X}"))
+            continue
+        if _attach_text_file(path, history, hint=False):
+            attached.append(path)
+    return attached
 
 
 def _spawn_detached_new_pgroup(argv: Any) -> Any:
@@ -21385,6 +21427,13 @@ def main() -> None:
         # changes via an explicit `mode <name>` command again, same as
         # before this gate existed.
 
+        # ── @file mentions (2026-12-13): every existing @path in a plain
+        # message attaches through the same fence as `attach <file>`,
+        # BEFORE any mode gate, so plan/review/auto all see the file.
+        # The @token itself stays in the text — the model sees what was
+        # named, the attachment follows it in history. ──
+        _mentioned_paths = _expand_at_mentions(user_text, history)
+
         # ── Plan mode — reason first, then draft a plan ───────────────
         # Plan mode is a reasoning assistant, not a command prompter.
         # The model may:
@@ -21423,6 +21472,7 @@ def main() -> None:
             or bool(_cache_words & ALTER_WORDS)
             or globals().get("MODE", "plan") in ("plan", "review", "auto")
             or bool(image_path)
+            or bool(_mentioned_paths)
         )
         cached = None if _skip_exact_cache else cache_lookup(user_text)
         if cached:

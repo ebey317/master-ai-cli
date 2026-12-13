@@ -270,6 +270,22 @@ class SlashCommandCompleter(Completer):
     """
 
     def get_completions(self, document, complete_event):
+        # ── @file mentions (2026-12-13): typing "@" mid-message pops up
+        # file and folder names, folders with a trailing '/'. Only the
+        # @token completes — email addresses and @handles that aren't
+        # files never match, and plain typing falls through to the slash
+        # palette untouched. ──
+        word = document.get_word_before_cursor(WORD=True)
+        if word.startswith("@"):
+            import at_mentions
+
+            for shown in at_mentions.complete(word[1:]):
+                yield Completion(
+                    shown,
+                    start_position=-len(word[1:]),
+                    display=shown,
+                )
+            return
         text = document.text_before_cursor
         if "\n" in text or not _menu_prefix(text):
             return
