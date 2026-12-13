@@ -7940,11 +7940,15 @@ def _race_first_answer(
     futures = {}
     started = {}
     try:
-        fut = _CLOUD_CALL_EXECUTOR.submit(_lane_reply, primary_fn, messages)
+        fut = _CLOUD_CALL_EXECUTOR.submit(
+            _lane_reply, _recording_slug(primary_fn, primary_lane), messages
+        )
         futures[fut] = (primary_lane, True)
         started[fut] = time.time()
         for lane, fn in list(backups or []):
-            f2 = _CLOUD_CALL_EXECUTOR.submit(_lane_reply, fn, messages)
+            f2 = _CLOUD_CALL_EXECUTOR.submit(
+                _lane_reply, _recording_slug(fn, lane), messages
+            )
             futures[f2] = (lane, False)
             started[f2] = time.time()
     except Exception as e:
@@ -8237,6 +8241,18 @@ def _notice_pinned_falling_back(provider: Any, order: Any) -> None:
 
 
 _LAST_CLOUD_SLUG = ""
+# 2026-12-13: Elijah — "if it answers with the backup, I need the model name
+# as well. Not just ollama-cloud, not just nvidia, not just openrouter."
+# _LAST_CLOUD_SLUG is one shared slot, and the backup race runs several
+# lanes on worker threads at once, so whichever thread wrote LAST won — the
+# notice printed a bare "ollama-cloud" (race path passed no slug at all) and
+# the reply header could name the losing pin. Each worker thread now keeps
+# its own slug, and every lane's last real model id is filed under the lane.
+_SLUG_TLS = threading.local()
+_LANE_SLUGS: dict[str, str] = {}
+# The model that answered for the pin, while a backup is standing in.
+# Empty whenever the pinned model answered itself. Read by the status bar.
+_BACKUP_ANSWERED = ""
 
 
 def _remember_cloud_slug(fn: Any) -> Any:
@@ -8248,9 +8264,41 @@ def _remember_cloud_slug(fn: Any) -> Any:
     @functools.wraps(fn)
     def inner(messages: Any, model: Any = None, *a: Any, **kw: Any) -> Any:
         globals()["_LAST_CLOUD_SLUG"] = str(model or "")
+        _SLUG_TLS.slug = str(model or "")
         return fn(messages, model, *a, **kw)
 
     return inner
+
+
+def _recording_slug(fn: Any, lane: Any) -> Any:
+    """Wrap a lane function so the model id it actually called is filed in
+    _LANE_SLUGS[lane]. Runs on the same worker thread as the call, so a
+    racing lane can't overwrite another lane's answer."""
+
+    def inner(*a: Any, **kw: Any) -> Any:
+        _SLUG_TLS.slug = ""
+        try:
+            return fn(*a, **kw)
+        finally:
+            slug = getattr(_SLUG_TLS, "slug", "")
+            if slug and lane:
+                _LANE_SLUGS[str(lane)] = slug
+
+    return inner
+
+
+def _lane_model_name(lane: Any) -> str:
+    """The real model id behind a lane name: what it last called, else the
+    model spelled in the lane itself ("ollama::gpt-oss:120b", an OpenRouter
+    "vendor/model" id), else "" — never a guess."""
+    lane = str(lane or "")
+    if lane in _LANE_SLUGS:
+        return _LANE_SLUGS[lane]
+    if "::" in lane:
+        return lane.split("::", 1)[1]
+    if "/" in lane:
+        return lane
+    return ""
 
 
 for _n in (
@@ -8273,7 +8321,13 @@ def _notice_backup_answered(provider: Any, used_model: Any, slug: Any = None) ->
     """Session-visible: name the provider AND the model that answered."""
     try:
         if used_model:
-            which = f"{used_model} · {slug}" if slug else f"{used_model}"
+            slug = slug or _lane_model_name(used_model)
+            if slug and slug != str(used_model):
+                which = f"{used_model} · {slug}"
+            else:
+                which = f"{used_model}"
+            globals()["_BACKUP_ANSWERED"] = slug or str(used_model)
+            globals()["_LAST_CLOUD_SLUG"] = slug or ""
             print(glyphs.tag("→", f"{G}answering with backup:{X} {C}{which}{X}\n"))
         else:
             print(
@@ -8536,7 +8590,9 @@ def ask_cloud(messages: Any, provider: str = "opencode") -> Any:
                 globals()["_LAST_REASONING_ONLY"] = _reasoning_only
                 if _winner_lane != provider:
                     globals()["_LAST_MODEL"] = f"cloud/{_winner_lane}"
-                    _notice_backup_answered(provider, _winner_lane)
+                    _notice_backup_answered(
+                        provider, _winner_lane, _lane_model_name(_winner_lane)
+                    )
                 # Health is recorded PER LANE from what that lane actually
                 # did — a pin that lost the race must NOT be recorded as a
                 # success, or the next turn would trust it again.
@@ -8565,6 +8621,12 @@ def ask_cloud(messages: Any, provider: str = "opencode") -> Any:
     if r:
         _record(r, _winner_lane)
         globals()["_LAST_MODEL"] = f"cloud/{_winner_lane}"
+        if _winner_lane == provider:
+            # The model asked for answered itself: no stand-in to show.
+            globals()["_BACKUP_ANSWERED"] = ""
+            _own = _lane_model_name(provider)
+            if _own:
+                globals()["_LAST_CLOUD_SLUG"] = _own
         # 2026-09-07: continuation feature — Elijah: "make it max out at
         # that one, make it load up and start again... continue from
         # where it maxes out at." finish_reason=="length" means the model
@@ -8700,7 +8762,7 @@ def ask_cloud(messages: Any, provider: str = "opencode") -> Any:
         globals()["_LAST_CLOUD_SLUG"] = ""
         _t0 = time.time()
         r = _call_with_hard_timeout(
-            fn,
+            _recording_slug(fn, used_model),
             messages,
             cloud_provider=used_model,
             timeout=max(1.0, min(_CLOUD_HARD_TIMEOUT, _remaining)),
@@ -8725,7 +8787,7 @@ def ask_cloud(messages: Any, provider: str = "opencode") -> Any:
             # the confirmation.
             if _first_choice_failed:
                 _notice_backup_answered(
-                    provider, used_model, globals().get("_LAST_CLOUD_SLUG")
+                    provider, used_model, _lane_model_name(used_model)
                 )
             _mark_activity()
             return r
@@ -17361,6 +17423,17 @@ def draw_status_bar(history: Any | None = None) -> Any:
             ("model_pinned" if model_pinned else "model_auto", model_label),
         ]
     )
+    # 2026-12-13: while a backup is answering for the pin, say so in the bar
+    # with the backup's real model name — the pin alone made it look like
+    # grok-4.7 was answering when nemotron-3-super was.
+    _backup = globals().get("_BACKUP_ANSWERED") or ""
+    if model_pinned and _backup:
+        parts.append(
+            [
+                ("model_label", "BACKUP:"),
+                ("model_auto", _short_model_for_status(_backup)),
+            ]
+        )
     # 2026-10-22: /reasoning badge — only when it's not auto, so the bar
     # stays clean the rest of the time. Reuses the model style tags.
     _r_badge = _reasoning_level()
