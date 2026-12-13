@@ -98,6 +98,15 @@ def _reply_needs_operator_input(reply_text: str) -> bool:
     return False
 
 
+def bump_verify_attempt(host: Any) -> tuple[int, set[str]]:
+    """Count one more verify-on-stop nudge on the live host module and
+    return (attempt number, files edited this turn), read fresh from the
+    host rather than from per-turn snapshots."""
+    attempt = int(getattr(host, "_VERIFY_STOP_ATTEMPTS", 0)) + 1
+    host._VERIFY_STOP_ATTEMPTS = attempt
+    return attempt, set(getattr(host, "_TURN_EDITED_PATHS", set()))
+
+
 def _watchdog_maybe_auto_continue(reply_text: str) -> bool:
     """Called right after a normal turn finishes. Returns True if it
     queued an auto-continuation (via PENDING_USER_NOTE) instead of
@@ -3057,17 +3066,23 @@ def handle(
             # shape process_reply's own None-result signal already uses,
             # so the watermark/interrupt/repair logic below runs unchanged.
             _verify_nudge = _verify_on_stop_nudge()
-            _ma_mod._VERIFY_STOP_ATTEMPTS = _VERIFY_STOP_ATTEMPTS + 1
+            # 2026-12-13: read the LIVE counter and path set from master_ai.
+            # The names bound at the top of this function are snapshots taken
+            # once per turn, so incrementing from them always wrote 1 and the
+            # gate (which reads master_ai's value) never reached its cap --
+            # Sensei re-asked the same question for 36+ steps, showing
+            # "edited 0 file(s) ... attempt 0/2" each time.
+            _attempt, _live_paths = bump_verify_attempt(_ma_mod)
             print(
                 _pill(
                     "VERIFY",
-                    f"{D}edited {len(_TURN_EDITED_PATHS)} file(s), no verification run yet — "
-                    f"holding the close (attempt {_VERIFY_STOP_ATTEMPTS}/{_VERIFY_STOP_MAX_ATTEMPTS}){X}",
+                    f"{D}edited {len(_live_paths)} file(s), no verification run yet — "
+                    f"holding the close (attempt {_attempt}/{_VERIFY_STOP_MAX_ATTEMPTS}){X}",
                 )
             )
             log(
-                f"VERIFY_ON_STOP_NUDGE: attempt={_VERIFY_STOP_ATTEMPTS} "
-                f"paths={sorted(_TURN_EDITED_PATHS)[:5]}"
+                f"VERIFY_ON_STOP_NUDGE: attempt={_attempt} "
+                f"paths={sorted(_live_paths)[:5]}"
             )
             history.append({"role": "assistant", "content": reply})
             history.append({"role": "user", "content": _verify_nudge})
