@@ -340,6 +340,38 @@ def _idle_tip_sort_key(tip: str) -> tuple[str, str]:
 IDLE_TIPS = sorted(_IDLE_TIPS_RAW, key=_idle_tip_sort_key)
 
 
+def ctrl_c_action(
+    thinking: bool, selected: bool, typed: bool, armed_at: float, now: float
+) -> str:
+    """What one Ctrl+C press does: 'interrupt' | 'copy' | 'clear' | 'arm' | 'exit'.
+    Quitting takes two presses within 2 seconds on an empty box."""
+    if thinking:
+        return "interrupt"
+    if selected:
+        return "copy"
+    if typed:
+        return "clear"
+    return "exit" if 0 < now - armed_at <= 2.0 else "arm"
+
+
+def _copy_to_clipboard(text: str) -> bool:
+    """Put text on the desktop clipboard (X11 or Wayland). True on success."""
+    import subprocess
+
+    for cmd in (
+        ["xclip", "-selection", "clipboard"],
+        ["wl-copy"],
+        ["xsel", "-b", "-i"],
+    ):
+        if shutil.which(cmd[0]):
+            try:
+                subprocess.run(cmd, input=text.encode(), timeout=3, check=True)
+                return True
+            except Exception:
+                continue
+    return False
+
+
 def _term_size():
     return shutil.get_terminal_size((80, 24))
 
@@ -1610,6 +1642,41 @@ class SenseiApp:
                     "\n\033[33m  ⏹ Interrupt requested — stopping after the current step...\033[0m\n"
                 )
                 return
+            # 2026-12-12: Lijah — "control c for me doesn't work in my agent of
+            # empires." Idle Ctrl+C used to send "x" straight away: Sensei
+            # saved and quit with the deliberate-quit code, so the supervisor
+            # did not bring it back. Now it works like Claude Code:
+            #   selected text in the box -> copy it to the clipboard
+            #   text in the box          -> clear the box
+            #   empty box                -> "press Ctrl+C again to exit";
+            #                               only a second press within 2s quits
+            buf = self._input.buffer
+            sel = buf.document.selection_range() if buf.selection_state else None
+            now = time.monotonic()
+            action = ctrl_c_action(
+                False,
+                bool(sel and sel[1] > sel[0]),
+                bool(buf.text),
+                getattr(self, "_ctrl_c_armed_at", 0.0),
+                now,
+            )
+            if action == "copy" and sel:
+                text = buf.text[sel[0] : sel[1]]
+                buf.exit_selection()
+                if _copy_to_clipboard(text):
+                    self.write("\n\033[38;5;245m      📋  copied to clipboard\033[0m\n")
+                return
+            if action == "clear":
+                buf.reset()
+                self._ctrl_c_armed_at = 0.0
+                return
+            if action == "arm":
+                self._ctrl_c_armed_at = now
+                self.write(
+                    "\n\033[38;5;245m      ⏻  press Ctrl+C again to exit Sensei\033[0m\n"
+                )
+                return
+            self._ctrl_c_armed_at = 0.0
             if self._on_submit:
                 threading.Thread(
                     target=self._safe_dispatch,

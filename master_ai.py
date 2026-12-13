@@ -13676,6 +13676,17 @@ def _format_tool_result(kind: Any, cmd: Any, result: Any) -> Any:
     if len(output) > max_chars:
         omitted = len(output) - max_chars
         output = output[:max_chars].rstrip() + f"\n... [truncated {omitted} chars]"
+    # 2026-12-12: RUN commands run in a user-namespace sandbox, where files
+    # owned by root (or any other user) show as "nobody nogroup". Sensei read
+    # that literally and told Lijah his backup drive was "owned by nobody";
+    # it is owned by root. Say so whenever that pattern shows up.
+    if kind == "RUN" and re.search(r"\bnobody\s+nogroup\b", output):
+        output += (
+            "\n\n[Sensei note: RUN runs in a sandbox where files owned by root or "
+            "other users appear as 'nobody nogroup'. That is the sandbox, not the "
+            "real owner — the real owner is most likely root. Writes there can "
+            "also fail inside the sandbox even when they would work for the user.]"
+        )
     return f"[{kind} RESULT]\nCommand: {cmd}\nExit: {exit_code}\nOutput:\n{output}"
 
 
