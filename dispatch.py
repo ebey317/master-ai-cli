@@ -507,7 +507,10 @@ def _xml_tool_calls_to_directives(reply: str) -> Any:
             )
             if not name or not payload:
                 return ""
-            return f"{name}: {payload}"
+            # An unclosed call ends where the next one begins; keep each on
+            # its own line so two calls never fuse into one directive.
+            closed = re.search(r"</function\s*>\s*$", m.group(0), re.IGNORECASE)
+            return f"{name}: {payload}" + ("" if closed else "\n")
 
         reply = _XML_FUNCTION_RE.sub(_conv_fn, reply)
 

@@ -2431,13 +2431,21 @@ _XML_PARAM_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 
+# 2026-12-13, live (liquid/lfm-3-1.7b): small models write
+# `<function=SEARCH:> <parameter=query> text` — a colon after the name and
+# NO closing tags. The old patterns required </function> and </parameter>,
+# so the call printed as raw text and never ran ("that's not complete").
+# Both now allow the colon, and an unclosed tag runs to the next tag of the
+# same kind or the end of the reply.
 _XML_FUNCTION_RE = re.compile(
-    r"<function\s*=\s*([A-Za-z_][A-Za-z0-9_]*)\s*>(.*?)</function\s*>",
+    r"<function\s*=\s*([A-Za-z_][A-Za-z0-9_]*)\s*:?\s*>"
+    r"(.*?)(?:</function\s*>|(?=<function\s*=)|\Z)",
     re.IGNORECASE | re.DOTALL,
 )
 
 _XML_FUNCTION_PARAM_RE = re.compile(
-    r"<parameter\s*=\s*([A-Za-z_][A-Za-z0-9_]*)\s*>(.*?)</parameter\s*>",
+    r"<parameter\s*=\s*([A-Za-z_][A-Za-z0-9_]*)\s*:?\s*>"
+    r"(.*?)(?:</parameter\s*>|(?=<parameter\s*=)|(?=</function)|\Z)",
     re.IGNORECASE | re.DOTALL,
 )
 

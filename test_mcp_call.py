@@ -399,3 +399,48 @@ def test_command_that_ran_before_a_failure_stays_in_the_thread(monkeypatch):
     text = "\n".join(m["content"] for m in history)
     assert "[ALREADY RAN THIS TURN]" in text and "first" in text
     assert text.index("[ALREADY RAN THIS TURN]") < text.index("[TOOL FAILED]")
+
+
+# ── 2026-12-13 live (liquid/lfm-3-1.7b): `<function=SEARCH:> <parameter=query>
+# text` with a colon and no closing tags printed raw and never ran. ──
+@pytest.mark.parametrize(
+    "reply, expected",
+    [
+        (
+            "<function=SEARCH:> <parameter=query> Indianapolis IN 7 day forecast",
+            ["SEARCH: Indianapolis IN 7 day forecast"],
+        ),
+        (
+            "<function=SEARCH> <parameter=query>weather</parameter></function>",
+            ["SEARCH: weather"],
+        ),
+        (
+            "<function=run><parameter=command>ls -la</parameter>"
+            "<parameter=description>list</parameter></function>",
+            ["RUN: ls -la"],
+        ),
+        (
+            "<function=SEARCH:> <parameter=query> a\n<function=READ:> <parameter=path> /tmp/x",
+            ["SEARCH: a", "READ: /tmp/x"],
+        ),
+    ],
+)
+def test_xml_function_calls_with_colon_or_no_closing_tags(reply, expected):
+    import dispatch
+
+    out = dispatch._xml_tool_calls_to_directives(reply)
+    assert [line.strip() for line in out.splitlines() if line.strip()] == expected
+
+
+def test_unclosed_search_call_actually_runs_the_search(monkeypatch):
+    import master_ai
+
+    seen = []
+    monkeypatch.setattr(master_ai, "web_search", lambda q: seen.append(q) or "result")
+    history = []
+    master_ai.process_reply(
+        "<function=SEARCH:> <parameter=query> Indianapolis weather next week",
+        history,
+        continue_after_tools=True,
+    )
+    assert seen == ["Indianapolis weather next week"]
