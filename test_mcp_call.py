@@ -317,3 +317,25 @@ def test_a_failing_validation_result_is_not_treated_as_success(stub_catalog):
     for kind in ("RUN", "READ"):
         res = av.validate_action({"kind": kind, "target": "   "})
         assert res.ok is False, f"{kind} accepted a whitespace payload"
+
+
+def test_mcp_call_reply_is_not_called_a_fake_directive(stub_catalog, monkeypatch):
+    """2026-12-13, live: an MCP_CALL ran, then the fake-directive repair told
+    the model "'MCP_CALL:' is not a real directive here — nothing ran",
+    contradicting the real result. Drive the real reply handler."""
+    import master_ai
+
+    monkeypatch.setattr(master_ai, "confirm_mcp_call", lambda s, t, a: True)
+    history = []
+    master_ai.process_reply('MCP_CALL: stub echo {"text": "hi"}', history)
+    text = "\n".join(m["content"] for m in history)
+    assert "[MCP RESULT]" in text
+    assert "not a real directive" not in text
+
+
+def test_a_made_up_directive_still_gets_repaired():
+    import master_ai
+
+    history = []
+    master_ai.process_reply("GREP: def process_reply", history)
+    assert any("not a real directive" in m["content"] for m in history)

@@ -2252,6 +2252,24 @@ _DESTRUCTIVE_PATTERNS = (
     "gem uninstall",
     "cargo uninstall",
     "ollama rm ",  # don't auto-drop a model — user paid time to pull it
+    # package INSTALL from the internet — 2026-12-13, live: asked "is tahuti
+    # a legitimate agent harness?", Sensei auto-ran `pip install tahuti`
+    # (an unrelated stranger's PyPI package) with no card and no mention in
+    # its answer. Same name as Elijah's own project, so it shadowed
+    # `import tahuti` and broke his Tahuti. Installing someone else's code
+    # is a decision, not a step — it always pauses. Substring match, so
+    # `python3 -m pip install`, `uv pip install`, and an install buried in
+    # `a || pip install b` are all caught.
+    "pip install",
+    "pip3 install",
+    "pipx install",
+    "npm install -g",
+    "npm i -g",
+    "gem install",
+    "cargo install",
+    "go install",
+    "snap install",
+    "flatpak install",
     # overwriting redirections against real files (heuristic — `> /tmp/` is fine)
     "> /etc/",
     "> /usr/",

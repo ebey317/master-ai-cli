@@ -3130,21 +3130,36 @@ def process_reply(
         # right shape") — same idea, applied to a hallucinated ALLCAPS:
         # keyword instead of malformed XML.
         _fake_directive = re.match(r"^\s*([A-Z][A-Z_]{1,24}):\s*\S", reply.strip())
-        if _fake_directive and _fake_directive.group(1) not in {
-            "RUN",
-            "RUNTERM",
-            "READ",
-            "CREATE",
-            "EDIT",
-            "SEARCH",
-            "SUBAGENT",
-            "TASK_ADD",
-            "TASK_DONE",
-            "SEND_EMAIL",
-            "SEND_TELEGRAM",
-            "FBPOST",
-            "REMEMBER",
-        }:
+        # 2026-12-13, live: MCP_CALL ran (websearch/scrape_page) and then
+        # this check told the model "'MCP_CALL:' is not a real directive —
+        # nothing ran", contradicting the real result it had just got.
+        # Every directive the prompt teaches must be in this set; BROWSER_*
+        # is a family, matched by prefix.
+        if (
+            _fake_directive
+            and not _fake_directive.group(1).startswith("BROWSER_")
+            and _fake_directive.group(1)
+            not in {
+                "MCP_CALL",
+                "DELETE",
+                "DOWNLOAD",
+                "RUN_SKILL",
+                "NOTIFY",
+                "RUN",
+                "RUNTERM",
+                "READ",
+                "CREATE",
+                "EDIT",
+                "SEARCH",
+                "SUBAGENT",
+                "TASK_ADD",
+                "TASK_DONE",
+                "SEND_EMAIL",
+                "SEND_TELEGRAM",
+                "FBPOST",
+                "REMEMBER",
+            }
+        ):
             _bad_name = _fake_directive.group(1)
             print(
                 _ma()._pill(

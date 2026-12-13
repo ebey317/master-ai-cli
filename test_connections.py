@@ -318,3 +318,29 @@ def test_extension_that_cannot_reach_the_tab_falls_back_to_headless(monkeypatch)
     res = master_ai._dispatch_browser_action("BROWSER_NAV", "https://aol.com", "")
     assert master_ai._action_ok(res)
     assert res.data["via"] == "headless"
+
+
+# ── 2026-12-13 live: Sensei auto-ran `pip install tahuti` (a stranger's
+# PyPI package) with no approval; it shadowed Elijah's own `tahuti`. ──
+def test_installing_packages_always_needs_approval():
+    for cmd in (
+        "pip list | grep tahuti; tahuti-mcp --help || pip install tahuti --quiet",
+        "python3 -m pip install requests",
+        "pip3 install --user tahuti",
+        "uv pip install tahuti",
+        "pipx install tahuti",
+        "npm install -g some-cli",
+        "cargo install ripgrep",
+    ):
+        assert master_ai._is_destructive(cmd), cmd
+
+
+def test_harmless_commands_still_flow_in_auto():
+    for cmd in (
+        "pip list",
+        "pip show tahuti",
+        "npm test",
+        "ls ~/projects",
+        "pip --version",
+    ):
+        assert not master_ai._is_destructive(cmd), cmd
