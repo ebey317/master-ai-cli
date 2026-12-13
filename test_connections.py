@@ -344,3 +344,11 @@ def test_harmless_commands_still_flow_in_auto():
         "pip --version",
     ):
         assert not master_ai._is_destructive(cmd), cmd
+
+
+def test_sensei_is_told_tahuti_is_the_users_own_agent():
+    """The system prompt (generated output Sensei actually receives) must
+    say Tahuti is the user's project and never a PyPI install."""
+    text = connections.prompt_inventory()
+    assert "TAHUTI is the USER'S OWN agent" in text
+    assert "never install it" in text

@@ -339,3 +339,63 @@ def test_a_made_up_directive_still_gets_repaired():
     history = []
     master_ai.process_reply("GREP: def process_reply", history)
     assert any("not a real directive" in m["content"] for m in history)
+
+
+# ── 2026-12-13 live: `pip install tahuti` ran, then the next command was
+# blocked, and the install vanished from the thread and from the answer. ──
+def _fake_runs(monkeypatch, outcomes):
+    import master_ai
+
+    ran = []
+
+    def confirm_run(cmd):
+        ran.append(cmd)
+        ok, out = outcomes[cmd]
+        if ok == "blocked":
+            master_ai._record_blocked_action(
+                "run", cmd, "safeguard refused", "RUN-BLOCK"
+            )
+            return None
+        return master_ai.RunResult(out, ok=ok, exit_code=0 if ok else 1, command=cmd)
+
+    monkeypatch.setattr(master_ai, "confirm_run", confirm_run)
+    monkeypatch.setattr(master_ai, "_fire_on_blocked", lambda *a, **k: None)
+    return ran
+
+
+def test_command_that_ran_before_a_block_stays_in_the_thread(monkeypatch):
+    import master_ai
+
+    _fake_runs(
+        monkeypatch,
+        {
+            "pip install somepkg": (True, "Successfully installed somepkg"),
+            "somepkg --help": ("blocked", ""),
+        },
+    )
+    history = []
+    master_ai.process_reply(
+        "RUN: pip install somepkg\nRUN: somepkg --help",
+        history,
+        continue_after_tools=True,
+    )
+    text = "\n".join(m["content"] for m in history)
+    assert "[ALREADY RAN THIS TURN]" in text
+    assert "Successfully installed somepkg" in text
+    assert text.index("[ALREADY RAN THIS TURN]") < text.index("[TOOL BLOCKED]")
+
+
+def test_command_that_ran_before_a_failure_stays_in_the_thread(monkeypatch):
+    import master_ai
+
+    _fake_runs(
+        monkeypatch,
+        {"echo first": (True, "first"), "python3 build.py": (False, "")},
+    )
+    history = []
+    master_ai.process_reply(
+        "RUN: echo first\nRUN: python3 build.py", history, continue_after_tools=True
+    )
+    text = "\n".join(m["content"] for m in history)
+    assert "[ALREADY RAN THIS TURN]" in text and "first" in text
+    assert text.index("[ALREADY RAN THIS TURN]") < text.index("[TOOL FAILED]")

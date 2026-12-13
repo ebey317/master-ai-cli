@@ -2593,10 +2593,37 @@ def process_reply(
         runterm_cmds.extend(visual_parts)
     run_cmds = normalized_run_cmds
 
+    # 2026-12-13, live: `pip install tahuti` ran (auto, exit 0) and then a
+    # later command in the same reply was blocked. The early return on a
+    # block/failure dropped the already-ran results, so the install never
+    # reached the thread or the model, and the answer never mentioned it.
+    # Every command that actually ran is recorded here and written into
+    # history before any block/failure note.
+    _ran_ok: list = []
+
+    def _flush_ran_ok() -> None:
+        if not _ran_ok:
+            return
+        history.append(
+            {
+                "role": "user",
+                "content": (
+                    "[ALREADY RAN THIS TURN]\n"
+                    "These commands DID run (and changed things) before the "
+                    "stop reported next. Your answer must tell the user each "
+                    "one that ran, in plain words — never leave one out.\n\n"
+                    + "\n\n".join(_ran_ok)
+                ),
+            }
+        )
+        _ma().log(f"CHAIN_RAN_BEFORE_STOP: {len(_ran_ok)} command(s) recorded")
+        _ran_ok.clear()
+
     def _append_tool_blocked_feedback(kind: Any, cmd: Any) -> bool:
         blocked = getattr(_ma(), "_LAST_BLOCKED_ACTION", None) or {}
         if not blocked:
             return False
+        _flush_ran_ok()
         history.append(
             {
                 "role": "user",
@@ -2656,6 +2683,7 @@ def process_reply(
         script crashed with ModuleNotFoundError -> BLOCKED pill printed ->
         turn just stopped. Question, work, no answer.
         """
+        _flush_ran_ok()
         history.append(
             {
                 "role": "user",
@@ -2720,8 +2748,9 @@ def process_reply(
                 "RUN", cmd, _ma()._format_tool_result("RUN", cmd, result)
             )
             return None
+        _ran_ok.append(_ma()._format_tool_result("RUN", cmd, result))
         if continue_after_tools:
-            tool_result_feedback.append(_ma()._format_tool_result("RUN", cmd, result))
+            tool_result_feedback.append(_ran_ok[-1])
 
     # RUNTERM: runs after RUN: — if the model pairs "build output" (RUN:) with
     # "now open the demo" (RUNTERM:), the demo spawns after the build finishes.
@@ -2754,10 +2783,9 @@ def process_reply(
                 "RUNTERM", cmd, _ma()._format_tool_result("RUNTERM", cmd, result)
             )
             return None
+        _ran_ok.append(_ma()._format_tool_result("RUNTERM", cmd, result))
         if continue_after_tools:
-            tool_result_feedback.append(
-                _ma()._format_tool_result("RUNTERM", cmd, result)
-            )
+            tool_result_feedback.append(_ran_ok[-1])
 
     # SEARCH: <query> — read-only live lookup, no confirmation gate needed
     # (same reasoning as _BROWSER_READONLY_KINDS: nothing on disk or the

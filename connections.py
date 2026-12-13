@@ -336,4 +336,15 @@ def prompt_inventory() -> str:
         'scrape_page {"url": "https://..."}. '
         "The `sensei` server's browser tools drive the user's Chrome, so they "
         "only work while Chrome is open with the Sensei side panel.\n"
+        # 2026-12-13, live: asked about Tahuti, Sensei found an unrelated
+        # PyPI package of the same name, called it legit, installed it
+        # (shadowing the user's own `tahuti` and breaking it), then kept
+        # saying "tahuti is not installed" and downgraded mcp to suit it.
+        "TAHUTI is the USER'S OWN agent (their project, ~/projects/tahuti; "
+        "it runs from ~/ai-controller as the tahuti goal-runner service and "
+        "the `tahuti` tool server above). It is not a PyPI package: the "
+        "PyPI 'tahuti' is a stranger's unrelated student toolkit — never "
+        "install it, never `pip install` anything to 'fix' Tahuti, and "
+        "never judge Tahuti by web search results. To check Tahuti, use "
+        "its tool server or read its files.\n"
     )
