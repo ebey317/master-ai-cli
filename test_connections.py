@@ -255,3 +255,66 @@ def test_real_headless_browser_fills_clicks_and_reads_offline():
     assert headless_browser.run("BROWSER_READ", "h1")["text"] == "typed!"
     miss = headless_browser.run("BROWSER_READ", "#nope")
     assert "no element matches" in miss["error"]
+
+
+def _fake_proc(tmp_path, procs):
+    for pid, (comm, args) in enumerate(procs, start=100):
+        d = tmp_path / str(pid)
+        d.mkdir()
+        (d / "comm").write_text(comm + "\n")
+        (d / "cmdline").write_bytes(b"\0".join(a.encode() for a in args) + b"\0")
+    return str(tmp_path)
+
+
+def test_sensei_own_headless_chrome_is_not_desktop_chrome(tmp_path):
+    """Live bug 2026-12-13: our headless Chrome made Sensei think desktop
+    Chrome was open, so the next BROWSER_* step went to the extension."""
+    proc = _fake_proc(
+        tmp_path,
+        [
+            (
+                "chrome",
+                ["/opt/google/chrome/chrome", "--headless=new", "--user-data-dir=x"],
+            ),
+            ("chrome", ["/opt/google/chrome/chrome", "--type=renderer"]),
+            ("bash", ["bash"]),
+        ],
+    )
+    assert master_ai._chrome_running(proc) is False
+
+
+def test_desktop_chrome_counts(tmp_path):
+    proc = _fake_proc(tmp_path, [("chrome", ["/opt/google/chrome/chrome"])])
+    assert master_ai._chrome_running(proc) is True
+
+
+def test_extension_that_cannot_reach_the_tab_falls_back_to_headless(monkeypatch):
+    monkeypatch.setattr(master_ai, "_chrome_running", lambda: True)
+    monkeypatch.delenv("MASTER_AI_BROWSER", raising=False)
+    replies = iter(
+        [
+            b'{"action_id": "a1"}',
+            b'{"ok": true, "result": {"ok": false, "error": "content script unavailable"}}',
+        ]
+    )
+
+    class _R:
+        def __init__(self, body):
+            self.body = body
+
+        def read(self):
+            return self.body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: _R(next(replies)))
+    monkeypatch.setattr(
+        headless_browser, "run", lambda k, t, v: {"ok": True, "via": "headless"}
+    )
+    res = master_ai._dispatch_browser_action("BROWSER_NAV", "https://aol.com", "")
+    assert master_ai._action_ok(res)
+    assert res.data["via"] == "headless"

@@ -15432,18 +15432,32 @@ def _sensei_bridge_alive() -> bool:
 _CHROME_PROCESS_NAMES = ("chrome", "google-chrome", "chromium", "chromium-browser")
 
 
-def _chrome_running() -> bool:
+def _chrome_running(proc: str = "/proc") -> bool:
     """True when a desktop Chrome/Chromium process exists (the extension the
     BROWSER_* family drives lives inside it). Reads /proc directly: no
-    subprocess, and Sensei's own RUN sandbox can't skew it."""
+    subprocess, and Sensei's own RUN sandbox can't skew it.
+
+    2026-12-13, live: Sensei's OWN headless browser is a `chrome` process
+    too. Once BROWSER_NAV started it, this returned True, so the very next
+    directive (BROWSER_WAIT) was routed to the extension and timed out.
+    Headless processes (ours, Playwright MCP's, anyone's) have --headless
+    on their command line and never host the extension, so they don't
+    count."""
     try:
-        for pid in os.listdir("/proc"):
+        for pid in os.listdir(proc):
             if not pid.isdigit():
                 continue
             try:
-                with open(f"/proc/{pid}/comm") as f:
-                    if f.read().strip() in _CHROME_PROCESS_NAMES:
-                        return True
+                with open(f"{proc}/{pid}/comm") as f:
+                    if f.read().strip() not in _CHROME_PROCESS_NAMES:
+                        continue
+                with open(f"{proc}/{pid}/cmdline", "rb") as f:
+                    args = f.read().split(b"\0")
+                if any(a.startswith(b"--headless") for a in args):
+                    continue
+                if any(a.startswith(b"--type=") for a in args):
+                    continue  # renderer/GPU helper; judge the main process
+                return True
             except OSError:
                 continue
     except OSError:
@@ -15511,6 +15525,23 @@ def _dispatch_browser_action(
             if j.get("ok") and j.get("result") is not None:
                 result = j["result"]
                 ok = not (isinstance(result, dict) and result.get("error"))
+                # 2026-12-13, live: Chrome open but the extension can't
+                # reach the tab ("content script unavailable" on every
+                # step). The extension already finished the action as a
+                # failure, so nothing is left queued — safe to redo it
+                # headless instead of dead-ending the chain.
+                if not ok and "content script unavailable" in str(
+                    result.get("error", "")
+                ):
+                    import headless_browser
+
+                    data = headless_browser.run(kind, target, value)
+                    data["note"] = (
+                        "the Chrome extension couldn't reach the tab, so this "
+                        "ran in Sensei's headless browser"
+                    )
+                    log(f"BROWSER_HEADLESS_FALLBACK: {kind} ok={'error' not in data}")
+                    return _BrowserResult("error" not in data, data)
                 return _BrowserResult(ok, result)
         except Exception:
             pass

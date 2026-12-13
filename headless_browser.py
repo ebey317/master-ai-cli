@@ -110,12 +110,21 @@ class _Worker:
             if ctx is None:
                 PROFILE_DIR.mkdir(parents=True, exist_ok=True)
                 pw = sync_playwright().start()
-                ctx = pw.chromium.launch_persistent_context(
-                    str(PROFILE_DIR),
-                    channel="chrome",
-                    headless=True,
-                    viewport=VIEWPORT,
-                )
+                try:
+                    ctx = pw.chromium.launch_persistent_context(
+                        str(PROFILE_DIR),
+                        channel="chrome",
+                        headless=True,
+                        viewport=VIEWPORT,
+                    )
+                except Exception as e:
+                    # Another Sensei (a second aoe session) already holds
+                    # the shared profile -- Chrome allows one process per
+                    # profile. Use a private, throwaway one rather than fail.
+                    if "ProcessSingleton" not in str(e):
+                        raise
+                    browser = pw.chromium.launch(channel="chrome", headless=True)
+                    ctx = browser.new_context(viewport=VIEWPORT)
                 page = ctx.pages[0] if ctx.pages else ctx.new_page()
                 _watch_console(page)
             return page
