@@ -7872,6 +7872,23 @@ def _lane_known_fast(lane: Any) -> bool:
         return False
 
 
+def _hedge_enabled() -> bool:
+    """Racing a backup against a slow lane is OFF by default.
+
+    2026-12-13, Elijah: "fallback shouldn't be who answers first, it should
+    be dead key, maxed out key, session limit key." A pinned DeepSeek kept
+    losing races to a faster backup, so the model he chose never answered.
+    Fallback now happens only when the chosen lane actually FAILS (no reply:
+    dead/maxed key, usage or session limit, hard timeout). The race is still
+    here behind MASTER_AI_ENABLE_HEDGE=1 for anyone who wants speed-first."""
+    return os.environ.get("MASTER_AI_ENABLE_HEDGE", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
 def _lane_known_slow(lane: Any) -> bool:
     """A lane with a HISTORY of being slow or failing. An unknown lane is
     NOT slow — it is untried, and racing a backup against an untried lane
@@ -8614,7 +8631,7 @@ def ask_cloud(messages: Any, provider: str = "opencode") -> Any:
     _winner_lane = provider
     if not _cloud_allowed(provider):
         r = None
-    elif not _lane_known_slow(provider):
+    elif not _hedge_enabled() or not _lane_known_slow(provider):
         # Unknown or proven-fine lane: call it DIRECTLY. The operator picked
         # this model, and a request whose reply SHAPE matters (a multi-step
         # task that must emit a <PLAN> block) breaks when a different,
@@ -8764,6 +8781,12 @@ def ask_cloud(messages: Any, provider: str = "opencode") -> Any:
     # out loud. Pinned-only by design (see _pinned_fallback_notice) so
     # routine auto-routing doesn't spam the screen on every rotation.
     _first_choice_failed = not r
+    if _first_choice_failed:
+        # The first choice may have used the whole turn budget before it
+        # failed (it is waited on now, not raced). Give the backups their own
+        # budget, or the chain below would skip every one of them as
+        # "budget exhausted" and the turn would end with no answer at all.
+        _turn_deadline = time.time() + _CLOUD_TURN_BUDGET_S
     if _first_choice_failed and _pinned_fallback_notice(provider):
         _notice_pinned_falling_back(provider, _load_fallback_order())
     # ── end visible backup notice ─────────────────────────────────────
