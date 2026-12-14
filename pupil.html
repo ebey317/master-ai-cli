@@ -895,6 +895,36 @@
       .assistant-card .a-icon { grid-row: 1; }
       .assistant-card .a-name { align-self: center; }
     }
+  
+    /* ── 2026-12-14 steps ── */
+    .steps { max-width: 760px; margin: 2px auto 14px; width: 100%; font-size: 13px; color: var(--text3); }
+    .steps-sum { list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px 4px 7px; margin-left: -7px; border-radius: 8px; color: var(--text3); user-select: none; }
+    .steps-sum::-webkit-details-marker, .step > summary::-webkit-details-marker { display: none; }
+    .steps-sum::before { content: ""; width: 7px; height: 7px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform .15s ease; margin-right: 3px; opacity: .7; }
+    .steps[open] > .steps-sum::before { transform: rotate(45deg); }
+    .steps-sum:hover { background: var(--soft2); color: var(--text2); }
+    .steps-list { margin: 4px 0 0 4px; padding-left: 14px; border-left: 1px solid var(--line-subtle); display: flex; flex-direction: column; gap: 1px; }
+    .step > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 9px; padding: 5px 8px; border-radius: 8px; min-width: 0; }
+    .step > summary:hover { background: var(--soft2); }
+    .step.no-out > summary { cursor: default; }
+    .step.no-out > summary:hover { background: transparent; }
+    .step-ic { width: 15px; height: 15px; flex: none; fill: none; stroke: var(--text4); stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+    .step-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text2); }
+    .step-mark { flex: none; width: 14px; height: 14px; display: grid; place-items: center; }
+    .step[data-state="running"] .step-mark::before, .step[data-state="waiting"] .step-mark::before { content: ""; width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid var(--line); border-top-color: var(--text3); animation: cpspin .8s linear infinite; }
+    .step[data-state="waiting"] .step-mark::before { border-top-color: var(--plan); }
+    .step[data-state="done"] .step-mark::before { content: ""; width: 8px; height: 4px; border-left: 1.5px solid var(--auto); border-bottom: 1.5px solid var(--auto); transform: rotate(-45deg) translate(1px, -1px); }
+    .step[data-state="blocked"] .step-mark::before { content: "!"; font: 600 11px/1 var(--mono); color: var(--plan); }
+    .step[data-state="blocked"] .step-label { color: var(--text3); }
+    .step-body { padding: 2px 8px 8px 32px; }
+    .step-body pre { margin: 0; padding: 10px 12px; max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: 11.5px; line-height: 1.5; color: var(--text3); background: var(--panel); border: 1px solid var(--line-subtle); border-radius: 10px; }
+    .step-approve { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--text2); }
+    .step-approve span { margin-right: 4px; }
+    .step-approve button { font: inherit; font-size: 12.5px; padding: 5px 12px; border-radius: 8px; border: 1px solid var(--line); cursor: pointer; }
+    .step-approve .tool-card-approve { background: var(--text); border-color: var(--text); color: var(--bg); }
+    .step-approve .tool-card-decline { background: transparent; color: var(--text2); }
+    .step-approve button:disabled { opacity: .5; cursor: default; }
+    @media (prefers-reduced-motion: reduce) { .step-mark::before { animation: none !important; } }
   </style>
 </head>
 <body data-mode="plan">
@@ -1294,19 +1324,111 @@
       }
     }
 
-    function appendToolEcho(tag, body) {
-      const name = tag.replace(/_/g, " ").toLowerCase().replace(/^./, (c) => c.toUpperCase());
+    /* ── 2026-12-14 steps: one quiet look for tool calls, live and saved ──
+       A run of tool calls sits in one "steps" block (open while working,
+       folded to "Used N steps" when the answer lands). Each step reads as a
+       plain sentence with a status mark; its output is one click away. */
+    const STEP_ICON = {
+      run: '<path d="M2.5 3.5h11v9h-11z"/><path d="M5 7l2 1.5L5 10M8.5 10.5h2.5"/>',
+      file: '<path d="M4 1.8h5.2L12.5 5v8.2c0 .6-.5 1-1 1H4c-.6 0-1-.4-1-1V2.8c0-.6.4-1 1-1z"/><path d="M9 2v3.3h3.3"/>',
+      edit: '<path d="M10.8 2.6l2.6 2.6L6 12.6H3.4V10z"/>',
+      web: '<circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c1.7 1.7 2.5 3.7 2.5 6S9.7 12.3 8 14C6.3 12.3 5.5 10.3 5.5 8S6.3 3.7 8 2z"/>',
+      search: '<circle cx="7" cy="7" r="4.3"/><path d="M10.2 10.2l3.3 3.3"/>',
+      done: '<path d="M3.5 8.5l3 3 6-7"/>',
+      other: '<circle cx="8" cy="8" r="1.4"/><circle cx="3.5" cy="8" r="1.4"/><circle cx="12.5" cy="8" r="1.4"/>'
+    };
+    function stepIconFor(kind) {
+      const k = String(kind || "").toUpperCase();
+      if (k === "RUN" || k === "RUNTERM") return "run";
+      if (k === "READ") return "file";
+      if (k === "CREATE" || k === "EDIT") return "edit";
+      if (k === "SEARCH") return "search";
+      if (k === "DONE") return "done";
+      if (k.startsWith("BROWSER")) return "web";
+      return "other";
+    }
+    function stepGroup() {
+      const last = messages.lastElementChild;
+      if (last && last.classList.contains("steps") && !last.dataset.closed) return last;
+      const g = document.createElement("details");
+      g.className = "steps";
+      g.open = true;
+      g.innerHTML = '<summary class="steps-sum"><span class="steps-count"></span></summary><div class="steps-list"></div>';
+      messages.appendChild(g);
+      return g;
+    }
+    function stepGroupRefresh(g) {
+      if (!g) return;
+      const rows = g.querySelectorAll(".step");
+      const bad = g.querySelectorAll('.step[data-state="blocked"]').length;
+      const busy = g.querySelectorAll('.step[data-state="running"], .step[data-state="waiting"]').length;
+      const n = rows.length;
+      g.querySelector(".steps-count").textContent =
+        busy && !g.dataset.closed ? `Working · ${n} step${n === 1 ? "" : "s"}`
+             : `Used ${n} step${n === 1 ? "" : "s"}` + (bad ? ` · ${bad} didn't work` : "");
+    }
+    function stepClose(g) {
+      if (!g || g.dataset.closed) return;
+      g.dataset.closed = "1";
+      g.open = false;
+      stepGroupRefresh(g);
+    }
+    function stepCloseOpen() {
+      messages.querySelectorAll(".steps:not([data-closed])").forEach(stepClose);
+    }
+    function appendStep(kind, label, stepState = "running") {
+      const g = stepGroup();
       const row = document.createElement("details");
-      row.className = "tool-echo";
-      const summary = document.createElement("summary");
-      summary.textContent = name;
-      row.appendChild(summary);
-      if (body) {
-        const pre = document.createElement("pre");
-        pre.textContent = body.length > 4000 ? body.slice(0, 4000) + "\n…" : body;
-        row.appendChild(pre);
-      }
-      messages.appendChild(row);
+      row.className = "step";
+      row.dataset.state = stepState;
+      const sum = document.createElement("summary");
+      sum.innerHTML = `<svg class="step-ic" viewBox="0 0 16 16" aria-hidden="true">${STEP_ICON[stepIconFor(kind)]}</svg><span class="step-label"></span><span class="step-mark" aria-hidden="true"></span>`;
+      sum.querySelector(".step-label").textContent = label;
+      row.appendChild(sum);
+      const body = document.createElement("div");
+      body.className = "step-body";
+      row.appendChild(body);
+      g.querySelector(".steps-list").appendChild(row);
+      stepGroupRefresh(g);
+      messages.scrollTop = messages.scrollHeight;
+      return row;
+    }
+    function stepSetOutput(row, text) {
+      if (!row) return;
+      const body = row.querySelector(".step-body");
+      body.querySelector("pre")?.remove();
+      const t = String(text ?? "").trim();
+      if (!t) { row.classList.add("no-out"); return; }
+      row.classList.remove("no-out");
+      const pre = document.createElement("pre");
+      pre.textContent = t.length > 4000 ? t.slice(0, 4000) + "\n…" : t;
+      body.prepend(pre);
+    }
+    function stepSet(row, stepState, label) {
+      if (!row) return;
+      row.dataset.state = stepState;
+      if (label) row.querySelector(".step-label").textContent = label;
+      stepGroupRefresh(row.closest(".steps"));
+    }
+    // Readable output from whatever the server sent back.
+    function stepText(result) {
+      if (result == null) return "";
+      if (typeof result === "string") return result;
+      const r = result.envelope || result;
+      const pick = r.observed_text ?? r.output ?? r.stdout ?? r.result ?? r.message ?? r.error_message;
+      if (pick != null && typeof pick !== "object") return String(pick);
+      try { return JSON.stringify(r, null, 2); } catch { return String(r); }
+    }
+
+    function appendToolEcho(tag, body) {
+      // Saved chats: "[BROWSER_NAV RESULT] ..." / "[RUN OUTPUT] ..." etc.
+      const kind = tag.trim().split(/[\s_]+(?:RESULT|OUTPUT|ERROR|BLOCKED)\b/i)[0].replace(/\s+/g, "_").toUpperCase();
+      const words = tag.replace(/_/g, " ").toLowerCase().replace(/^./, (c) => c.toUpperCase());
+      const label = ACTION_VERB[kind] ? ACTION_VERB[kind] : words;
+      const firstLine = String(body || "").split("\n").find((l) => l.trim()) || "";
+      const failed = /\b(blocked|error|failed|timed out|traceback)\b/i.test(tag + " " + firstLine);
+      const row = appendStep(kind, firstLine && firstLine.length < 90 && kind !== "RUN" ? `${label}: ${firstLine}` : label, failed ? "blocked" : "done");
+      stepSetOutput(row, body);
     }
 
     async function openSession(file) {
@@ -1324,7 +1446,10 @@
           // show it as a quiet, collapsed tool row instead of his bubble.
           const tag = m.role === "user" && /^\s*\[([A-Za-z][A-Za-z_ ]{2,40})\]/.exec(m.content || "");
           if (tag) appendToolEcho(tag[1], (m.content || "").slice(tag[0].length).trim());
-          else appendMessage(m.role === "user" ? "user" : "assistant", m.content || "");
+          // A saved reply that was only commands has nothing to read; its
+          // steps row (right after it) already shows what ran.
+          else if (m.role !== "user" && !cleanReply(m.content)) continue;
+          else { stepCloseOpen(); appendMessage(m.role === "user" ? "user" : "assistant", m.content || ""); }
         }
         // Pupil-written sessions rebind this tab so replies continue the
         // same server-side thread. Sensei's own .chat files load read-only.
@@ -1338,6 +1463,9 @@
           state.sessionId = crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
           localStorage.setItem("pupil-session-id", state.sessionId);
         }
+        stepCloseOpen();
+        const firstAsk = msgs.find((m) => m.role === "user" && !/^\s*\[[A-Za-z][A-Za-z_ ]{2,40}\]/.test(m.content || ""));
+        if (firstAsk) $("#chatTitle").textContent = String(firstAsk.content).trim().split("\n")[0].slice(0, 80);
         state.activeSessionFile = file;
         appendMessage("system", data.format === "chat" && file.startsWith("pupil_")
           ? "Resumed this chat — new messages continue the same thread."
@@ -1370,16 +1498,28 @@
     function cleanReply(text) {
       // Agent directives belong in the progress panel, not in the answer.
       const kept = [], done = [];
+      let dropped = 0;
       let inFence = false;
-      for (const line of String(text || "").split("\n")) {
+      // 2026-12-14: some models wrap directives in <tool_call> tags and glue
+      // several onto one line ("<tool_call>RUN: ls<tool_call>RUN: cat x"),
+      // which showed up in the answer as a wall of commands. Put each on its
+      // own line so the directive filter below can drop it.
+      const DIRECTIVE_GLUE_RE = /\s+(?=(?:RUN|RUNTERM|READ|CREATE|EDIT|SEARCH|DONE|BROWSER_[A-Z_]+):\s)/g;
+      const lines = String(text || "")
+        .replace(/<\/?tool_call>/g, "\n")
+        .split("\n")
+        .flatMap((l) => DIRECTIVE_LINE_RE.test(l) ? l.split(DIRECTIVE_GLUE_RE) : [l]);
+      for (const line of lines) {
         if (/^\s*```/.test(line)) inFence = !inFence;
         const m = !inFence && line.match(DIRECTIVE_LINE_RE);
-        if (m) { if (m[1] === "DONE" && m[2].trim()) done.push(m[2].trim()); continue; }
+        if (m) { dropped++; if (m[1] === "DONE" && m[2].trim()) done.push(m[2].trim()); continue; }
         if (!inFence && /^\s*— server-dispatched output —\s*$/.test(line)) break;
         kept.push(line);
       }
       const body = kept.join("\n").trim();
-      return body || done.join("\n") || String(text || "").trim();
+      if (body || done.length) return body || done.join("\n");
+      // Only commands, no words for Lijah: say so instead of dumping them.
+      return dropped ? "" : String(text || "").trim();
     }
     const esc = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     function inlineMd(t) {
@@ -1464,7 +1604,7 @@
 
     /* AG-UI Phase 1: tool-call cards (see /agui/run's TOOL_CALL_* events) */
     /* ── Progress panel (Cowork-style): one step per action, live ── */
-    const ACTION_VERB = { RUN: "Run", RUNTERM: "Run in terminal", READ: "Read", CREATE: "Create", EDIT: "Edit", BROWSER_NAV: "Open", DONE: "Finished", SEARCH: "Search the web" };
+    const ACTION_VERB = { RUN: "Ran a command", RUNTERM: "Ran in terminal", READ: "Read", CREATE: "Created", EDIT: "Edited", BROWSER_NAV: "Opened", BROWSER_READ_PAGE: "Read the page", BROWSER_CLICK: "Clicked", BROWSER_FILL: "Filled in", BROWSER_WAIT: "Waited", BROWSER_SCREENSHOT: "Took a screenshot", DONE: "Finished", SEARCH: "Searched the web" };
     function describeAction(args) {
       const a = args || {};
       const verb = ACTION_VERB[a.kind] || a.kind || "Action";
@@ -1541,33 +1681,18 @@
     }
 
     function appendToolCallCard(name, args) {
-      const node = document.createElement("div");
-      node.className = "tool-card";
-      node.dataset.state = "running";
-      const nameEl = document.createElement("div");
-      nameEl.className = "tool-card-name";
-      nameEl.textContent = name || "action";
-      node.appendChild(nameEl);
-      if (args && Object.keys(args).length) {
-        const detail = document.createElement("div");
-        detail.className = "tool-card-detail";
-        detail.textContent = JSON.stringify(args);
-        node.appendChild(detail);
-      }
-      messages.appendChild(node);
-      messages.scrollTop = messages.scrollHeight;
+      const kind = (args && args.kind) || name || "";
+      const node = appendStep(kind, args ? describeAction(args) : (ACTION_VERB[String(name || "").toUpperCase()] || "Working"), "running");
       node._step = progressStep(args ? describeAction(args) : (name || "Action"));
       return node;
     }
 
     function updateToolCallCard(node, { result, blocked, reason } = {}) {
       if (!node) return;
-      node.dataset.state = blocked ? "blocked" : "done";
+      stepSet(node, blocked ? "blocked" : "done");
       progressSet(node._step, blocked ? "blocked" : "done");
-      const detail = document.createElement("div");
-      detail.className = "tool-card-detail";
-      detail.textContent = blocked ? (reason || "blocked") : JSON.stringify(result ?? null);
-      node.appendChild(detail);
+      stepSetOutput(node, blocked ? (reason || "Blocked") : stepText(result));
+      if (blocked) node.open = true;  // a failure should be seen without a click
       messages.scrollTop = messages.scrollHeight;
     }
 
@@ -1576,6 +1701,7 @@
        under the hood) instead of inventing a second one. */
     async function decideToolCall(node, actionId, action, verdict, buttonRow) {
       if (buttonRow) buttonRow.remove();
+      stepSet(node, "running");
       try {
         const res = await fetch("/extension/approve_action", {
           method: "POST",
@@ -1591,8 +1717,13 @@
 
     function addApprovalControls(node, actionId, action) {
       progressSet(node._step, "waiting", describeAction(action) + " — waiting for your OK");
+      stepSet(node, "waiting");
+      node.open = true;
       const row = document.createElement("div");
-      row.className = "tool-card-detail";
+      row.className = "step-approve";
+      const ask = document.createElement("span");
+      ask.textContent = "Allow this?";
+      row.appendChild(ask);
       const approve = document.createElement("button");
       approve.textContent = "Approve";
       approve.className = "tool-card-approve";
@@ -1607,9 +1738,11 @@
         approve.disabled = true; decline.disabled = true;
         decideToolCall(node, actionId, action, "reject", row);
       });
+      approve.textContent = "Allow";
+      decline.textContent = "Don't allow";
       row.appendChild(approve);
       row.appendChild(decline);
-      node.appendChild(row);
+      node.querySelector(".step-body").appendChild(row);
       messages.scrollTop = messages.scrollHeight;
     }
 
@@ -1703,6 +1836,7 @@
 
     async function sendChat(prompt) {
       sendButton.disabled = true;
+      stepCloseOpen();
       appendMessage("user", prompt);
       progressReset(prompt);
       const answerStep = progressStep("Working on it");
@@ -1732,11 +1866,9 @@
             case "TOOL_CALL_ARGS": {
               const node = toolCards.get(payload.toolCallId);
               if (node) {
-                const detail = document.createElement("div");
-                detail.className = "tool-card-detail";
-                detail.textContent = JSON.stringify(payload.args);
-                node.appendChild(detail);
                 let kind = (payload.args || {}).kind || "";
+                stepSet(node, "running", describeAction(payload.args));
+                node.querySelector(".step-ic").innerHTML = STEP_ICON[stepIconFor(kind)];
                 progressSet(node._step, "running", describeAction(payload.args));
                 if (kind === "CREATE" || kind === "EDIT") progressOutput((payload.args || {}).target || (payload.args || {}).path);
                 // 2026-12-13: the server already ran it (RUN, READ, SEARCH...)
@@ -1772,10 +1904,7 @@
                   dispatchArgs = { ...payload.args, kind: "RUN", target: "xdg-open " + quoted };
                 }
                 if (kind.startsWith("BROWSER_")) {
-                  const note = document.createElement("div");
-                  note.className = "tool-card-detail";
-                  note.textContent = "Not supported outside the Chrome extension yet.";
-                  node.appendChild(note);
+                  updateToolCallCard(node, { blocked: true, reason: "This browser step needs the Sensei extension; Pupil can only open links." });
                 } else {
                   // Pupil never actually executes actions[] itself -- the
                   // stream's own TOOL_CALL_RESULT that follows is always
@@ -1813,7 +1942,10 @@
           }
         }
         thinking.remove();
-        const replyNode = appendMessage("assistant", assistantText || "(empty reply)");
+        stepCloseOpen();
+        const replyNode = appendMessage("assistant",
+          cleanReply(assistantText) ? assistantText
+            : messages.querySelector(".steps:last-of-type") ? "Done — the steps above show what ran." : "(empty reply)");
         progressSet(answerStep, "done", "Answered");
         $("#progressList").appendChild(answerStep);  // last step, after the actions
         if (runInfo) {
@@ -1833,6 +1965,7 @@
         // dropped it, so don't blow away a real tool-call card here.
         if (!sawAnyEvent && messages.lastElementChild) messages.lastElementChild.remove();
         thinking.remove();
+        stepCloseOpen();
         appendMessage("system", `Chat failed: ${error.message}`);
         progressSet(answerStep, "blocked", "Failed: " + error.message);
         $("#progressList").appendChild(answerStep);
@@ -2282,7 +2415,7 @@
     // messages) keeps it right for send, resume, New Chat and Clear alike.
     const chatMain = $("#chatMain");
     const syncWelcome = () => chatMain.classList.toggle(
-      "has-convo", !!messages.querySelector(".message.user, .message.assistant, .tool-card"));
+      "has-convo", !!messages.querySelector(".message.user, .message.assistant, .steps"));
     new MutationObserver(syncWelcome).observe(messages, { childList: true });
     syncWelcome();
 
