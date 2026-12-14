@@ -246,3 +246,28 @@ def test_order_kept_when_run_comes_first_and_for_two_creates():
         ("CREATE", "/tmp/b.txt"),
         ("RUN", "cat /tmp/b.txt"),
     ]
+
+
+def test_marker_glued_to_create_line_keeps_the_body():
+    # Live 2026-12-14: an empty file named "make_slides.py <<<CONTENT".
+    reply = (
+        "CREATE: ~/Desktop/make_slides.py <<<CONTENT\n"
+        "import os\n"
+        "print('hi')\n"
+        ">>>CONTENT\n"
+        "RUN: python3 ~/Desktop/make_slides.py"
+    )
+    acts = stt_server._api_parse_actions(reply)
+    assert [a["kind"] for a in acts] == ["CREATE", "RUN"]
+    assert acts[0]["target"] == os.path.expanduser("~/Desktop/make_slides.py")
+    assert acts[0]["create_content"] == "import os\nprint('hi')"
+
+
+def test_marker_glued_to_edit_line_keeps_find_and_replace():
+    reply = (
+        "EDIT: /tmp/x.py <<<FIND\n"
+        "a = 1\nb = 2\n>>>FIND\n<<<REPLACE\na = 3\nb = 4\n>>>REPLACE"
+    )
+    acts = stt_server._api_parse_actions(reply)
+    assert len(acts) == 1 and acts[0]["kind"] == "EDIT"
+    assert acts[0]["target"] == "/tmp/x.py"

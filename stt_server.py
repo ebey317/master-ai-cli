@@ -2045,6 +2045,17 @@ def _api_parse_actions(reply, *, mode="plan", model="", source="", session_id=""
             lambda m, t=_tag: f"\n<<<{t}\n{m.group(1)}\n>>>{t}\n",
             reply,
         )
+    # (3b) an opening marker glued to the END of the directive line, with a
+    # multi-line body below ("CREATE: x.py <<<CONTENT\nimport os\n...").
+    # (3) only handles one-line bodies, so the path became "x.py <<<CONTENT"
+    # and the body was dropped: Pupil wrote an empty file literally named
+    # "make_slides.py <<<CONTENT", then ran a script that didn't exist
+    # (2026-12-14, the web-AI slide deck thread).
+    reply = re.sub(
+        r"(?im)^([ \t]*(?:CREATE|EDIT):[^\n]*?)[ \t]*(<<<(?:CONTENT|FIND))[ \t]*$",
+        r"\1\n\2",
+        reply,
+    )
     # (4) stray tool-call / think / command tags -> line breaks, so hybrids
     # like "<tool_call>EDIT: /path ..." wake up as normal directive lines
     # (found live: deepseek-r1, bugfix_script k2 -- the EDIT never parsed
