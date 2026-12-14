@@ -1768,6 +1768,39 @@ def _run_search_directives(m, reply):
     return out
 
 
+_USER_PROMPT_RE = re.compile(r"\[USER PROMPT\]\s*(.*?)(?:\s{2,}\[[A-Z][^\]]*\]|$)", re.S)
+
+
+def _operator_words(text):
+    """What the operator actually typed, out of an API-wrapped turn
+    ("[API REQUEST] ... [USER PROMPT] <words>  [Current task list ...]").
+    2026-12-13: reopened Pupil chats showed ~3,500 characters of lane
+    instructions as "You", and every Pupil chat was titled by filename."""
+    text = str(text or "")
+    m = _USER_PROMPT_RE.search(text)
+    if m and m.group(1).strip():
+        return m.group(1).strip()
+    if text.startswith("[API REQUEST]"):
+        return ""
+    return text.strip()
+
+
+def _chat_title(path, limit=60):
+    """First real thing the operator said in a .chat file, as a title."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if "] You: " not in line:
+                    continue
+                words = _operator_words(line.split("] You: ", 1)[1])
+                if words and not words.startswith("[") and not words.startswith("Continue automatically"):
+                    words = " ".join(words.split())
+                    return words if len(words) <= limit else words[: limit - 1].rstrip() + "…"
+    except OSError:
+        pass
+    return ""
+
+
 def _api_parse_actions(reply, *, mode="plan", model="", source="", session_id="", schedule_id="", page_context=None):
     actions = []
     seen = set()
@@ -3508,7 +3541,9 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
                             for line in fh:
                                 line = line.rstrip('\n')
                                 if '] You: ' in line:
-                                    msgs.append({'role': 'user', 'content': line.split('] You: ', 1)[1]})
+                                    _said = _operator_words(line.split('] You: ', 1)[1])
+                                    if _said:
+                                        msgs.append({'role': 'user', 'content': _said})
                                 elif '] AI: ' in line:
                                     msgs.append({'role': 'assistant', 'content': line.split('] AI: ', 1)[1]})
                         self._json({'file': safe_name, 'format': 'chat', 'messages': msgs}); return
@@ -3539,7 +3574,7 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
                         sessions.append({
                             'file': os.path.basename(chat_path),
                             'format': 'chat',
-                            'name': entry.get('preview') or os.path.basename(chat_path),
+                            'name': entry.get('preview') or _chat_title(chat_path) or os.path.basename(chat_path),
                             'date': entry.get('date', ''),
                             'preview': entry.get('preview', ''),
                             'ts': ts_ms,
