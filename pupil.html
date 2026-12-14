@@ -524,6 +524,87 @@
       .side-footer { display: none; }
       .main { min-height: 0; }
     }
+
+    /* ── 2026-12-13 Cowork upgrade: welcome + assistant cards + polish ──
+       Ideas taken from AionUi's feature list (assistants, cowork framing),
+       built natively here — plain CSS, follows the active belt theme. */
+    .welcome {
+      display: none; flex: 1; min-height: 0; overflow: auto;
+      padding: 40px 24px 16px; position: relative;
+      background:
+        radial-gradient(60% 50% at 50% 0%, color-mix(in srgb, var(--accent) 18%, transparent), transparent 70%),
+        radial-gradient(40% 40% at 85% 30%, color-mix(in srgb, var(--accent2) 10%, transparent), transparent 70%);
+    }
+    .chat-main:not(.has-convo) .welcome { display: block; }
+    .chat-main:not(.has-convo) #messages { display: none; }
+    .welcome-inner { max-width: 880px; margin: 0 auto; }
+    .welcome h1 {
+      margin: 0 0 6px; font-size: clamp(24px, 3.4vw, 34px); font-weight: 680; letter-spacing: -0.6px;
+      color: var(--text);
+    }
+    .welcome h1 .glow {
+      background: linear-gradient(90deg, var(--accent), var(--accent3));
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    .welcome .sub { margin: 0 0 22px; color: var(--text3); font-size: 14px; }
+    .assistant-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
+    .assistant-card {
+      display: flex; flex-direction: column; gap: 6px; text-align: left; cursor: pointer;
+      padding: 14px; border-radius: 14px; font: inherit; color: var(--text2);
+      border: 1px solid var(--line);
+      background: color-mix(in srgb, var(--surface) 70%, transparent);
+      backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+      transition: transform 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+    }
+    .assistant-card:hover, .assistant-card:focus-visible {
+      transform: translateY(-2px); outline: none;
+      border-color: color-mix(in srgb, var(--accent) 65%, var(--line));
+      box-shadow: 0 8px 24px -10px color-mix(in srgb, var(--accent) 55%, transparent);
+    }
+    .assistant-card .a-icon {
+      width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; font-size: 18px;
+      background: color-mix(in srgb, var(--accent) 16%, transparent);
+    }
+    .assistant-card .a-name { color: var(--text); font-weight: 620; font-size: 14px; }
+    .assistant-card .a-blurb { color: var(--text3); font-size: 12px; line-height: 1.45; }
+    @media (prefers-reduced-motion: reduce) { .assistant-card { transition: none; } .assistant-card:hover { transform: none; } }
+
+    /* Polish: rounder bubbles, accent rail on replies, glowing composer */
+    .message { border-radius: 14px; box-shadow: var(--shadow); }
+    .message.system { box-shadow: none; }
+    .message.assistant { border-left: 3px solid color-mix(in srgb, var(--accent) 70%, transparent); }
+    textarea { border-radius: 14px; }
+    textarea:focus { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+    .send-row button { border-radius: 10px; box-shadow: 0 6px 18px -8px var(--accent); }
+
+    /* Mobile: saved chats become a slide-out drawer (was crushed red dots) */
+    .chats-toggle { display: none; }
+    .drawer-backdrop { display: none; }
+    @media (max-width: 900px) {
+      .chats-toggle { display: inline-flex; }
+      .chat-body { position: relative; }
+      .chat-sessions {
+        position: absolute; z-index: 30; inset: 0 auto 0 0; width: min(300px, 84vw);
+        background: var(--panel); transform: translateX(-105%); transition: transform 180ms ease;
+        box-shadow: 8px 0 24px rgba(0,0,0,0.45);
+      }
+      .chat-body.drawer-open .chat-sessions { transform: none; }
+      .chat-sessions .s-name { display: block; }
+      .chat-sessions .s-meta { display: flex; }
+      .chat-sessions .sessions-head span { display: inline; }
+      .panel-head:has(#chatsToggle) h2 { display: none; }
+      .panel-head:has(#chatsToggle) > div { width: 100%; justify-content: space-between; }
+      .panel-head .ghost-btn { white-space: nowrap; }
+      .chat-sessions .session-row { padding: 10px 12px; }
+      .chat-sessions .session-row .s-dot { display: none; }
+      .sessions-head { justify-content: space-between; }
+      .chat-body.drawer-open .drawer-backdrop {
+        display: block; position: absolute; inset: 0; z-index: 25; background: var(--backdrop);
+      }
+      .welcome { padding: 22px 14px 10px; }
+      .assistant-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+      .assistant-card .a-blurb { display: none; }
+    }
   </style>
 </head>
 <body data-mode="plan">
@@ -595,6 +676,7 @@
         <div class="panel-head">
           <h2>Conversation</h2>
           <div>
+            <button type="button" class="ghost-btn chats-toggle" id="chatsToggle" aria-controls="sessionsList" aria-expanded="false">☰ Chats</button>
             <button type="button" class="ghost-btn" id="newChatButton" title="Start a fresh session">+ New Chat</button>
             <button type="button" class="ghost-btn" id="shortcutsButton">Shortcuts</button>
             <button type="button" class="ghost-btn" id="clearButton">Clear</button>
@@ -610,7 +692,15 @@
             <div class="session-row muted">Loading…</div>
           </div>
         </aside>
-        <div class="chat-main">
+        <div class="drawer-backdrop" id="drawerBackdrop"></div>
+        <div class="chat-main" id="chatMain">
+        <div class="welcome" id="welcome">
+          <div class="welcome-inner">
+            <h1>What are we <span class="glow">working on</span> today?</h1>
+            <p class="sub">Pick an assistant to start, or just type below. Sensei does the work on this machine; you stay in control.</p>
+            <div class="assistant-grid" id="assistantGrid" role="list"></div>
+          </div>
+        </div>
         <div id="messages" class="messages" tabindex="0" aria-live="polite">
           <div class="message system">Pupil is ready. Use the browser normally: right-click, Ctrl+C, Ctrl+V, Tab, Shift+Tab, touch selection, and scrolling are native. Type / for commands.</div>
         </div>
@@ -824,7 +914,9 @@
         // sidebar (pupil_plan-block-test-*, pupil_wedge-regression, and
         // *.state.json snapshots). Files on disk are never deleted — they
         // just shouldn't be a buyer's first impression.
-        const TEST_SESSION_RE = /(?:pupil_)?(?:plan-block-test|wedge-regression)[^/]*$|\.state\.json$/i;
+        // 2026-12-13: also hide GUI-eval/diagnostic runs (test-tb-*, plan-diag-*,
+        // tb-probe*, tb-smoke) — same rule: hidden from the list, never deleted.
+        const TEST_SESSION_RE = /(?:pupil_)?(?:plan-block-test|wedge-regression|test-tb|plan-diag|tb-probe|tb-smoke)[^/]*$|\.state\.json$/i;
         const sessions = all.filter((s) => !TEST_SESSION_RE.test(String(s.file || s.name || "")));
         const hiddenCount = all.length - sessions.length;
         if (!sessions.length) {
@@ -1503,6 +1595,62 @@
         appendMessage("system", `Mode change failed: ${error.message}`);
       }));
     });
+
+    /* ── 2026-12-13 Cowork upgrade: assistants, welcome, mobile drawer ── */
+    const ASSISTANTS = [
+      { icon: "🤝", name: "Cowork", blurb: "Hand Sensei a multi-step job on this machine.", prompt: "Cowork with me on this task, step by step, and show me each step: " },
+      { icon: "📝", name: "Word doc", blurb: "Letters, resumes, proposals as a real .docx.", prompt: "Write a Word document (.docx) for me: " },
+      { icon: "📊", name: "Spreadsheet", blurb: "Build or clean up an Excel / CSV file.", prompt: "Make an Excel spreadsheet (.xlsx) that " },
+      { icon: "🎞️", name: "Slides", blurb: "A pitch deck or presentation, ready to show.", prompt: "Make a slide deck (.pptx) about " },
+      { icon: "🔎", name: "Research", blurb: "Search the web and give me sources.", prompt: "Research this and give me a short answer with sources: " },
+      { icon: "💼", name: "Job hunt", blurb: "Fair-chance jobs, applications, follow-ups.", prompt: "Find fair-chance job openings near Indianapolis for " },
+      { icon: "🗂️", name: "Organize files", blurb: "Sort, rename, or clean up a folder.", prompt: "Organize this folder for me (show the plan before moving anything): " },
+      { icon: "⏰", name: "Schedule it", blurb: "Run something on a timer, 24/7.", prompt: "Schedule this to run automatically: " },
+      { icon: "🛠️", name: "Fix code", blurb: "Read, fix, and test code in a project.", prompt: "Read the code and fix this bug, then run the tests: " },
+      { icon: "🌐", name: "Browser task", blurb: "Open sites, fill forms, take screenshots.", prompt: "In the browser, " },
+    ];
+
+    function useAssistant(a) {
+      // Fill-and-wait: the card starts the sentence, you finish it and send.
+      // Sensei never acts on a half-written request (matters for files/browser).
+      promptBox.value = a.prompt;
+      promptBox.focus();
+      promptBox.setSelectionRange(promptBox.value.length, promptBox.value.length);
+    }
+
+    const assistantGrid = $("#assistantGrid");
+    for (const a of ASSISTANTS) {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "assistant-card";
+      card.setAttribute("role", "listitem");
+      card.innerHTML = `<span class="a-icon" aria-hidden="true"></span><span class="a-name"></span><span class="a-blurb"></span>`;
+      card.querySelector(".a-icon").textContent = a.icon;
+      card.querySelector(".a-name").textContent = a.name;
+      card.querySelector(".a-blurb").textContent = a.blurb;
+      card.addEventListener("click", () => useAssistant(a));
+      assistantGrid.appendChild(card);
+    }
+
+    // Welcome shows only until the conversation has real turns. Watching the
+    // message list (instead of patching every code path that adds or clears
+    // messages) keeps it right for send, resume, New Chat and Clear alike.
+    const chatMain = $("#chatMain");
+    const syncWelcome = () => chatMain.classList.toggle(
+      "has-convo", !!messages.querySelector(".message.user, .message.assistant, .tool-card"));
+    new MutationObserver(syncWelcome).observe(messages, { childList: true });
+    syncWelcome();
+
+    const chatBody = document.querySelector(".chat-body");
+    const chatsToggle = $("#chatsToggle");
+    const setDrawer = (open) => {
+      chatBody.classList.toggle("drawer-open", open);
+      chatsToggle.setAttribute("aria-expanded", String(open));
+    };
+    chatsToggle.addEventListener("click", () => setDrawer(!chatBody.classList.contains("drawer-open")));
+    $("#drawerBackdrop").addEventListener("click", () => setDrawer(false));
+    $("#sessionsList").addEventListener("click", (e) => { if (e.target.closest(".session-row:not(.muted)")) setDrawer(false); });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") setDrawer(false); });
 
     $("#clearButton").addEventListener("click", () => {
       messages.innerHTML = "";
