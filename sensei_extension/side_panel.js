@@ -488,7 +488,10 @@ async function _liveTab(tabId) {
   if (!Number.isFinite(tabId) || tabId <= 0 || !chrome.tabs?.get) return null;
   try {
     return (await chrome.tabs.get(tabId)) || null;
-  } catch (_err) {
+  } catch (err) {
+    // Usually "no tab with this id" (closed/crashed). Debug-level so a
+    // different cause (permission revoked, context invalidated) stays visible.
+    console.debug("[sessionTab] _liveTab(" + tabId + ") failed:", err?.message || err);
     return null;
   }
 }
@@ -520,8 +523,10 @@ async function sessionTab(action = null) {
         const pick = grouped.find((t) => t.active) || grouped[grouped.length - 1];
         if (pick?.id) return rememberSessionTab(pick);
       }
-    } catch (_err) {
+    } catch (err) {
       // Group was removed out from under us; fall through to the focus query.
+      // That fallback can grab the human's focused tab, so say why.
+      console.warn("[sessionTab] tab-group query failed, falling back to focused tab:", err?.message || err);
     }
   }
 
@@ -538,8 +543,9 @@ async function focusTabForCapture(tab) {
   if (!tab?.id || tab.active || !chrome.tabs?.update) return;
   try {
     await chrome.tabs.update(tab.id, { active: true });
-  } catch (_err) {
+  } catch (err) {
     // Tab may have closed between resolve and capture; nothing to raise.
+    console.debug("[sessionTab] focusTabForCapture failed to raise tab " + tab.id + ":", err?.message || err);
   }
 }
 
