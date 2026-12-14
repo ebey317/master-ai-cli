@@ -20,6 +20,7 @@ a stored :8080 config; this file has no such fallback, so it was silent.)
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -186,10 +187,38 @@ def _action_id_from_push(push_response):
     return None
 
 
+# 2026-12-14: standing rule -- the browser must keep working with no Chrome
+# extension. "auto" uses the extension while it is polling the bridge and the
+# extension-free CDP window (sensei_cdp) otherwise; "extension" / "cdp" force one.
+BROWSER_BACKEND = os.environ.get("SENSEI_BROWSER_BACKEND", "auto").lower()
+EXTENSION_FRESH_S = 10.0
+
+
+def _extension_listening():
+    r = _http("GET", "/extension/queue_state", timeout=1.0)
+    age = (r.get("json") or {}).get("extension_poll_age_s") if r.get("ok") else None
+    return age is not None and age <= EXTENSION_FRESH_S
+
+
+def _use_cdp(kind):
+    if BROWSER_BACKEND == "extension":
+        return False
+    import sensei_cdp
+
+    if kind not in sensei_cdp.SUPPORTED:
+        return False
+    return BROWSER_BACKEND == "cdp" or not _extension_listening()
+
+
 def _dispatch(kind, payload, session=DEFAULT_SESSION, wait=WAIT_SECONDS):
     """Push an action to the bridge and await the result. Returns a result
     dict shaped for the MCP content envelope."""
     _log(f"dispatch {kind} session={session}")
+    if _use_cdp(kind):
+        import sensei_cdp
+
+        _log(f"dispatch {kind} via cdp (extension not listening)")
+        return sensei_cdp.dispatch(kind, payload)
     if not _bridge_alive():
         return {
             "ok": False,
@@ -232,6 +261,7 @@ def tool_health(args):
     ollama = _ollama_alive()
     rep = {
         "ok": True,
+        "browser": "extension" if bridge and _extension_listening() else "cdp (no extension)",
         "bridge": bridge,
         "claf": claf,
         "ollama": ollama,
@@ -247,7 +277,9 @@ def tool_browse(args):
     url = str(args.get("url") or "").strip()
     if not url:
         url = DEFAULT_BROWSE_URL
-    if not url.startswith("http"):
+    # Only a bare host gets https:// -- "file://..." and "chrome://..." used
+    # to become "https://file://...", which no browser can open.
+    if not re.match(r"^[a-z][a-z0-9+.-]*:", url, re.I):
         url = "https://" + url
     out = _dispatch("BROWSER_NAV", {"target": url})
     text = f"navigate {url} -> {json.dumps(out)[:600]}"
@@ -423,6 +455,18 @@ def tool_screenshot(args):
 
     bridge = BRIDGE
     session = DEFAULT_SESSION
+
+    if _use_cdp("BROWSER_SCREENSHOT"):
+        import sensei_cdp
+
+        out = sensei_cdp.dispatch("BROWSER_SCREENSHOT", {})
+        data_url = (out.get("result") or {}).get("dataUrl", "")
+        if not out.get("ok") or "base64," not in data_url:
+            return {"content": [{"type": "text", "text": f"screenshot (cdp): {out.get('reason')}"}]}
+        tmp = tempfile.mktemp(suffix=".png", prefix="/tmp/sensei_")
+        with open(tmp, "wb") as f:
+            f.write(base64.b64decode(data_url.split("base64,", 1)[1]))
+        return {"content": [{"type": "text", "text": f"screenshot saved: {tmp}"}]}
 
     # 1. Queue the action directly via the bridge HTTP API
     payload = json.dumps(

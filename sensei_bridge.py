@@ -162,6 +162,12 @@ _sessions: dict[str, list[dict]] = {}
 # MCP server (or any external client) POSTs structured actions in;
 # the side panel polls and pops them; results land back via the existing
 # /extension/action_result audit endpoint. In-memory FIFO scoped by session_id.
+_last_extension_poll = 0.0  # time.time() of the extension's latest poll
+
+
+def _note_extension_poll() -> None:
+    global _last_extension_poll
+    _last_extension_poll = time.time()
 _queue_lock = threading.Lock()
 _action_queue: dict[str, list[dict]] = {}
 
@@ -990,8 +996,22 @@ class Handler(BaseHTTPRequestHandler):
                     per_session = {
                         sid: len(items) for sid, items in _action_queue.items()
                     }
+            # 2026-12-14: how long since the extension last asked for work.
+            # sensei_mcp_server uses it to pick the extension-free browser
+            # when nothing is listening (None = never polled since start).
+            age = (
+                round(time.time() - _last_extension_poll, 1)
+                if _last_extension_poll
+                else None
+            )
             return self._send_json(
-                200, {"ok": True, "queue_depth": per_session, "session_id": session_id}
+                200,
+                {
+                    "ok": True,
+                    "queue_depth": per_session,
+                    "session_id": session_id,
+                    "extension_poll_age_s": age,
+                },
             )
         # /extension/queue?session_id=... — pop + return pending actions for the session.
         # Side panel polls this on a short interval to pick up actions that MCP
@@ -1005,6 +1025,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/extension/queue") or self.path.startswith(
             "/extension/pending"
         ):
+            _note_extension_poll()
             qs = self.path.split("?", 1)
             session_id = "default"
             if len(qs) == 2:
