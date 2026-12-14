@@ -78,3 +78,36 @@ def test_hung_backup_does_not_starve_the_next_one(monkeypatch):
     )
     assert reply == "ollama answered"
     assert time.time() - start < 6
+
+
+# 4. The reply label must name the model that answered, not the one asked for.
+def test_label_names_the_backup_that_answered(monkeypatch):
+    monkeypatch.setattr(m, "_CLOUD_TURN_BUDGET_S", 6.0)
+    monkeypatch.setattr(m, "log", lambda *a, **k: None)
+    monkeypatch.setattr(
+        m, "_check_cloud_send_allowed", lambda: (True, ""), raising=False
+    )
+    monkeypatch.setattr(m, "_lane_rank", lambda order: list(order))
+    monkeypatch.setattr(m, "_lane_drop_dead", lambda order: list(order))
+    monkeypatch.setattr(m, "_lane_note", lambda *a, **k: None)
+    monkeypatch.setattr(m, "_load_fallback_order", lambda: ["ollama-cloud"])
+    monkeypatch.setattr(m, "_ask_opencode_go", lambda *a, **k: None)  # pin: 429
+    monkeypatch.setattr(m, "_ask_ollama_cloud", lambda *a, **k: "kimi answered")
+
+    m._LAST_CLOUD_SLUG = "deepseek-r1"  # left over from an earlier turn
+    stt_server._clear_answered_model(m)
+    assert (
+        m.ask_cloud([{"role": "user", "content": "hi"}], "opencode-go::deepseek-v4-pro")
+        == "kimi answered"
+    )
+    label = stt_server._answered_model(m, "deepseek-r1")
+    assert label not in ("deepseek-r1", "master-ai", "")
+    assert "deepseek-v4-pro" not in label  # the pin failed; it did not answer
+
+
+def test_label_falls_back_only_when_nothing_answered():
+    mod = types.SimpleNamespace(_LAST_CLOUD_SLUG="", _LAST_MODEL="")
+    assert stt_server._answered_model(mod, "groq") == "groq"
+    assert stt_server._answered_model(mod) == "master-ai"
+    mod._LAST_MODEL = "local/qwen2.5:7b"
+    assert stt_server._answered_model(mod, "groq") == "local/qwen2.5:7b"

@@ -163,6 +163,31 @@ def _saved_pin(module, fallback=None):
     return value
 
 
+def _clear_answered_model(module):
+    """Forget the last turn's model so a stale name can't label this turn."""
+    for name in ("_LAST_CLOUD_SLUG", "_LAST_MODEL"):
+        try:
+            setattr(module, name, "")
+        except Exception:
+            pass
+
+
+def _answered_model(module, fallback=""):
+    """The model that really answered this turn.
+
+    The server used to read `LAST_MODEL`, a name master_ai never sets (it
+    keeps `_LAST_MODEL`), so every reply was labelled with whatever Pupil
+    asked for, e.g. "deepseek-r1" while Kimi K3.1 Pro did the work
+    (2026-12-13). Prefer the exact cloud model id, then the lane, then the
+    fallback.
+    """
+    for name in ("_LAST_CLOUD_SLUG", "_LAST_MODEL"):
+        value = str(getattr(module, name, "") or "").strip()
+        if value:
+            return value
+    return fallback or "master-ai"
+
+
 def _get_api_master_ai_module(lane):
     lane = str(lane or "local").strip().lower() or "local"
     with _API_MASTER_AI_MODULES_LOCK:
@@ -2418,7 +2443,7 @@ def api_handle(payload):
 
         def collect_only(reply, history_ref, streamed=False, continue_after_tools=False):
             nonlocal captured_actions
-            model = getattr(_m, "LAST_MODEL", "") or requested_model or "master-ai"
+            model = _answered_model(_m, requested_model)
             captured_actions = _api_parse_actions(
                 reply or "",
                 mode=effective_mode,
@@ -2485,9 +2510,10 @@ def api_handle(payload):
                 _m.PINNED_MODEL = requested_model
             else:
                 _m.PINNED_MODEL = _saved_pin(_m, prev_pinned)
+            _clear_answered_model(_m)
             reply = _m.handle(api_user_text, history)
             route = getattr(_m, "LAST_ROUTE", "") or "local"
-            model = getattr(_m, "LAST_MODEL", "") or requested_model or "master-ai"
+            model = _answered_model(_m, requested_model)
             if not captured_actions:
                 captured_actions = _api_parse_actions(
                     reply or "",
