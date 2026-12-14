@@ -339,7 +339,33 @@
       margin-left: auto;
       background: var(--user-bubble); border-color: var(--user-border); color: var(--text);
     }
-    .message.assistant { background: var(--surface); }
+    .message.assistant { background: var(--surface); color: var(--text); white-space: normal; }
+    /* 2026-12-13 gold pass: formatted answers */
+    .md > :first-child { margin-top: 0; }
+    .md > :last-child { margin-bottom: 0; }
+    .md p { margin: 0 0 10px; }
+    .md h3, .md h4, .md h5 { margin: 14px 0 6px; font-size: 15px; font-weight: 650; color: var(--text); }
+    .md ul, .md ol { margin: 0 0 10px; padding-left: 22px; }
+    .md li { margin: 3px 0; }
+    .md li::marker { color: var(--accent2); }
+    .md strong { color: var(--text); font-weight: 650; }
+    .md a { color: var(--accent2); text-decoration: underline; text-underline-offset: 2px; }
+    .md code { font-family: var(--mono); font-size: 12.5px; padding: 1px 6px; border-radius: 6px; background: var(--soft2); border: 1px solid var(--line-subtle); }
+    .code-block { margin: 8px 0 12px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: color-mix(in srgb, var(--bg) 80%, black); }
+    .code-head { display: flex; justify-content: space-between; align-items: center; padding: 5px 10px; font-size: 11px; color: var(--text3); border-bottom: 1px solid var(--line-subtle); font-family: var(--mono); }
+    .code-block pre { margin: 0; padding: 10px 12px; overflow-x: auto; }
+    .code-block pre code { padding: 0; border: 0; background: none; white-space: pre; font-size: 12.5px; line-height: 1.5; }
+    .msg-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; min-height: 22px; }
+    .msg-meta { font-size: 11px; color: var(--text4); font-family: var(--mono); }
+    .copy-btn { font: inherit; font-size: 11px; padding: 2px 9px; border-radius: 7px; cursor: pointer; border: 1px solid var(--line); background: transparent; color: var(--text3); opacity: 0.55; transition: opacity .15s, color .15s; }
+    .message:hover .copy-btn, .code-block:hover .copy-btn, .copy-btn:focus-visible { opacity: 1; }
+    .copy-btn:hover { color: var(--text); }
+    .message.thinking { width: auto; display: inline-flex; gap: 5px; padding: 12px 16px; }
+    .message.thinking .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent2); animation: pdot 1.2s ease-in-out infinite; }
+    .message.thinking .dot:nth-child(2) { animation-delay: .15s; }
+    .message.thinking .dot:nth-child(3) { animation-delay: .3s; }
+    @keyframes pdot { 0%, 80%, 100% { opacity: .25; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-3px); } }
+    @media (prefers-reduced-motion: reduce) { .message.thinking .dot, .p-step[data-state="running"] .p-icon { animation: none; } }
     .message.system {
       width: 100%; background: transparent; border-color: transparent;
       color: var(--text4); font-size: 12px; font-family: var(--mono);
@@ -740,9 +766,9 @@
                 <option value="">Auto (router)</option>
               </select>
             </div>
-            <textarea id="prompt" name="prompt" autocomplete="off" placeholder="Ask Pupil anything. / for commands · Ctrl+Enter sends · Enter = newline"></textarea>
+            <textarea id="prompt" name="prompt" autocomplete="off" placeholder="Ask Master AI anything…  (/ for commands)"></textarea>
             <div class="send-row">
-              <span class="hint">Native web controls stay intact — this is a GUI, not a terminal.</span>
+              <span class="hint">Enter to send · Shift+Enter for a new line</span>
               <button type="submit" id="sendButton">Send</button>
             </div>
           </form>
@@ -959,7 +985,7 @@
         // just shouldn't be a buyer's first impression.
         // 2026-12-13: also hide GUI-eval/diagnostic runs (test-tb-*, plan-diag-*,
         // tb-probe*, tb-smoke) — same rule: hidden from the list, never deleted.
-        const TEST_SESSION_RE = /(?:pupil_)?(?:plan-block-test|wedge-regression|test-tb|plan-diag|tb-probe|tb-smoke|e2e-smoke)[^/]*$|\.state\.json$/i;
+        const TEST_SESSION_RE = /(?:pupil_)?(?:plan-block-test|wedge-regression|test-tb|plan-diag|tb-probe|tb-smoke|e2e-smoke|diag-)[^/]*$|\.state\.json$/i;
         const sessions = all.filter((s) => !TEST_SESSION_RE.test(String(s.file || s.name || "")));
         const hiddenCount = all.length - sessions.length;
         if (!sessions.length) {
@@ -1040,12 +1066,103 @@
     $("#sessionsRefresh").addEventListener("click", loadSessions);
 
     /* ── Messages ── */
+    /* ── 2026-12-13 gold pass: formatted answers ──
+       Safe by construction: every character is HTML-escaped BEFORE any
+       markdown is turned into tags, and links must be http(s). */
+    const DIRECTIVE_LINE_RE = /^\s*(?:\*\*)?(DONE|SEARCH|RUN|RUNTERM|READ|CREATE|EDIT|REMEMBER|PLAN|THINK|ASK|BROWSER_[A-Z_]+):(?:\*\*)?\s?(.*)$/;
+    function cleanReply(text) {
+      // Agent directives belong in the progress panel, not in the answer.
+      const kept = [], done = [];
+      let inFence = false;
+      for (const line of String(text || "").split("\n")) {
+        if (/^\s*```/.test(line)) inFence = !inFence;
+        const m = !inFence && line.match(DIRECTIVE_LINE_RE);
+        if (m) { if (m[1] === "DONE" && m[2].trim()) done.push(m[2].trim()); continue; }
+        if (!inFence && /^\s*— server-dispatched output —\s*$/.test(line)) break;
+        kept.push(line);
+      }
+      const body = kept.join("\n").trim();
+      return body || done.join("\n") || String(text || "").trim();
+    }
+    const esc = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    function inlineMd(t) {
+      return t
+        .replace(/`([^`\n]+)`/g, (_m, c) => `<code>${c}</code>`)
+        .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+        .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
+        .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+        .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
+    }
+    function renderMarkdown(src) {
+      const lines = esc(src).split("\n");
+      const out = [];
+      let list = null, para = [];
+      const flushPara = () => { if (para.length) { out.push(`<p>${inlineMd(para.join("<br>"))}</p>`); para = []; } };
+      const flushList = () => { if (list) { out.push(`<${list.tag}>${list.items.map((i) => `<li>${inlineMd(i)}</li>`).join("")}</${list.tag}>`); list = null; } };
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const fence = line.match(/^\s*```\s*([\w+-]*)\s*$/);
+        if (fence) {
+          flushPara(); flushList();
+          const code = [];
+          for (i++; i < lines.length && !/^\s*```\s*$/.test(lines[i]); i++) code.push(lines[i]);
+          out.push(`<div class="code-block"><div class="code-head"><span>${fence[1] || "code"}</span><button type="button" class="copy-btn" data-copy="code">Copy</button></div><pre><code>${code.join("\n")}</code></pre></div>`);
+          continue;
+        }
+        const h = line.match(/^(#{1,3})\s+(.+)$/);
+        if (h) { flushPara(); flushList(); out.push(`<h${h[1].length + 2}>${inlineMd(h[2])}</h${h[1].length + 2}>`); continue; }
+        const li = line.match(/^\s*(?:[-*•]|(\d+)[.)])\s+(.+)$/);
+        if (li) {
+          flushPara();
+          const tag = li[1] ? "ol" : "ul";
+          if (!list || list.tag !== tag) { flushList(); list = { tag, items: [] }; }
+          list.items.push(li[2]);
+          continue;
+        }
+        if (!line.trim()) { flushPara(); flushList(); continue; }
+        flushList(); para.push(line);
+      }
+      flushPara(); flushList();
+      return out.join("");
+    }
+    async function copyText(text, btn) {
+      try { await navigator.clipboard.writeText(text); }
+      catch (_e) {  // http:// on the tablet has no clipboard API
+        const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta);
+        ta.select(); document.execCommand("copy"); ta.remove();
+      }
+      if (btn) { const was = btn.textContent; btn.textContent = "Copied"; setTimeout(() => { btn.textContent = was; }, 1200); }
+    }
+    messages.addEventListener("click", (e) => {
+      const btn = e.target.closest(".copy-btn");
+      if (!btn) return;
+      if (btn.dataset.copy === "code") copyText(btn.closest(".code-block").querySelector("code").textContent, btn);
+      else copyText(btn.closest(".message").dataset.raw || "", btn);
+    });
+
     function appendMessage(role, text) {
       const node = document.createElement("div");
       node.className = `message ${role}`;
-      node.textContent = text;
+      if (role === "assistant") {
+        const clean = cleanReply(text);
+        node.dataset.raw = clean;
+        node.innerHTML = `<div class="md">${renderMarkdown(clean)}</div>` +
+          '<div class="msg-foot"><span class="msg-meta"></span><button type="button" class="copy-btn" title="Copy answer">Copy</button></div>';
+      } else {
+        node.textContent = text;
+      }
       messages.appendChild(node);
       messages.scrollTop = messages.scrollHeight;
+      return node;
+    }
+    function appendThinking() {
+      const node = document.createElement("div");
+      node.className = "message assistant thinking";
+      node.setAttribute("aria-label", "Master AI is working");
+      node.innerHTML = '<span class="dot"></span><span class="dot"></span><span class="dot"></span>';
+      messages.appendChild(node);
+      messages.scrollTop = messages.scrollHeight;
+      return node;
     }
 
     /* AG-UI Phase 1: tool-call cards (see /agui/run's TOOL_CALL_* events) */
@@ -1251,7 +1368,7 @@
       appendMessage("user", prompt);
       progressReset(prompt);
       const answerStep = progressStep("Working on it");
-      appendMessage("system", "Pupil is waiting for Master AI...");
+      const thinking = appendThinking();
       const toolCards = new Map();
       let assistantText = "";
       let sawAnyEvent = false;
@@ -1268,7 +1385,8 @@
         const reader = res.body.getReader();
         for await (const evt of parseSseStream(reader)) {
           const payload = JSON.parse(evt.data);
-          if (!sawAnyEvent) { messages.lastElementChild.remove(); sawAnyEvent = true; }
+          sawAnyEvent = true;
+          if (thinking.isConnected) messages.appendChild(thinking);  // stay under the newest card
           switch (evt.name) {
             case "TOOL_CALL_START":
               toolCards.set(payload.toolCallId, appendToolCallCard(payload.toolCallName, null));
@@ -1354,12 +1472,18 @@
               throw new Error(payload.message || "chat failed");
           }
         }
-        if (!sawAnyEvent) messages.lastElementChild.remove();
-        appendMessage("assistant", assistantText || "(empty reply)");
+        thinking.remove();
+        const replyNode = appendMessage("assistant", assistantText || "(empty reply)");
         progressSet(answerStep, "done", "Answered");
         $("#progressList").appendChild(answerStep);  // last step, after the actions
         if (runInfo) {
-          appendMessage("system", `Route: ${runInfo.route || "unknown"} | Model: ${runInfo.model || "unknown"} | ${runInfo.latency_ms ?? 0} ms`);
+          // Who answered, small and under the answer (was a separate system line).
+          const secs = ((runInfo.latency_ms ?? 0) / 1000).toFixed(1);
+          const meta = replyNode.querySelector(".msg-meta");
+          if (meta) {
+            meta.textContent = `${String(runInfo.model || "unknown").replace(/^[a-z0-9-]+::/i, "")} · ${runInfo.route || "?"} · ${secs}s`;
+            meta.title = `Route: ${runInfo.route || "unknown"} | Model: ${runInfo.model || "unknown"} | ${runInfo.latency_ms ?? 0} ms`;
+          }
           if (runInfo.model) { state.lastAnswered = runInfo.model; renderModelBadge(); }
         }
         loadStatus();
@@ -1368,6 +1492,7 @@
         // streamed yet -- once a real event arrived, sawAnyEvent already
         // dropped it, so don't blow away a real tool-call card here.
         if (!sawAnyEvent && messages.lastElementChild) messages.lastElementChild.remove();
+        thinking.remove();
         appendMessage("system", `Chat failed: ${error.message}`);
         progressSet(answerStep, "blocked", "Failed: " + error.message);
         $("#progressList").appendChild(answerStep);
@@ -1457,7 +1582,9 @@
         if (event.key === "Enter" && !event.ctrlKey && !event.metaKey && slashItems[slashIdx] && slashItems[slashIdx].passthrough !== true) { event.preventDefault(); runSlash(slashIdx); return; }
         if (event.key === "Escape") { event.preventDefault(); slashPalette.classList.remove("open"); return; }
       }
-      if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+      // Enter sends, Shift+Enter is a new line -- the frontier-app standard.
+      // (Ctrl/Cmd+Enter still sends; IME composition is left alone.)
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
         form.requestSubmit();
       }
