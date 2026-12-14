@@ -119,6 +119,75 @@ def _load_api_master_ai_module(lane):
     return module
 
 
+def _deck_preview_file(pptx, n):
+    """The preview PNG for slide n of a deck_builder deck, or None.
+
+    Serves only <deck>_previews/slide-<n>.png next to a real .pptx inside the
+    home folder, so the route cannot be pointed at any other file.
+    """
+    from pathlib import Path
+
+    try:
+        n = int(n)
+        deck = Path(os.path.expanduser(str(pptx))).resolve()
+    except (TypeError, ValueError, OSError):
+        return None
+    home = Path.home().resolve()
+    if not 1 <= n <= 99 or deck.suffix.lower() != ".pptx" or home not in deck.parents:
+        return None
+    if not deck.is_file():
+        return None
+    png = (deck.parent / f"{deck.stem}_previews" / f"slide-{n}.png").resolve()
+    if png.parent.parent != deck.parent or not png.is_file():
+        return None
+    return png
+
+
+def _saved_pin(module, fallback=None):
+    """The model the operator has selected right now.
+
+    Each lane's copy of master_ai reads ~/.master_ai_active_model once, when
+    it is first loaded, and the model picker only rewrites the file. So a
+    lane loaded before a switch kept answering with the OLD model until the
+    server restarted (2026-12-13: the deep lane sent every turn to an
+    exhausted OpenCode Go model while the picker said NVIDIA). Read the file
+    on every request instead. Empty or "auto" means no pin (auto-router).
+    """
+    path = getattr(module, "ACTIVE_MODEL_FILE", None)
+    try:
+        value = path.read_text().strip() if path is not None and path.exists() else ""
+    except OSError:
+        return fallback
+    if value.lower() in ("", "cloud", "connected", "auto", "default"):
+        return None
+    return value
+
+
+def _clear_answered_model(module):
+    """Forget the last turn's model so a stale name can't label this turn."""
+    for name in ("_LAST_CLOUD_SLUG", "_LAST_MODEL"):
+        try:
+            setattr(module, name, "")
+        except Exception:
+            pass
+
+
+def _answered_model(module, fallback=""):
+    """The model that really answered this turn.
+
+    The server used to read `LAST_MODEL`, a name master_ai never sets (it
+    keeps `_LAST_MODEL`), so every reply was labelled with whatever Pupil
+    asked for, e.g. "deepseek-r1" while Kimi K3.1 Pro did the work
+    (2026-12-13). Prefer the exact cloud model id, then the lane, then the
+    fallback.
+    """
+    for name in ("_LAST_CLOUD_SLUG", "_LAST_MODEL"):
+        value = str(getattr(module, name, "") or "").strip()
+        if value:
+            return value
+    return fallback or "master-ai"
+
+
 def _get_api_master_ai_module(lane):
     lane = str(lane or "local").strip().lower() or "local"
     with _API_MASTER_AI_MODULES_LOCK:
@@ -399,7 +468,15 @@ def _health_payload():
 
 
 def _scripts_on_path():
-    here = os.path.dirname(os.path.abspath(__file__))
+    # realpath, not abspath: the service runs ~/scripts/stt_server.py, a
+    # symlink into this checkout, but ~/scripts also links 117 helper modules
+    # to the OLD master-branch checkout (master-ai-cli). Putting ~/scripts
+    # first made Pupil's server run this branch's master_ai.py on September's
+    # sensei_tables.py -- whose lane list has no ollama-cloud, so the backup
+    # chain dropped the one healthy lane (2026-12-13: "cloud providers are
+    # unavailable" while Ollama Cloud was 12/12 OK). The terminal Sensei
+    # already resolves here, because Python follows the script's symlink.
+    here = os.path.dirname(os.path.realpath(__file__))
     if here not in sys.path:
         sys.path.insert(0, here)
     return here
@@ -1742,6 +1819,65 @@ def _synthesize_5wh(action_kind, target, reply_text, page_url):
     return {"who": who, "what": what, "where": where, "why": why, "how": how}
 
 
+_SEARCH_LINE_RE = re.compile(r"(?m)^\s*(?:\*\*)?SEARCH:(?:\*\*)?\s*(.+?)\s*$")
+_MAX_SEARCHES_PER_TURN = 3
+
+
+def _run_search_directives(m, reply):
+    """(query, results) for each SEARCH: line in a reply, via the agent's
+    own web_search (TinyFish -> Gemini -> Wikipedia -> DuckDuckGo). Read
+    only, so it runs without a confirmation; capped at 3 per turn."""
+    out = []
+    found_lines = _SEARCH_LINE_RE.findall(reply or "")
+    # A model can glue two directives onto one line ("...IndianaSEARCH: ...").
+    queries = [part for line in found_lines for part in re.split(r"(?:\*\*)?SEARCH:(?:\*\*)?", line)]
+    for q in queries:
+        q = q.strip().strip("`\"'").strip()
+        if not q or any(q == done for done, _ in out):
+            continue
+        try:
+            found = m.web_search(q)
+        except Exception as e:  # a dead search must not kill the turn
+            found = f"Search unavailable: {type(e).__name__}: {e}"
+        out.append((q, str(found or "No results.")))
+        if len(out) >= _MAX_SEARCHES_PER_TURN:
+            break
+    return out
+
+
+_USER_PROMPT_RE = re.compile(r"\[USER PROMPT\]\s*(.*?)(?:\s{2,}\[[A-Z][^\]]*\]|$)", re.S)
+
+
+def _operator_words(text):
+    """What the operator actually typed, out of an API-wrapped turn
+    ("[API REQUEST] ... [USER PROMPT] <words>  [Current task list ...]").
+    2026-12-13: reopened Pupil chats showed ~3,500 characters of lane
+    instructions as "You", and every Pupil chat was titled by filename."""
+    text = str(text or "")
+    m = _USER_PROMPT_RE.search(text)
+    if m and m.group(1).strip():
+        return m.group(1).strip()
+    if text.startswith("[API REQUEST]"):
+        return ""
+    return text.strip()
+
+
+def _chat_title(path, limit=60):
+    """First real thing the operator said in a .chat file, as a title."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if "] You: " not in line:
+                    continue
+                words = _operator_words(line.split("] You: ", 1)[1])
+                if words and not words.startswith("[") and not words.startswith("Continue automatically"):
+                    words = " ".join(words.split())
+                    return words if len(words) <= limit else words[: limit - 1].rstrip() + "…"
+    except OSError:
+        pass
+    return ""
+
+
 def _api_parse_actions(reply, *, mode="plan", model="", source="", session_id="", schedule_id="", page_context=None):
     actions = []
     seen = set()
@@ -1794,7 +1930,14 @@ def _api_parse_actions(reply, *, mode="plan", model="", source="", session_id=""
             action["target"] = target
         if not kind or not target:
             return
-        key = (kind, target)
+        # File targets compare by real path: the typed parser expands "~"
+        # and the line fallback does not, so "~/x" and "/home/u/x" slipped
+        # past this check and CREATE ran twice -- the fallback copy with an
+        # EMPTY body, overwriting the file just written (2026-12-13).
+        if kind in ("CREATE", "EDIT", "READ"):
+            key = (kind, os.path.realpath(os.path.expanduser(target)))
+        else:
+            key = (kind, target)
         if key in seen:
             return
         seen.add(key)
@@ -1955,7 +2098,42 @@ def _api_parse_actions(reply, *, mode="plan", model="", source="", session_id=""
         )
         add(action)
 
-    return actions
+    return _in_reply_order(actions, reply)
+
+
+def _in_reply_order(actions, reply):
+    """Put actions back in the order the model wrote them.
+
+    typed_actions groups by kind (every single-line directive first, then the
+    CREATE/EDIT blocks), so "CREATE the outline, then RUN the builder" was
+    dispatched as RUN-then-CREATE and the builder ran on a file that did not
+    exist yet (2026-12-13). Each action is matched to the first unused reply
+    line that starts its directive and names its target; an action that
+    cannot be placed keeps its relative order after the placed ones.
+    """
+    lines = (reply or "").splitlines()
+    used = set()
+
+    def position(action):
+        kind = str(action.get("kind") or "").upper()
+        target = str(action.get("target") or "")
+        names = {target, os.path.basename(target)} - {""}
+        head = re.compile(rf"\b{re.escape(kind)}:", re.IGNORECASE)
+        for i, line in enumerate(lines):
+            if i in used or not head.search(line):
+                continue
+            if kind in ("CREATE", "EDIT"):
+                rest = os.path.expanduser(line.split(":", 1)[1].strip())
+                if os.path.basename(rest) not in names and rest not in names:
+                    continue
+            elif names and not any(n[:40] in line for n in names):
+                continue
+            used.add(i)
+            return i
+        return len(lines)
+
+    keyed = [(position(a), n, a) for n, a in enumerate(actions)]
+    return [a for _pos, _n, a in sorted(keyed, key=lambda t: (t[0], t[1]))]
 
 
 def _tool_find(payload):
@@ -2265,7 +2443,7 @@ def api_handle(payload):
 
         def collect_only(reply, history_ref, streamed=False, continue_after_tools=False):
             nonlocal captured_actions
-            model = getattr(_m, "LAST_MODEL", "") or requested_model or "master-ai"
+            model = _answered_model(_m, requested_model)
             captured_actions = _api_parse_actions(
                 reply or "",
                 mode=effective_mode,
@@ -2330,9 +2508,12 @@ def api_handle(payload):
                 _m.MODE = mode_req
             if requested_model and requested_model != "master-ai":
                 _m.PINNED_MODEL = requested_model
+            else:
+                _m.PINNED_MODEL = _saved_pin(_m, prev_pinned)
+            _clear_answered_model(_m)
             reply = _m.handle(api_user_text, history)
             route = getattr(_m, "LAST_ROUTE", "") or "local"
-            model = getattr(_m, "LAST_MODEL", "") or requested_model or "master-ai"
+            model = _answered_model(_m, requested_model)
             if not captured_actions:
                 captured_actions = _api_parse_actions(
                     reply or "",
@@ -2362,7 +2543,7 @@ def api_handle(payload):
                 # execution; the harness is the executor. Keep captured_actions as-is.
                 _server_out = []
                 _server_results = []
-            elif source == "chrome_extension" and effective_mode == "auto":
+            elif (source == "chrome_extension" or source == "pupil") and effective_mode == "auto":
                 _real = {n: o for n, o in patches}
                 for _name in ("confirm_run", "confirm_runterm", "confirm_create", "confirm_edit"):
                     if _name in _real:
@@ -2493,7 +2674,7 @@ def api_handle(payload):
                                     "error_message": "blocked or refused",
                                 })
                             else:
-                                _stdout = getattr(_r, "stdout", "") or ""
+                                _stdout = str(_r) if _r else ""
                                 _ok = getattr(_r, "ok", True)
                                 _verify_pending_clear(session_key, _target)
                                 _suffix = "" if _ok else " (exit nonzero)"
@@ -2693,6 +2874,21 @@ def api_handle(payload):
                             "error_code": "dispatcher_error",
                             "error_message": str(_e),
                         })
+                # 2026-12-13: SEARCH: is read-only and not a typed action, so
+                # it never reached the loop above -- Pupil showed the bare
+                # "SEARCH: weather tomorrow" as its whole answer. Run it here
+                # so the follow-up below answers from the results.
+                for _q, _found in _run_search_directives(_m, reply):
+                    _server_out.append(f"SEARCH {_q}:\n{_found}")
+                    _server_results.append({
+                        "kind": "SEARCH",
+                        "target": _q,
+                        "status": "success",
+                        "executed": True,
+                        "error_code": None,
+                        "error_message": None,
+                        "observed_text": str(_found)[:2000],
+                    })
                 if _server_out:
                     reply_with_results = (reply or "") + "\n\n— server-dispatched output —\n" + "\n\n".join(_server_out)
                     reply = reply_with_results
@@ -2700,7 +2896,7 @@ def api_handle(payload):
                         history[-1]["content"] = reply_with_results
                     _server_progressed = True
                     _has_run_read = any(
-                        str(_row.get("kind") or "").upper() in ("RUN", "READ")
+                        str(_row.get("kind") or "").upper() in ("RUN", "READ", "SEARCH")
                         for _row in _server_results
                     )
                     if route in ("cloud", "cloud_fast", "cloud_deep") and not _browser_only and _has_run_read:
@@ -2828,7 +3024,12 @@ def api_handle(payload):
                                     history[-1]["content"] = reply
                                 _server_results.extend(_synth_rows)
                             _browser_only = _synth_browser
-                captured_actions = _browser_only
+                # For Pupil source, include executed server results in the response
+                # since there's no browser extension to handle them separately.
+                if source == "pupil":
+                    captured_actions = _server_results + _browser_only
+                else:
+                    captured_actions = _browser_only
 
             try:
                 _m._LAST_BLOCKED_ACTION = {}
@@ -3439,6 +3640,24 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
             self._json({'skills': skills, 'count': len(skills)})
             return
 
+        # GET /deck-preview?path=<deck.pptx>&n=<slide> — the PNG deck_builder
+        # rendered for one slide, so Pupil can show a filmstrip in the chat.
+        if self.path.startswith('/deck-preview?'):
+            from urllib.parse import urlparse, parse_qs as _pqs
+            qs = _pqs(urlparse(self.path).query)
+            png = _deck_preview_file((qs.get('path') or [''])[0], (qs.get('n') or [''])[0])
+            if png is None:
+                self._json({'error': 'no such preview'}, status=404)
+                return
+            data = png.read_bytes()
+            self.send_response(200)
+            self.send_header('Content-Type', 'image/png')
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Cache-Control', 'no-cache')
+            self.end_headers()
+            self.wfile.write(data)
+            return
+
         # GET /sessions?file=<name> — Pupil IDE chat sidebar. No file param:
         # lists BOTH session formats — Sensei's flat-file .chat transcripts
         # (~/.master_ai_chats, same files `load session` in the TUI reads)
@@ -3462,7 +3681,9 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
                             for line in fh:
                                 line = line.rstrip('\n')
                                 if '] You: ' in line:
-                                    msgs.append({'role': 'user', 'content': line.split('] You: ', 1)[1]})
+                                    _said = _operator_words(line.split('] You: ', 1)[1])
+                                    if _said:
+                                        msgs.append({'role': 'user', 'content': _said})
                                 elif '] AI: ' in line:
                                     msgs.append({'role': 'assistant', 'content': line.split('] AI: ', 1)[1]})
                         self._json({'file': safe_name, 'format': 'chat', 'messages': msgs}); return
@@ -3493,7 +3714,7 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
                         sessions.append({
                             'file': os.path.basename(chat_path),
                             'format': 'chat',
-                            'name': entry.get('preview') or os.path.basename(chat_path),
+                            'name': entry.get('preview') or _chat_title(chat_path) or os.path.basename(chat_path),
                             'date': entry.get('date', ''),
                             'preview': entry.get('preview', ''),
                             'ts': ts_ms,
@@ -4759,8 +4980,12 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
                 if _here not in _sys.path:
                     _sys.path.insert(0, _here)
                 import master_ai as _m
-                markdown = _m.firecrawl_fetch(url)
-                self._json({'url': url, 'markdown': markdown}); return
+                # 2026-12-13: TinyFish first, Firecrawl second; a failure
+                # comes back as an error field, never as fake page text.
+                markdown, source = _m.fetch_page(url)
+                if markdown:
+                    self._json({'url': url, 'markdown': markdown, 'source': source}); return
+                self._json({'url': url, 'markdown': None, 'error': source}, 502); return
             except Exception as e:
                 self._json({'error': str(e)}, 500); return
 

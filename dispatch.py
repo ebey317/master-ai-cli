@@ -38,6 +38,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+import glyphs
+import todo_view
 from directive_xml_noise import strip_arg_xml_noise as _strip_arg_xml_noise
 from sensei_tables import (
     _ARG_XML_TAG_RE,
@@ -505,7 +507,10 @@ def _xml_tool_calls_to_directives(reply: str) -> Any:
             )
             if not name or not payload:
                 return ""
-            return f"{name}: {payload}"
+            # An unclosed call ends where the next one begins; keep each on
+            # its own line so two calls never fuse into one directive.
+            closed = re.search(r"</function\s*>\s*$", m.group(0), re.IGNORECASE)
+            return f"{name}: {payload}" + ("" if closed else "\n")
 
         reply = _XML_FUNCTION_RE.sub(_conv_fn, reply)
 
@@ -869,6 +874,26 @@ def _run_mcp_call_spec(spec: Any, history: list) -> None:
         args = _json.loads(parts[2].strip() or "{}") if len(parts) > 2 else {}
 
         print(f"\n🔌 {BOLD}MCP{X} {C}{server}{X} → {tool}")
+        # 2026-12-13: there was no approval step at all — the model could
+        # send/delete email or run a desktop shell command (tahuti
+        # cua_run_command) the moment it emitted the line. Read-only tools
+        # still run straight through; everything else asks first.
+        import connections as _conn
+
+        if _conn.needs_approval(server, tool) and not _ma().confirm_mcp_call(
+            server, tool, args
+        ):
+            history.append(
+                {
+                    "role": "user",
+                    "content": (
+                        f"[MCP BLOCKED] {server}/{tool} did not run: the user "
+                        "did not approve it. Do not report this step as done, "
+                        "and do not try the same thing another way."
+                    ),
+                }
+            )
+            return
         result = _mcp.call_tool(server, tool, args)
 
         if result.get("ok"):
@@ -1982,7 +2007,7 @@ def process_reply(
             # anything outside allowed roots get blocked + audited.
             _ok, _why = _ma()._read_path_ok(exp)
             if not _ok:
-                print(f"{R}  🚫 READ fence: {exp}{X}")
+                print(glyphs.tag("🚫", f"{R}READ fence: {exp}{X}"))
                 print(f"  {D}reason: {_why}{X}")
                 _ma()._audit("READ-FENCE-BLOCK", f"{exp} :: {_why}")
                 _ma()._record_blocked_action("read", exp, _why, "READ-FENCE-BLOCK")
@@ -1995,7 +2020,11 @@ def process_reply(
                 )
                 if _priv_reason:
                     _ma()._mark_turn_private(f"{_priv_reason}: {exp}")
-                    print(f"  {Y}🔒 Privacy: turn marked private ({_priv_reason}){X}")
+                    print(
+                        glyphs.tag(
+                            "🔒", f"{Y}Privacy: turn marked private ({_priv_reason}){X}"
+                        )
+                    )
                 if start_line is not None:
                     file_lines = full_text.splitlines()
                     selected = file_lines[start_line - 1 : end_line]
@@ -2008,7 +2037,7 @@ def process_reply(
                         f"--- {exp}:{start_line}-{end_line} ---\n{content}"
                     )
                     print(
-                        f"{C}  📄 Read: {Y}{exp}:{start_line}-{end_line}{C} ({len(content)} chars){X}"
+                        f"{C}      📄  Read: {Y}{exp}:{start_line}-{end_line}{C} ({len(content)} chars){X}"
                     )
                 else:
                     # 2026-09-11: For framework source files, allow a larger
@@ -2016,19 +2045,27 @@ def process_reply(
                     _read_cap = 64000 if _ma()._read_path_is_framework(exp) else 8000
                     content = full_text[:_read_cap]
                     injected_block.append(f"--- {exp} ---\n{content}")
-                    print(f"{C}  📄 Read: {Y}{exp}{C} ({len(content)} chars){X}")
+                    print(
+                        glyphs.tag(
+                            "📄", f"{C}Read: {Y}{exp}{C} ({len(content)} chars){X}"
+                        )
+                    )
             elif os.path.isdir(exp):
                 _priv_reason = _ma()._privacy_check_path_or_content(exp, "")
                 if _priv_reason:
                     _ma()._mark_turn_private(f"{_priv_reason}: {exp}")
-                    print(f"  {Y}🔒 Privacy: turn marked private ({_priv_reason}){X}")
+                    print(
+                        glyphs.tag(
+                            "🔒", f"{Y}Privacy: turn marked private ({_priv_reason}){X}"
+                        )
+                    )
                 listing = subprocess.run(
                     ["ls", "-la", exp], capture_output=True, text=True
                 ).stdout
                 injected_block.append(f"--- {exp} (directory) ---\n{listing}")
-                print(f"{C}  📁 Dir: {Y}{exp}{X}")
+                print(glyphs.tag("📁", f"{C}Dir: {Y}{exp}{X}"))
             else:
-                print(f"{R}  ❌ READ: not found: {exp}{X}")
+                print(glyphs.tag("❌", f"{R}READ: not found: {exp}{X}"))
                 failed_reads.append((exp, "not found"))
         if injected_block:
             content = "[File contents]\n" + "\n\n".join(injected_block)
@@ -2559,10 +2596,37 @@ def process_reply(
         runterm_cmds.extend(visual_parts)
     run_cmds = normalized_run_cmds
 
+    # 2026-12-13, live: `pip install tahuti` ran (auto, exit 0) and then a
+    # later command in the same reply was blocked. The early return on a
+    # block/failure dropped the already-ran results, so the install never
+    # reached the thread or the model, and the answer never mentioned it.
+    # Every command that actually ran is recorded here and written into
+    # history before any block/failure note.
+    _ran_ok: list = []
+
+    def _flush_ran_ok() -> None:
+        if not _ran_ok:
+            return
+        history.append(
+            {
+                "role": "user",
+                "content": (
+                    "[ALREADY RAN THIS TURN]\n"
+                    "These commands DID run (and changed things) before the "
+                    "stop reported next. Your answer must tell the user each "
+                    "one that ran, in plain words — never leave one out.\n\n"
+                    + "\n\n".join(_ran_ok)
+                ),
+            }
+        )
+        _ma().log(f"CHAIN_RAN_BEFORE_STOP: {len(_ran_ok)} command(s) recorded")
+        _ran_ok.clear()
+
     def _append_tool_blocked_feedback(kind: Any, cmd: Any) -> bool:
         blocked = getattr(_ma(), "_LAST_BLOCKED_ACTION", None) or {}
         if not blocked:
             return False
+        _flush_ran_ok()
         history.append(
             {
                 "role": "user",
@@ -2571,13 +2635,24 @@ def process_reply(
                     f"{kind} command was refused by Sensei before execution.\n"
                     f"Command: {blocked.get('command', cmd)}\n"
                     f"Reason: {blocked.get('reason', 'safeguard refused')}.\n"
-                    "Choose an already-installed alternative, propose a safer "
-                    "implementation, or ask for explicit user approval where "
-                    "appropriate. Do not assume the command succeeded.\n"
-                    "If there is a one-line lesson here (e.g. \"X isn't "
-                    'installed on this box, use Y"), emit a single '
-                    "`REMEMBER: <one-line lesson>` directive in your next "
-                    "reply so this doesn't repeat next turn."
+                    + (
+                        # 2026-12-12: a SAFETY block is not a missing tool. The
+                        # old advice ("choose an alternative") taught the model
+                        # to re-run a blocked delete as shutil.rmtree.
+                        "This was a SAFETY block. Do NOT run another command "
+                        "that does the same thing in a different way. Tell the "
+                        "user plainly what was blocked and why, and stop. Do "
+                        "not save a REMEMBER about getting around it. Do not "
+                        "assume the command succeeded."
+                        if "MISSING" not in str(blocked.get("audit_kind", ""))
+                        else "Choose an already-installed alternative, propose a "
+                        "safer implementation, or ask for explicit user approval "
+                        "where appropriate. Do not assume the command succeeded.\n"
+                        "If there is a one-line lesson here (e.g. \"X isn't "
+                        'installed on this box, use Y"), emit a single '
+                        "`REMEMBER: <one-line lesson>` directive in your next "
+                        "reply so this doesn't repeat next turn."
+                    )
                 ),
             }
         )
@@ -2611,6 +2686,7 @@ def process_reply(
         script crashed with ModuleNotFoundError -> BLOCKED pill printed ->
         turn just stopped. Question, work, no answer.
         """
+        _flush_ran_ok()
         history.append(
             {
                 "role": "user",
@@ -2639,6 +2715,16 @@ def process_reply(
                 cmd, result.exit_code
             ):
                 _ma().log(f"CHAIN_CONTINUE: informational nonzero exit on {cmd}")
+                continue
+            # Failing tests are a result the model must read and keep
+            # working from, not a crash that ends the turn.
+            if isinstance(result, _ma().RunResult) and _ma()._is_test_failures_result(
+                cmd, result.exit_code
+            ):
+                _ma().log(f"CHAIN_CONTINUE: test failures reported by {cmd}")
+                _ran_ok.append(_ma()._format_tool_result("RUN", cmd, result))
+                if continue_after_tools:
+                    tool_result_feedback.append(_ran_ok[-1])
                 continue
             # Feed safeguard-blocked directives back into history so the next
             # model turn sees the BLOCKED instead of hallucinating that the
@@ -2675,8 +2761,9 @@ def process_reply(
                 "RUN", cmd, _ma()._format_tool_result("RUN", cmd, result)
             )
             return None
+        _ran_ok.append(_ma()._format_tool_result("RUN", cmd, result))
         if continue_after_tools:
-            tool_result_feedback.append(_ma()._format_tool_result("RUN", cmd, result))
+            tool_result_feedback.append(_ran_ok[-1])
 
     # RUNTERM: runs after RUN: — if the model pairs "build output" (RUN:) with
     # "now open the demo" (RUNTERM:), the demo spawns after the build finishes.
@@ -2709,10 +2796,9 @@ def process_reply(
                 "RUNTERM", cmd, _ma()._format_tool_result("RUNTERM", cmd, result)
             )
             return None
+        _ran_ok.append(_ma()._format_tool_result("RUNTERM", cmd, result))
         if continue_after_tools:
-            tool_result_feedback.append(
-                _ma()._format_tool_result("RUNTERM", cmd, result)
-            )
+            tool_result_feedback.append(_ran_ok[-1])
 
     # SEARCH: <query> — read-only live lookup, no confirmation gate needed
     # (same reasoning as _BROWSER_READONLY_KINDS: nothing on disk or the
@@ -2738,6 +2824,8 @@ def process_reply(
     # manually is immediately visible to the model on its next turn.
     if task_add_texts or task_done_targets:
         _tasks = _ma().load_tasks()
+        if task_add_texts and todo_view.fresh_list(_tasks):
+            _tasks = []  # a finished list makes way for the new request's list
         _task_events = []
         for _t in task_add_texts:
             _t = _t.strip()
@@ -2774,9 +2862,7 @@ def process_reply(
         _ma().save_tasks(_tasks)
         _pending = [t["text"] for t in _tasks if not t.get("done")]
         _done_count = sum(1 for t in _tasks if t.get("done"))
-        print(
-            f"\n  {BC}[tasks: {_done_count}/{len(_tasks)} done, {len(_pending)} pending]{X}"
-        )
+        print("\n" + todo_view.render(_tasks))
         if continue_after_tools:
             summary = (
                 "[TASK LIST RESULT]\n"
@@ -3085,21 +3171,36 @@ def process_reply(
         # right shape") — same idea, applied to a hallucinated ALLCAPS:
         # keyword instead of malformed XML.
         _fake_directive = re.match(r"^\s*([A-Z][A-Z_]{1,24}):\s*\S", reply.strip())
-        if _fake_directive and _fake_directive.group(1) not in {
-            "RUN",
-            "RUNTERM",
-            "READ",
-            "CREATE",
-            "EDIT",
-            "SEARCH",
-            "SUBAGENT",
-            "TASK_ADD",
-            "TASK_DONE",
-            "SEND_EMAIL",
-            "SEND_TELEGRAM",
-            "FBPOST",
-            "REMEMBER",
-        }:
+        # 2026-12-13, live: MCP_CALL ran (websearch/scrape_page) and then
+        # this check told the model "'MCP_CALL:' is not a real directive —
+        # nothing ran", contradicting the real result it had just got.
+        # Every directive the prompt teaches must be in this set; BROWSER_*
+        # is a family, matched by prefix.
+        if (
+            _fake_directive
+            and not _fake_directive.group(1).startswith("BROWSER_")
+            and _fake_directive.group(1)
+            not in {
+                "MCP_CALL",
+                "DELETE",
+                "DOWNLOAD",
+                "RUN_SKILL",
+                "NOTIFY",
+                "RUN",
+                "RUNTERM",
+                "READ",
+                "CREATE",
+                "EDIT",
+                "SEARCH",
+                "SUBAGENT",
+                "TASK_ADD",
+                "TASK_DONE",
+                "SEND_EMAIL",
+                "SEND_TELEGRAM",
+                "FBPOST",
+                "REMEMBER",
+            }
+        ):
             _bad_name = _fake_directive.group(1)
             print(
                 _ma()._pill(

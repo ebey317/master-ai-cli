@@ -206,12 +206,17 @@ def test_run_mcp_call_spec_feeds_result_into_history():
     import sensei_mcp_client
 
     original = sensei_mcp_client.call_tool
+    original_confirm = master_ai.confirm_mcp_call
     sensei_mcp_client.call_tool = _Fake.call_tool
+    # "stub" isn't a known read-only tool, so the approval gate (2026-12-13)
+    # asks first; this test is about what happens once it's approved.
+    master_ai.confirm_mcp_call = lambda s, t, a: True
     try:
         history = []
         master_ai._run_mcp_call_spec('stub echo {"text": "hi"}', history)
     finally:
         sensei_mcp_client.call_tool = original
+        master_ai.confirm_mcp_call = original_confirm
 
     assert called == {"server": "stub", "tool": "echo", "args": {"text": "hi"}}
     assert any("[MCP RESULT]" in m["content"] for m in history)
@@ -227,12 +232,15 @@ def test_failed_call_tells_the_model_it_did_not_run():
         return {"ok": False, "result": None, "error": "server exploded"}
 
     original = sensei_mcp_client.call_tool
+    original_confirm = master_ai.confirm_mcp_call
     sensei_mcp_client.call_tool = _fail
+    master_ai.confirm_mcp_call = lambda s, t, a: True  # get past the gate
     try:
         history = []
         master_ai._run_mcp_call_spec("stub echo {}", history)
     finally:
         sensei_mcp_client.call_tool = original
+        master_ai.confirm_mcp_call = original_confirm
 
     assert history, "a failed call produced no feedback at all"
     text = history[-1]["content"]
@@ -309,3 +317,130 @@ def test_a_failing_validation_result_is_not_treated_as_success(stub_catalog):
     for kind in ("RUN", "READ"):
         res = av.validate_action({"kind": kind, "target": "   "})
         assert res.ok is False, f"{kind} accepted a whitespace payload"
+
+
+def test_mcp_call_reply_is_not_called_a_fake_directive(stub_catalog, monkeypatch):
+    """2026-12-13, live: an MCP_CALL ran, then the fake-directive repair told
+    the model "'MCP_CALL:' is not a real directive here — nothing ran",
+    contradicting the real result. Drive the real reply handler."""
+    import master_ai
+
+    monkeypatch.setattr(master_ai, "confirm_mcp_call", lambda s, t, a: True)
+    history = []
+    master_ai.process_reply('MCP_CALL: stub echo {"text": "hi"}', history)
+    text = "\n".join(m["content"] for m in history)
+    assert "[MCP RESULT]" in text
+    assert "not a real directive" not in text
+
+
+def test_a_made_up_directive_still_gets_repaired():
+    import master_ai
+
+    history = []
+    master_ai.process_reply("GREP: def process_reply", history)
+    assert any("not a real directive" in m["content"] for m in history)
+
+
+# ── 2026-12-13 live: `pip install tahuti` ran, then the next command was
+# blocked, and the install vanished from the thread and from the answer. ──
+def _fake_runs(monkeypatch, outcomes):
+    import master_ai
+
+    ran = []
+
+    def confirm_run(cmd):
+        ran.append(cmd)
+        ok, out = outcomes[cmd]
+        if ok == "blocked":
+            master_ai._record_blocked_action(
+                "run", cmd, "safeguard refused", "RUN-BLOCK"
+            )
+            return None
+        return master_ai.RunResult(out, ok=ok, exit_code=0 if ok else 1, command=cmd)
+
+    monkeypatch.setattr(master_ai, "confirm_run", confirm_run)
+    monkeypatch.setattr(master_ai, "_fire_on_blocked", lambda *a, **k: None)
+    return ran
+
+
+def test_command_that_ran_before_a_block_stays_in_the_thread(monkeypatch):
+    import master_ai
+
+    _fake_runs(
+        monkeypatch,
+        {
+            "pip install somepkg": (True, "Successfully installed somepkg"),
+            "somepkg --help": ("blocked", ""),
+        },
+    )
+    history = []
+    master_ai.process_reply(
+        "RUN: pip install somepkg\nRUN: somepkg --help",
+        history,
+        continue_after_tools=True,
+    )
+    text = "\n".join(m["content"] for m in history)
+    assert "[ALREADY RAN THIS TURN]" in text
+    assert "Successfully installed somepkg" in text
+    assert text.index("[ALREADY RAN THIS TURN]") < text.index("[TOOL BLOCKED]")
+
+
+def test_command_that_ran_before_a_failure_stays_in_the_thread(monkeypatch):
+    import master_ai
+
+    _fake_runs(
+        monkeypatch,
+        {"echo first": (True, "first"), "python3 build.py": (False, "")},
+    )
+    history = []
+    master_ai.process_reply(
+        "RUN: echo first\nRUN: python3 build.py", history, continue_after_tools=True
+    )
+    text = "\n".join(m["content"] for m in history)
+    assert "[ALREADY RAN THIS TURN]" in text and "first" in text
+    assert text.index("[ALREADY RAN THIS TURN]") < text.index("[TOOL FAILED]")
+
+
+# ── 2026-12-13 live (liquid/lfm-3-1.7b): `<function=SEARCH:> <parameter=query>
+# text` with a colon and no closing tags printed raw and never ran. ──
+@pytest.mark.parametrize(
+    "reply, expected",
+    [
+        (
+            "<function=SEARCH:> <parameter=query> Indianapolis IN 7 day forecast",
+            ["SEARCH: Indianapolis IN 7 day forecast"],
+        ),
+        (
+            "<function=SEARCH> <parameter=query>weather</parameter></function>",
+            ["SEARCH: weather"],
+        ),
+        (
+            "<function=run><parameter=command>ls -la</parameter>"
+            "<parameter=description>list</parameter></function>",
+            ["RUN: ls -la"],
+        ),
+        (
+            "<function=SEARCH:> <parameter=query> a\n<function=READ:> <parameter=path> /tmp/x",
+            ["SEARCH: a", "READ: /tmp/x"],
+        ),
+    ],
+)
+def test_xml_function_calls_with_colon_or_no_closing_tags(reply, expected):
+    import dispatch
+
+    out = dispatch._xml_tool_calls_to_directives(reply)
+    assert [line.strip() for line in out.splitlines() if line.strip()] == expected
+
+
+def test_unclosed_search_call_actually_runs_the_search(monkeypatch):
+    import master_ai
+
+    seen = []
+    monkeypatch.setattr(master_ai, "web_search", lambda q: seen.append(q) or "result")
+    history = []
+    master_ai.process_reply(
+        "<function=SEARCH:> <parameter=query> Indianapolis weather next week",
+        history,
+        continue_after_tools=True,
+    )
+    assert seen == ["Indianapolis weather next week"]

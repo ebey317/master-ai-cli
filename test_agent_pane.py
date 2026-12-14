@@ -278,3 +278,19 @@ def test_the_card_says_what_it_is_in_plain_words(what, is_command, head, note):
     assert text.splitlines()[0].startswith("▍ ") and head.lower() in text.lower()
     assert note.lower() in text.lower()
     assert what.splitlines()[-1].strip("+- ") in text  # the real thing is never hidden
+
+
+def test_private_cloud_send_asks_on_a_card_not_in_the_frozen_pane(tahuti_cards):
+    """Tahuti's pane froze for hours on a typed 'Send to cloud anyway? (y/N)'.
+    In pane mode that question must be a card, and a No keeps the data local."""
+    master_ai, shown, taps = tahuti_cards
+    master_ai._check_cloud_send_allowed = lambda: (
+        False,
+        "private term: RUN email_check",
+    )
+    taps += [False]
+    assert master_ai.ask_cloud([{"role": "user", "content": "my mail"}]) is None
+    assert len(shown) == 1
+    card = master_ai.agent_pane.card_text(shown[0])
+    assert "Send private content to the cloud" in card
+    assert "This leaves your computer. Deny keeps it local." in card

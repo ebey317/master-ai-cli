@@ -38,8 +38,10 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from prompt_toolkit import Application
+from prompt_toolkit.application.current import get_app
 from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.data_structures import Point
 from prompt_toolkit.document import Document
@@ -106,6 +108,17 @@ SCROLL_TAU = 0.05  # seconds — time constant of the glide (~3.5 frames to 50%)
 _OUTPUT_BUFFER_CAP_BYTES = 4_000_000
 _OUTPUT_BUFFER_TRIM_TO = 3_000_000
 _OUTPUT_BUFFER_MARKER = "\n[older output trimmed — buffer capped to keep memory flat]\n"
+
+
+def _friendly_chat_id(chat_id: str) -> str:
+    """A raw epoch like 1797016192 means nothing on screen; show when the
+    chat started instead. Non-epoch ids (names, short ids) pass through."""
+    if chat_id.isdigit() and len(chat_id) == 10:
+        try:
+            return time.strftime("%b %-d, %-I:%M %p", time.localtime(int(chat_id)))
+        except (ValueError, OverflowError, OSError):
+            pass
+    return chat_id
 
 
 def _eased_scroll_step(
@@ -257,6 +270,22 @@ class SlashCommandCompleter(Completer):
     """
 
     def get_completions(self, document, complete_event):
+        # ── @file mentions (2026-12-13): typing "@" mid-message pops up
+        # file and folder names, folders with a trailing '/'. Only the
+        # @token completes — email addresses and @handles that aren't
+        # files never match, and plain typing falls through to the slash
+        # palette untouched. ──
+        word = document.get_word_before_cursor(WORD=True)
+        if word.startswith("@"):
+            import at_mentions
+
+            for shown in at_mentions.complete(word[1:]):
+                yield Completion(
+                    shown,
+                    start_position=-len(word[1:]),
+                    display=shown,
+                )
+            return
         text = document.text_before_cursor
         if "\n" in text or not _menu_prefix(text):
             return
@@ -287,11 +316,8 @@ _IDLE_TIPS_RAW = [
     "'/mode plan' brainstorms + drafts plans (default — no execution)",
     "'/mode review' confirms every command one at a time",
     "'/mode auto' runs commands without asking — destructive still pauses",
-    "'fast: your prompt' routes through Groq (fast cloud, needs key)",
-    "'deep: your prompt' routes to DeepSeek-R1 (deep reasoning)",
     "'max: your prompt' runs the strongest planner/critic reasoning loop",
     "'agent: your task' runs plan → execute → critique cycles",
-    "'local: your prompt' forces local model explicitly",
     "'mode connected' switches the whole session to cloud-first",
     "on a pending plan — press 1 or Enter to accept, 4 to keep talking",
     "'/copy chat' saves the full session to a markdown file",
@@ -328,6 +354,38 @@ def _idle_tip_sort_key(tip: str) -> tuple[str, str]:
 
 
 IDLE_TIPS = sorted(_IDLE_TIPS_RAW, key=_idle_tip_sort_key)
+
+
+def ctrl_c_action(
+    thinking: bool, selected: bool, typed: bool, armed_at: float, now: float
+) -> str:
+    """What one Ctrl+C press does: 'interrupt' | 'copy' | 'clear' | 'arm' | 'exit'.
+    Quitting takes two presses within 2 seconds on an empty box."""
+    if thinking:
+        return "interrupt"
+    if selected:
+        return "copy"
+    if typed:
+        return "clear"
+    return "exit" if 0 < now - armed_at <= 2.0 else "arm"
+
+
+def _copy_to_clipboard(text: str) -> bool:
+    """Put text on the desktop clipboard (X11 or Wayland). True on success."""
+    import subprocess
+
+    for cmd in (
+        ["xclip", "-selection", "clipboard"],
+        ["wl-copy"],
+        ["xsel", "-b", "-i"],
+    ):
+        if shutil.which(cmd[0]):
+            try:
+                subprocess.run(cmd, input=text.encode(), timeout=3, check=True)
+                return True
+            except Exception:
+                continue
+    return False
 
 
 def _term_size():
@@ -367,6 +425,30 @@ def _fit_text(text: str, width: int) -> str:
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
 
 
+YOU_ICON = "🗣️"  # the talking face, Lijah's pick for "you" (2026-12-12 mockup 4)
+_YOU_BAND = "\x1b[48;5;236m"  # soft shaded band, like Claude Code's prompt row
+_YOU_TEXT = "\x1b[1;38;5;255m"
+
+
+def you_line(text: str, width: int) -> str:
+    """The user's prompt as it appears in the thread: the talking face in the
+    logo column, bold text, on a soft band that spans the panel. A long prompt
+    wraps with every extra line under the first line's text, band included.
+    Every line is at most `width` columns, so the TUI never re-wraps it."""
+    import glyphs
+
+    body = glyphs.tag(
+        YOU_ICON, f"{_YOU_TEXT}{text}", indent=glyphs.INDENT, width=width - 1
+    )
+    out = []
+    for ln in body.split("\n"):
+        vis = get_cwidth(_ANSI_ESCAPE_RE.sub("", ln))
+        # any reset inside the line would end the band; re-open it
+        ln = ln.replace("\x1b[0m", "\x1b[0m" + _YOU_BAND + _YOU_TEXT)
+        out.append(f"{_YOU_BAND}{_YOU_TEXT}{ln}{' ' * max(width - 1 - vis, 0)}\x1b[0m")
+    return "\n".join(out)
+
+
 def _ansi_word_wrap(text: str, width: int) -> str:
     """Re-flow `text` to `width` visible columns at word boundaries.
 
@@ -390,6 +472,38 @@ def _ansi_word_wrap(text: str, width: int) -> str:
     """
     if width < 10:
         return text
+    # 2026-12-12: wrap each source line on its own, and start its extra lines
+    # under that line's text (keeping a reply's ┊ gutter), never at column 0.
+    # Before this, a line a few columns too wide zigzagged back to the edge.
+    return "\n".join(_wrap_one_line(src, width) for src in text.split("\n"))
+
+
+_HANG_RE = re.compile(r"^( *)(?:([^\x00-\x7f])\ufe0f?( +))?")
+
+
+def _hang_for(line: str) -> str:
+    """Indent for a wrapped line's continuation: its leading spaces, plus the
+    icon/gutter cell and gap if it starts with one (gutter bars are repeated,
+    other icons become spaces)."""
+    plain = _ANSI_ESCAPE_RE.sub("", line)
+    m = _HANG_RE.match(plain)
+    if m is None:
+        return ""
+    hang = m.group(1)
+    if m.group(2) and m.group(3):
+        icon = m.group(2)
+        if icon in "┊│▎":
+            hang += icon + m.group(3)
+        else:
+            hang += " " * (get_cwidth(icon) + len(m.group(3)))
+    return hang
+
+
+def _wrap_one_line(text: str, width: int) -> str:
+    hang = _hang_for(text)
+    if get_cwidth(hang) >= width // 2:
+        hang = ""
+    hang_cols = get_cwidth(hang)
     lines: list[str] = []
     line: list[str] = []  # tokens: either one visible char or one escape code
     col = 0
@@ -405,26 +519,20 @@ def _ansi_word_wrap(text: str, width: int) -> str:
                 line.append(m.group(0))
                 i = m.end()
                 continue
-        if ch == "\n":
-            lines.append("".join(line))
-            line, col = [], 0
-            last_space_tok_idx, last_space_col = None, 0
-            i += 1
-            continue
         if col >= width:
-            if last_space_tok_idx is not None:
+            if last_space_tok_idx is not None and last_space_col > hang_cols:
                 carry = line[last_space_tok_idx + 1 :]
                 lines.append("".join(line[:last_space_tok_idx]))
-                line = carry
-                col = col - last_space_col - 1
+                line = list(hang) + carry
+                col = hang_cols + (col - last_space_col - 1)
             else:
                 lines.append("".join(line))
-                line, col = [], 0
+                line, col = list(hang), hang_cols
             last_space_tok_idx, last_space_col = None, 0
-        if ch == " ":
+        if ch == " " and col > hang_cols:
             last_space_tok_idx, last_space_col = len(line), col
         line.append(ch)
-        col += 1
+        col += get_cwidth(ch)
         i += 1
     lines.append("".join(line))
     return "\n".join(lines)
@@ -474,6 +582,22 @@ class _TUIStdout:
             return -1
 
 
+def _drop_stale_line_heights(content: Any) -> None:
+    """prompt_toolkit keys each wrapped-line height by the redraw counter, so an
+    entry from an earlier redraw can never be used again. A layout object that is
+    reused across redraws (below) must shed them, or the table gains one entry per
+    chat line on every frame: this grew Sensei to 10-11 GB over a few days
+    (~/.master_ai_memprobe.jsonl, prompt_toolkit/layout/controls.py:197)."""
+    try:
+        cache = content._line_heights_cache
+        now = get_app().render_counter
+        stale = [k for k in cache if k[0] != now]
+        for k in stale:
+            del cache[k]
+    except Exception:
+        pass
+
+
 class SafeFormattedTextControl(FormattedTextControl):
     """FormattedTextControl that never throws IndexError from get_line.
 
@@ -503,6 +627,7 @@ class SafeFormattedTextControl(FormattedTextControl):
             last_fragments, last_key, content = self._last
             if last_key == (width, cursor) and last_fragments == fragments:
                 self._fragments = fragments
+                _drop_stale_line_heights(content)
                 return content
         content = super().create_content(width, height)
         self._last = (fragments, (width, cursor), content)
@@ -549,6 +674,7 @@ class SenseiApp:
         self._status: list = []
         self._chat_id = ""
         self._output_chunks: list[str] = []
+        self._folds_open = False  # Ctrl+O: show full tool output
         self._output_lock = threading.Lock()
         # Output render cache keyed by a monotonic write-version.
         # prompt_toolkit calls the text getter multiple times per frame;
@@ -761,7 +887,7 @@ class SenseiApp:
         )
 
         # Tip/thinking slot ABOVE the ninja — rotating idle hints (💭) or
-        # thinking animation (🥷 [thinking] ...) depending on state.
+        # thinking animation (🥷  [thinking] ...) depending on state.
         # Restored 2026-04-20 per Elijah: "make sure the thoughts for
         # idle and thinking are on" — 1 row cost, real feedback benefit.
         #
@@ -920,15 +1046,15 @@ class SenseiApp:
                 "status": f"{MUTED}",
                 "status.sep": f"{FAINT}",
                 "status.mode": f"{accent} bold",
-                "status.tts": "#7aa2f7",
-                "status.model_label": f"{MUTED}",
-                "status.model_pinned": f"{BRAND} bold",
+                "status.tts": "#4dd0e1 bold",
+                "status.model_label": "#f48fb1 bold",
+                "status.model_pinned": "#81c784 bold",
                 "status.model_auto": "#bb9af7 bold",
-                "status.ctx": "#e0af68",
-                "status.mem": f"{MUTED}",
-                "status.tasks": "#e0af68",
-                "status.proj": "#7aa2f7",
-                "status.task": f"{MUTED}",
+                "status.ctx": "#ffa726 bold",
+                "status.mem": "#c0ca33 bold",
+                "status.tasks": "#fdd835 bold",
+                "status.proj": "#7aa2f7 bold",
+                "status.task": "#ffab91 bold",
                 "header.brand": f"{BRAND} bold",
                 "header.dim": f"{FAINT}",
                 "frame.chat": f"{FAINT}",
@@ -938,6 +1064,9 @@ class SenseiApp:
                 "frame": f"{accent} bold",
                 "frame.label": f"{accent} bold",
                 "legend": f"{MUTED}",
+                "legend.key": "#4dd0e1 bold",
+                "legend.cmd": "#81c784 bold",
+                "legend.model": "#ce93d8 bold",
                 "sep": f"{FAINT}",
                 "tip": f"{MUTED} italic",
                 "thinking": f"{BRAND} bold",
@@ -957,7 +1086,7 @@ class SenseiApp:
                 "scrollbar": f"{FAINT} noinherit",
                 "scrollbar.background": "bg:#1e2128 noinherit",
                 "legend.scrolled": f"{BRAND} bold",
-                "scrollbar.button": f"bg:{BRAND} {BRAND} noinherit",
+                "scrollbar.button": "bg:#8a5a47 #8a5a47 noinherit",
                 "scrollbar.arrow": f"{accent} bold noinherit",
                 # /model picker (Dialog+RadioList, _show_picker) — 2026-09-14,
                 # Elijah: "solid blue screen is dull, doesn't match the brand."
@@ -1021,6 +1150,9 @@ class SenseiApp:
             ):
                 return self._output_render_cache
             text = "".join(self._output_chunks)
+        import tool_trail
+
+        text = tool_trail.apply_folds(text, self._folds_open)
         rendered = ANSI(text)
         self._output_render_cache = rendered
         self._output_render_cache_version = version
@@ -1189,7 +1321,7 @@ class SenseiApp:
     def _render_header(self):
         width = max(10, _term_size().columns)
         clock = time.strftime("%a %b %-d  %-I:%M %p")
-        brand = " 🥷 Master AI"
+        brand = " 🥷  Master AI"
         sub_title = "  Sensei" if width >= 50 else ""
         gap = max(1, width - get_cwidth(brand) - get_cwidth(sub_title) - len(clock) - 2)
         return FormattedText(
@@ -1202,7 +1334,7 @@ class SenseiApp:
 
     def _render_label(self):
         width = max(10, _term_size().columns - 6)
-        chat_id = self._chat_id or ""
+        chat_id = _friendly_chat_id(self._chat_id or "")
         focus = "●" if self._chat_focused else "○"
         if self._label and chat_id:
             lbl = f" ✏ {self._label} · {chat_id} {focus}"
@@ -1251,18 +1383,18 @@ class SenseiApp:
         return FormattedText(
             [
                 ("class:legend.mode", f" ⏵⏵ {current_mode.lower()} mode"),
-                ("class:legend", "  (shift+tab to cycle)"),
+                ("class:legend.key", "  (shift+tab to cycle)"),
                 ("class:sep", "  ·  "),
-                ("class:legend", "/ for commands"),
+                ("class:legend.cmd", "/ for commands"),
                 ("class:sep", "  ·  "),
-                ("class:legend", "/model"),
+                ("class:legend.model", "/model"),
             ]
         )
 
     def _render_tip(self):
         """Tip line has three states:
         - typing    → empty (disappears completely)
-        - thinking  → '🥷 [thinking] <rotating>' every 1.8s
+        - thinking  → '🥷  [thinking] <rotating>' every 1.8s
         - idle      → '💭 <rotating hint>' every 30s
         """
         typing = bool(self._input.text)
@@ -1279,7 +1411,7 @@ class SenseiApp:
                 mm, ss = divmod(total, 60)
                 elapsed = f" [{mm}:{ss:02d}]"
             line = _fit_text(
-                f"🥷 [thinking]{elapsed} {self._thinking_line}",
+                f"🥷  [thinking]{elapsed} {self._thinking_line}",
                 _term_size().columns - 4,
             )
             return FormattedText(
@@ -1418,7 +1550,9 @@ class SenseiApp:
                 self._record_history_entry(text)
                 self._input.text = ""
                 self._scroll_offset = 0
-                self.write(f"\n\033[1m> {text}\033[0m\n")
+                self.write(
+                    "\n" + you_line(text, max(20, _term_size().columns - 4)) + "\n"
+                )
                 if self._on_submit:
                     t = threading.Thread(
                         target=self._safe_dispatch,
@@ -1450,7 +1584,9 @@ class SenseiApp:
             # Echo the user's message into the chat scrollback so they can
             # scroll up later and reference what they asked.
             if text:
-                self.write(f"\n\033[1m> {text}\033[0m\n")
+                self.write(
+                    "\n" + you_line(text, max(20, _term_size().columns - 4)) + "\n"
+                )
             if self._on_submit:
                 # run handler in worker so the app keeps repainting
                 t = threading.Thread(
@@ -1522,6 +1658,41 @@ class SenseiApp:
                     "\n\033[33m  ⏹ Interrupt requested — stopping after the current step...\033[0m\n"
                 )
                 return
+            # 2026-12-12: Lijah — "control c for me doesn't work in my agent of
+            # empires." Idle Ctrl+C used to send "x" straight away: Sensei
+            # saved and quit with the deliberate-quit code, so the supervisor
+            # did not bring it back. Now it works like Claude Code:
+            #   selected text in the box -> copy it to the clipboard
+            #   text in the box          -> clear the box
+            #   empty box                -> "press Ctrl+C again to exit";
+            #                               only a second press within 2s quits
+            buf = self._input.buffer
+            sel = buf.document.selection_range() if buf.selection_state else None
+            now = time.monotonic()
+            action = ctrl_c_action(
+                False,
+                bool(sel and sel[1] > sel[0]),
+                bool(buf.text),
+                getattr(self, "_ctrl_c_armed_at", 0.0),
+                now,
+            )
+            if action == "copy" and sel:
+                text = buf.text[sel[0] : sel[1]]
+                buf.exit_selection()
+                if _copy_to_clipboard(text):
+                    self.write("\n\033[38;5;245m      📋  copied to clipboard\033[0m\n")
+                return
+            if action == "clear":
+                buf.reset()
+                self._ctrl_c_armed_at = 0.0
+                return
+            if action == "arm":
+                self._ctrl_c_armed_at = now
+                self.write(
+                    "\n\033[38;5;245m      ⏻  press Ctrl+C again to exit Sensei\033[0m\n"
+                )
+                return
+            self._ctrl_c_armed_at = 0.0
             if self._on_submit:
                 threading.Thread(
                     target=self._safe_dispatch,
@@ -1584,7 +1755,7 @@ class SenseiApp:
             text = f"mode {nxt}"
             self._input.text = ""
             self._scroll_offset = 0
-            self.write(f"\n\033[1m> {text}\033[0m\n")
+            self.write("\n" + you_line(text, max(20, _term_size().columns - 4)) + "\n")
             if self._on_submit:
                 t = threading.Thread(
                     target=self._safe_dispatch,
@@ -1639,6 +1810,14 @@ class SenseiApp:
 
         # From the input box: Ctrl+Home / Ctrl+End always jump, and plain
         # Home / End jump when nothing is typed (otherwise they move the cursor).
+        @kb.add("c-o")
+        def _toggle_folds(event):
+            """Ctrl+O: show / hide the full output of every tool call."""
+            with self._output_lock:
+                self._folds_open = not self._folds_open
+                self._output_version += 1
+            event.app.invalidate()
+
         @kb.add("c-home")
         @kb.add(
             "home",
@@ -2089,7 +2268,7 @@ class SenseiApp:
             if not model_id:
                 return
             text = f"model {model_id}"
-            self.write(f"\n\033[1m> {text}\033[0m\n")
+            self.write("\n" + you_line(text, max(20, _term_size().columns - 4)) + "\n")
             if self._on_submit:
                 t = threading.Thread(
                     target=self._safe_dispatch, args=(text,), daemon=True

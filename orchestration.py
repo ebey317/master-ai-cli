@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import glyphs
 import longjob
 
 __all__ = [
@@ -97,6 +98,15 @@ def _reply_needs_operator_input(reply_text: str) -> bool:
     return False
 
 
+def bump_verify_attempt(host: Any) -> tuple[int, set[str]]:
+    """Count one more verify-on-stop nudge on the live host module and
+    return (attempt number, files edited this turn), read fresh from the
+    host rather than from per-turn snapshots."""
+    attempt = int(getattr(host, "_VERIFY_STOP_ATTEMPTS", 0)) + 1
+    host._VERIFY_STOP_ATTEMPTS = attempt
+    return attempt, set(getattr(host, "_TURN_EDITED_PATHS", set()))
+
+
 def _watchdog_maybe_auto_continue(reply_text: str) -> bool:
     """Called right after a normal turn finishes. Returns True if it
     queued an auto-continuation (via PENDING_USER_NOTE) instead of
@@ -127,7 +137,7 @@ def _watchdog_maybe_auto_continue(reply_text: str) -> bool:
         return False
     if AUTO_NUDGE_STREAK >= AUTO_NUDGE_MAX:
         print(
-            f"  {Y}⚠ auto-continue cap reached ({AUTO_NUDGE_MAX} in a row) — "
+            f"{Y}      ⚠   auto-continue cap reached ({AUTO_NUDGE_MAX} in a row) — "
             f"{pending} task(s) still pending, waiting for you so this can't run away.{X}"
         )
         AUTO_NUDGE_STREAK = 0
@@ -136,7 +146,7 @@ def _watchdog_maybe_auto_continue(reply_text: str) -> bool:
     AUTO_NUDGE_STREAK += 1
     _ma_mod.AUTO_NUDGE_STREAK = AUTO_NUDGE_STREAK
     print(
-        f"  {D}◉ auto-continuing ({AUTO_NUDGE_STREAK}/{AUTO_NUDGE_MAX}) — "
+        f"{D}      ◉   auto-continuing ({AUTO_NUDGE_STREAK}/{AUTO_NUDGE_MAX}) — "
         f"{pending} task(s) still pending{X}"
     )
     _ma_mod.PENDING_USER_NOTE = (
@@ -364,16 +374,24 @@ def orchestrate(history: Any, user_text: Any, image_path: Any | None = None) -> 
         # running this exact same process, same turn. No restart means no
         # reason to interrupt with a menu either -- a restart needed
         # asking because it was destructive; compaction isn't.
-        print(f"\n  {BO}⚠ Context pressure — history is {_pressure_desc}.{X}")
+        print(
+            "\n"
+            + glyphs.tag("⚠", f"{BO}Context pressure — history is {_pressure_desc}.{X}")
+        )
         print(
             f"  {C}Compacting older context in place — no restart, continuing this turn.{X}"
         )
         if _compact_history_in_place(history):
             _after_chars = sum(len(m.get("content", "") or "") for m in history)
-            print(f"  {G}✓ compacted — {_after_chars:,} chars now, same session.{X}\n")
+            print(
+                glyphs.tag(
+                    "✓",
+                    f"{G}compacted — {_after_chars:,} chars now, same session.{X}\n",
+                )
+            )
         else:
             print(
-                f"  {Y}⚠ compaction call came back empty — continuing without it this turn.{X}\n"
+                f"{Y}      ⚠   compaction call came back empty — continuing without it this turn.{X}\n"
             )
 
     # 2. Explicit prefixes — user intent overrides mode. Matched against
@@ -1195,7 +1213,7 @@ def handle(
             return msg
         except Exception as e:
             log(f"XDG_OPEN_ERROR: {e}")
-            print(f"  {R}✗ Couldn't open browser: {e}{X}")
+            print(glyphs.tag("✗", f"{R}Couldn't open browser: {e}{X}"))
             # fall through to normal handling
 
     # ── Pre-flight slicer (auto-context + meta). Moved up from a prior post-routing
@@ -1465,6 +1483,8 @@ def handle(
     # guard below.
     if decision["route"] == "cloud_vision":
         route, model, reason = "vision", decision["model"], decision["reason"]
+    elif image_path:
+        route, model, reason = "vision", MODELS["kimi"], "image attached → vision"
     # 2026-09-01: cloud_fast/cloud/cloud_deep never had the `not PINNED_MODEL`
     # guard the local branch below got on 2026-08-29 — orchestrate()'s
     # content-based peacetime scoring (REASONING_WORDS/CODE_WORDS/etc., or
@@ -1622,6 +1642,17 @@ def handle(
         f"[MEMORY]\n{memory_content}"
         f"{project_ctx}"
     )
+    # 2026-12-13: the MCP servers Sensei is connected to were callable
+    # (MCP_CALL) but never named in the prompt, so the model didn't know it
+    # had them. Read from the catalog — no network on the hot path.
+    try:
+        import connections as _connections
+
+        _tool_server_block = _connections.prompt_inventory()
+        if _tool_server_block:
+            _tool_server_block += "\n"
+    except Exception:
+        _tool_server_block = ""
     CLOUD_SYSTEM = (
         f"You are Master AI — a task-executing AI service agent built by "
         f"{_operator_first_name() or 'its operator'}, "
@@ -1782,7 +1813,7 @@ def handle(
         "READ: <filepath>\n"
         "CREATE: <filepath>\n<<<CONTENT\n<content>\n>>>CONTENT\n"
         "EDIT: <filepath>\n<<<FIND\n<text>\n>>>FIND\n<<<REPLACE\n<text>\n>>>REPLACE\n"
-        "SEARCH: <query>                          — live web lookup (Gemini grounding, Brave, Serper, Wikipedia, DDG). No browser tab needed, always works even if Chrome isn't open.\n"
+        "SEARCH: <query>                          — live web lookup (TinyFish first; then Google via Serper, Wikipedia, DuckDuckGo). No browser tab needed, always works even if Chrome isn't open.\n"
         "SCREENSHOT: [optional question]          — capture the LOCAL DESKTOP (all windows/overlays, not just a browser tab) and describe it via the local vision model. Use for 'what's on my screen', 'look at this window', UI questions about the desktop. An optional question focuses the description (e.g. SCREENSHOT: what error is shown?).\n"
         "BROWSER_CLICK: <css-selector>            — click an element on the active browser tab\n"
         "BROWSER_FILL: <css-selector> :: <value>  — type text into a form field (separator :: or => or :=)\n"
@@ -1810,6 +1841,26 @@ def handle(
         'REMOTE_MCP: {"server":"name-or-url","method":"tools/list"|"tools/call","params":{...}} — call a configured remote MCP server after extension-side REMOTE_MCP approval\n'
         "REMEMBER: <fact>                         — save a durable note to memory\n"
         "DONE: <one-line summary>                 — explicit completion signal; ends the agent loop\n\n"
+        "SLIDE DECKS / PRESENTATIONS: never lay out slides by hand with "
+        "python-pptx. Write the outline, the builder does the design: "
+        "CREATE: ~/Desktop/Decks/<name>.deck.json (always there: auto mode may write the outline only inside Desktop) with "
+        '{"title":"...","theme":"midnight|paper|ember|forest","slides":[...]} '
+        "where each slide is one of "
+        '{"layout":"title","title":"...","subtitle":"..."}, '
+        '{"layout":"section","title":"...","subtitle":"..."}, '
+        '{"layout":"bullets","title":"...","bullets":["..."]} (max 6, short), '
+        '{"layout":"two_column","title":"...","left":{"heading":"...","bullets":["..."]},"right":{...}}, '
+        '{"layout":"stats","title":"...","stats":[{"value":"92%","label":"..."}]} (1-4), '
+        '{"layout":"quote","quote":"...","attribution":"..."}, '
+        '{"layout":"closing","title":"...","subtitle":"..."}; '
+        'any slide may add "notes". Then '
+        "RUN: python3 ~/scripts/deck_builder.py ~/Desktop/Decks/<name>.deck.json <deck path> "
+        "(the .pptx goes wherever the user asked, default ~/Desktop/Decks/<name>.pptx), "
+        "with the CREATE written BEFORE the RUN "
+        "— it prints {ok, pptx, slides, previews}; on ok:false fix the outline "
+        "it names and run it again. Finish with DONE: naming the .pptx path. "
+        "Dark themes (midnight, ember, forest) unless the user asks for light (paper).\n\n"
+        f"{_tool_server_block}"
         "SEARCH: vs BROWSER_NAV: — two different tools, do not reach for the wrong "
         "one. SEARCH: is the default for facts/current events/prices/identifying "
         "an unfamiliar term/product/name, or anything the user just wants to KNOW. "
@@ -1817,9 +1868,16 @@ def handle(
         "every time keys are configured. BROWSER_NAV (and the rest of the BROWSER_* "
         "family) is ONLY for when the user needs to actually SEE or INTERACT with a "
         "live page — filling a form, clicking through a real site, screenshotting "
-        "how something specifically looks. It requires Chrome to be open with the "
-        "Sensei side panel connected; if it isn't, every BROWSER_* directive times "
-        "out and the whole chain aborts with nothing to show. When a request is "
+        "how something specifically looks. With Chrome open it drives the user's "
+        "Chrome through the Sensei extension; with Chrome closed it runs in your "
+        "own headless browser automatically (results say via: headless) — a "
+        "separate, logged-out profile, and some sites block headless browsers "
+        "with a bot check. THE BROWSER BOX: every headless step that changes "
+        "the page (BROWSER_NAV, CLICK, FILL, SCROLL) is drawn as a picture in "
+        "a box right in this thread, so when the user says 'open X in the "
+        "browser box', 'show me X in the thread', or 'open X in the box', "
+        "emit BROWSER_NAV: <url> — never xdg-open, Pupil, or a desktop app. "
+        "When a request is "
         "phrased as 'show me X' but X is really just information (not a live page "
         "you need to look at), that is still a SEARCH:, not a BROWSER_NAV to a "
         "search-engine results page — screenshotting a Google Images grid is not "
@@ -2670,38 +2728,28 @@ def handle(
             )
 
     elif route == "vision":
-        print(f"{D}  [kimi-k2.5:cloud — vision]{X}")
-        reply = _call_with_hard_timeout(
-            ask_local_stream,
-            history,
-            model=MODELS["kimi"],
-            image_path=image_path,
-            timeout=_LOCAL_HARD_TIMEOUT,
-        )
+        # Never answer an image turn blind: the old chain fell through to a
+        # text-only model that silently dropped the image and guessed.
+        print(f"{D}  [reading the image — free cloud vision]{X}")
+        _spin = local_thinking_start()
+        reply = _ma_mod.ask_cloud_vision(history, image_path)
+        local_thinking_stop(_spin)
+        streamed = False
         if not reply:
+            print(f"{D}  [kimi-k2.5:cloud — vision]{X}")
             reply = _call_with_hard_timeout(
                 ask_local_stream,
                 history,
-                model=MODELS["master"],
+                model=MODELS["kimi"],
                 image_path=image_path,
                 timeout=_LOCAL_HARD_TIMEOUT,
             )
+            streamed = bool(reply)
         if not reply:
-            _spin = local_thinking_start()
-            # Local routes pop the system message for KV-cache — the fallback
-            # cloud call must re-inject CLOUD_SYSTEM or Groq/Gemini are blind
-            # to directives, identity, machine context (classic "Do you want
-            # to create..." punt pattern).
-            # On local timeout, do NOT send the full stale local history to cloud.
-            # It often contains durable-memory slices and auto-context file blobs that
-            # bias the cloud model into continuing an older topic.
-            reply = ask_cloud(fallback_user_only, provider="gemini") or ask_cloud(
-                fallback_user_only, provider="groq"
+            reply = (
+                "I couldn't read that image: no vision model answered. "
+                "I'm not going to guess what's in it. Check the path, or try again in a minute."
             )
-            local_thinking_stop(_spin)
-            streamed = False
-        else:
-            streamed = True
 
     else:
         _tool_required_turn = _is_tool_required(user_text.lower())
@@ -2720,7 +2768,7 @@ def handle(
                     "reliably. Retry after the model warms, or switch modes explicitly."
                 )
                 print(
-                    f"\n  {R}⚠ [local tool run timed out — cloud fallback blocked]{X}"
+                    f"\n{R}      ⚠   [local tool run timed out — cloud fallback blocked]{X}"
                 )
                 log("LOCAL_TOOL_TIMEOUT_NO_CLOUD_FALLBACK")
             else:
@@ -2733,11 +2781,11 @@ def handle(
                 _ls_err = str(getattr(_ma_mod, "_LAST_LOCAL_STREAM_ERROR", "") or "")
                 if "400" in _ls_err or "500" in _ls_err or "HTTP" in _ls_err:
                     print(
-                        f"\n  {R}⚠ [local model refused the request — {_ls_err[:110]}]{X}"
+                        f"\n{R}      ⚠   [local model refused the request — {_ls_err[:110]}]{X}"
                     )
                 else:
                     print(
-                        f"\n  {R}⚠ [local model timed out — answering via fallback chain]{X}"
+                        f"\n{R}      ⚠   [local model timed out — answering via fallback chain]{X}"
                     )
                 _spin = local_thinking_start()
                 # Same fallback-blindness fix as the vision branch above — inject
@@ -2936,7 +2984,7 @@ def handle(
                     f"CLOUD_CONTINUATION_PRIVACY_BLOCK: provider={provider} reason={_why}"
                 )
                 print(
-                    f"  {R}🔒 Cloud continuation blocked by privacy guard — not retrying{X}"
+                    f"{R}      🔒  Cloud continuation blocked by privacy guard — not retrying{X}"
                 )
                 return (
                     "Cloud re-ask was blocked because this turn contains private content "
@@ -2949,7 +2997,7 @@ def handle(
                     f"CLOUD_CONTINUATION_EMPTY: provider={provider} retry={attempt} in {delay:.0f}s"
                 )
                 print(
-                    f"  {D}⚠ model came back empty — retry {attempt} in {delay:.0f}s{X}"
+                    f"{D}      ⚠   model came back empty — retry {attempt} in {delay:.0f}s{X}"
                 )
 
             def _blocked() -> bool:
@@ -2980,7 +3028,7 @@ def handle(
                     f"CLOUD_CONTINUATION_PRIVACY_BLOCK_RETRY: provider={provider} reason={_why2}"
                 )
                 print(
-                    f"  {R}🔒 Cloud continuation still blocked by privacy guard — not a model failure{X}"
+                    f"{R}      🔒  Cloud continuation still blocked by privacy guard — not a model failure{X}"
                 )
                 return (
                     "Cloud re-ask was blocked because this turn contains private content "
@@ -2992,7 +3040,7 @@ def handle(
                 f"CLOUD_CONTINUATION_EMPTY_TWICE: provider={provider} — no local fallback, honest failure"
             )
             print(
-                f"  {D}⚠ cloud unavailable after retry — no local fallback (cloud-only mode){X}"
+                f"{D}      ⚠   cloud unavailable after retry — no local fallback (cloud-only mode){X}"
             )
             return (
                 "I couldn't get a response from the cloud model after several attempts "
@@ -3015,7 +3063,12 @@ def handle(
             # into the REPL's manual "type continue" path. Mirror the
             # cloud branch's single retry.
             log(f"LOCAL_CONTINUATION_EMPTY: model={_local_model} — retrying local once")
-            print(f"  {D}⚠ local continuation came back empty — retrying local once{X}")
+            print(
+                glyphs.tag(
+                    "⚠",
+                    f"{D}local continuation came back empty — retrying local once{X}",
+                )
+            )
             _local_reply = _call_with_hard_timeout(
                 ask_local_stream,
                 history,
@@ -3051,17 +3104,23 @@ def handle(
             # shape process_reply's own None-result signal already uses,
             # so the watermark/interrupt/repair logic below runs unchanged.
             _verify_nudge = _verify_on_stop_nudge()
-            _ma_mod._VERIFY_STOP_ATTEMPTS = _VERIFY_STOP_ATTEMPTS + 1
+            # 2026-12-13: read the LIVE counter and path set from master_ai.
+            # The names bound at the top of this function are snapshots taken
+            # once per turn, so incrementing from them always wrote 1 and the
+            # gate (which reads master_ai's value) never reached its cap --
+            # Sensei re-asked the same question for 36+ steps, showing
+            # "edited 0 file(s) ... attempt 0/2" each time.
+            _attempt, _live_paths = bump_verify_attempt(_ma_mod)
             print(
                 _pill(
                     "VERIFY",
-                    f"{D}edited {len(_TURN_EDITED_PATHS)} file(s), no verification run yet — "
-                    f"holding the close (attempt {_VERIFY_STOP_ATTEMPTS}/{_VERIFY_STOP_MAX_ATTEMPTS}){X}",
+                    f"{D}edited {len(_live_paths)} file(s), no verification run yet — "
+                    f"holding the close (attempt {_attempt}/{_VERIFY_STOP_MAX_ATTEMPTS}){X}",
                 )
             )
             log(
-                f"VERIFY_ON_STOP_NUDGE: attempt={_VERIFY_STOP_ATTEMPTS} "
-                f"paths={sorted(_TURN_EDITED_PATHS)[:5]}"
+                f"VERIFY_ON_STOP_NUDGE: attempt={_attempt} "
+                f"paths={sorted(_live_paths)[:5]}"
             )
             history.append({"role": "assistant", "content": reply})
             history.append({"role": "user", "content": _verify_nudge})

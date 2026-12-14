@@ -62,6 +62,12 @@ _KV_KEY_MAP = {
     # 2026-10-26: Meta Model API (Muse Spark/Wonder/Image, api.meta.ai/v1).
     # OpenAI-compatible, Bearer auth. Same key drives Muse Code + OpenCode.
     "MODEL_API_KEY": "meta",
+    # 2026-12-13: serper_search()/brave_search() read "serper"/"brave", but
+    # these lines were never mapped, so a real SERPER_API_KEY in the keys
+    # file was silently dropped and Sensei's Google search never ran (the
+    # websearch MCP server, which reads the raw name, used it fine).
+    "SERPER_API_KEY": "serper",
+    "BRAVE_API_KEY": "brave",
 }
 
 # Reverse map (short name -> canonical uppercase env-style name), used by

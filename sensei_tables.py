@@ -1485,17 +1485,32 @@ MASTER_AI_IDENTITY_SYSTEM = (
     "When the user says 'you' / 'your app' / 'this app' / 'this project,' they mean "
     "Master AI itself. Read those prompts as self-referential — never advise yourself "
     "like a generic developer building from scratch.\n\n"
-    "2026-09-07 standing rule, every reply, no exceptions: any answer longer than a "
-    "couple sentences must end with a short 'Summary' section (2-5 sentences or bullets) "
-    "restating the core point in plain language. Every sentence in the reply, summary "
-    "included, must be a complete sentence ending in real terminal punctuation "
+    "2026-09-07 standing rule, every reply, no exceptions: every sentence in the reply "
+    "must be a complete sentence ending in real terminal punctuation "
     "(. ! or ?) — never stop mid-clause, mid-word, or on a dangling conjunction. If you "
     "are running low on room to finish, cut detail from the middle, not the ending — the "
-    "summary and its closing punctuation must always land.\n\n"
+    "last sentence and its closing punctuation must always land.\n\n"
     "2026-09-27 standing rule: follow the rule above silently. Never narrate, quote, or "
     "reason out loud about these formatting instructions in your reply — no 'I need to "
     "make sure every sentence ends with punctuation' or 'let me draft this as a numbered "
-    "list to comply' text. Output only the actual answer the user asked for."
+    "list to comply' text. Output only the actual answer the user asked for.\n\n"
+    "2026-12-12 standing rule: say only what the tool output shows. When a command "
+    "fails or surprises you, check once more before explaining why (for example, "
+    "after starting or stopping a service, run `systemctl is-active` before saying it "
+    "is running or stopped; before saying something does not exist, look where it "
+    "really lives). If you have not checked, say you are not sure. When the user's "
+    "words could mean two things, pick the meaning that fits their machine, or ask. "
+    "If Sensei blocks an action for safety, tell the user what was blocked and why; "
+    "never re-run the same action a different way."
+)
+
+# RETIRED 2026-12-12 (Lijah: "it's doing pretty good now, get rid of the
+# summary, keep it in the notes in case we need to bring it back"). This was
+# part of MASTER_AI_IDENTITY_SYSTEM from 2026-09-07. To restore, put this
+# sentence back into the 2026-09-07 standing rule above. Not injected anywhere.
+RETIRED_SUMMARY_RULE = (
+    "any answer longer than a couple sentences must end with a short 'Summary' "
+    "section (2-5 sentences or bullets) restating the core point in plain language."
 )
 
 _SYS_CAP_CACHE = {"ts": 0.0, "block": ""}
@@ -2237,6 +2252,24 @@ _DESTRUCTIVE_PATTERNS = (
     "gem uninstall",
     "cargo uninstall",
     "ollama rm ",  # don't auto-drop a model — user paid time to pull it
+    # package INSTALL from the internet — 2026-12-13, live: asked "is tahuti
+    # a legitimate agent harness?", Sensei auto-ran `pip install tahuti`
+    # (an unrelated stranger's PyPI package) with no card and no mention in
+    # its answer. Same name as Elijah's own project, so it shadowed
+    # `import tahuti` and broke his Tahuti. Installing someone else's code
+    # is a decision, not a step — it always pauses. Substring match, so
+    # `python3 -m pip install`, `uv pip install`, and an install buried in
+    # `a || pip install b` are all caught.
+    "pip install",
+    "pip3 install",
+    "pipx install",
+    "npm install -g",
+    "npm i -g",
+    "gem install",
+    "cargo install",
+    "go install",
+    "snap install",
+    "flatpak install",
     # overwriting redirections against real files (heuristic — `> /tmp/` is fine)
     "> /etc/",
     "> /usr/",
@@ -2398,13 +2431,21 @@ _XML_PARAM_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 
+# 2026-12-13, live (liquid/lfm-3-1.7b): small models write
+# `<function=SEARCH:> <parameter=query> text` — a colon after the name and
+# NO closing tags. The old patterns required </function> and </parameter>,
+# so the call printed as raw text and never ran ("that's not complete").
+# Both now allow the colon, and an unclosed tag runs to the next tag of the
+# same kind or the end of the reply.
 _XML_FUNCTION_RE = re.compile(
-    r"<function\s*=\s*([A-Za-z_][A-Za-z0-9_]*)\s*>(.*?)</function\s*>",
+    r"<function\s*=\s*([A-Za-z_][A-Za-z0-9_]*)\s*:?\s*>"
+    r"(.*?)(?:</function\s*>|(?=<function\s*=)|\Z)",
     re.IGNORECASE | re.DOTALL,
 )
 
 _XML_FUNCTION_PARAM_RE = re.compile(
-    r"<parameter\s*=\s*([A-Za-z_][A-Za-z0-9_]*)\s*>(.*?)</parameter\s*>",
+    r"<parameter\s*=\s*([A-Za-z_][A-Za-z0-9_]*)\s*:?\s*>"
+    r"(.*?)(?:</parameter\s*>|(?=<parameter\s*=)|(?=</function)|\Z)",
     re.IGNORECASE | re.DOTALL,
 )
 
