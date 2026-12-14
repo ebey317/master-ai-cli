@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#08090a">
   <link rel="manifest" href="/pupil.webmanifest">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%2308090a'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%23e5e5e5'/%3E%3Ccircle cx='16' cy='16' r='3.5' fill='%2308090a'/%3E%3C/svg%3E">
-  <title>Pupil IDE - Master AI</title>
+  <title>Pupil - Master AI</title>
   <style>
     /* ─────────────────────────────────────────────────────────────
        Pupil IDE — standalone product surface for the Master AI stack.
@@ -278,6 +278,33 @@
     .session-row.muted { color: var(--text2); cursor: default; }
     .session-row.muted:hover { background: none; }
     .chat-main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+    .session-row .s-name.untitled { color: var(--text2); font-style: italic; }
+    /* 2026-12-13: Cowork-style right panel — live steps, outputs, model. */
+    .chat-progress {
+      width: 260px; flex-shrink: 0; display: none; flex-direction: column; gap: 10px;
+      padding: 12px; overflow-y: auto; border-left: 1px solid var(--line);
+      background: color-mix(in srgb, var(--panel) 60%, transparent);
+    }
+    .chat-main.has-convo ~ .chat-progress { display: flex; }
+    .cp-card { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--soft); }
+    .cp-card h3 { margin: 0 0 8px; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text2); }
+    .cp-task { margin: 0 0 8px; font-size: 12px; color: var(--text); line-height: 1.4; }
+    .cp-task:empty { display: none; }
+    .cp-steps, .cp-outputs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+    .p-step { display: flex; gap: 8px; align-items: flex-start; font-size: 12px; color: var(--text2); line-height: 1.35; }
+    .p-step .p-label { overflow-wrap: anywhere; }
+    .p-icon { flex-shrink: 0; width: 14px; height: 14px; margin-top: 1px; border-radius: 50%; border: 2px solid var(--line); }
+    .p-step[data-state="running"] .p-icon { border-color: var(--accent2); border-top-color: transparent; animation: cpspin 0.9s linear infinite; }
+    .p-step[data-state="done"] { color: var(--text); }
+    .p-step[data-state="done"] .p-icon { border-color: var(--auto); background: var(--auto); }
+    .p-step[data-state="blocked"] .p-icon { border-color: var(--plan); background: var(--plan); }
+    .p-step[data-state="waiting"] .p-icon { border-color: var(--review, #e5b94a); }
+    @keyframes cpspin { to { transform: rotate(360deg); } }
+    .cp-outputs li { font-size: 12px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cp-outputs li.cp-empty { color: var(--text2); white-space: normal; }
+    .cp-model { margin: 0 0 4px; font-size: 12px; color: var(--text2); }
+    .cp-model strong { color: var(--text); }
+    @media (max-width: 1150px) { .chat-main.has-convo ~ .chat-progress { display: none; } }
     .chat-main .messages { flex: 1; }
     @media (max-width: 900px) {
       .chat-sessions { width: 56px; }
@@ -612,7 +639,7 @@
     <div class="side-brand">
       <span class="dot" id="healthDot" aria-hidden="true"></span>
       <h1>Pupil</h1>
-      <span class="sub">IDE</span>
+      <span class="sub">Master AI</span>
       <span class="sidebar-collapse-glyph" style="opacity:0; font-size:14px; color:var(--text4); margin-left:auto; cursor:pointer;">≡</span>
     </div>
 
@@ -650,7 +677,7 @@
         <button class="theme-swatch" data-theme-set="brown-belt"  style="background:linear-gradient(135deg,#14100b,#d97706)" title="Brown Belt"></button>
         <button class="theme-swatch" data-theme-set="black-belt"  style="background:linear-gradient(135deg,#000000,#ff3b30)" title="Black Belt"></button>
       </div>
-      <div class="side-foot-note">Pupil IDE · Master AI stack</div>
+      <div class="side-foot-note">Pupil · Master AI</div>
     </div>
   </nav>
 
@@ -721,6 +748,22 @@
           </form>
         </div>
         </div>
+        <aside class="chat-progress" id="chatProgress" aria-label="Task progress">
+          <section class="cp-card">
+            <h3>Progress</h3>
+            <p class="cp-task" id="progressTask"></p>
+            <ol class="cp-steps" id="progressList"></ol>
+          </section>
+          <section class="cp-card">
+            <h3>Outputs</h3>
+            <ul class="cp-outputs" id="outputsList"><li class="cp-empty">Files Sensei creates or edits show up here.</li></ul>
+          </section>
+          <section class="cp-card">
+            <h3>Working with</h3>
+            <p class="cp-model">Model <strong id="progressModel">…</strong></p>
+            <p class="cp-model">Mode <strong id="progressMode">…</strong></p>
+          </section>
+        </aside>
         </div>
       </section>
 
@@ -916,7 +959,7 @@
         // just shouldn't be a buyer's first impression.
         // 2026-12-13: also hide GUI-eval/diagnostic runs (test-tb-*, plan-diag-*,
         // tb-probe*, tb-smoke) — same rule: hidden from the list, never deleted.
-        const TEST_SESSION_RE = /(?:pupil_)?(?:plan-block-test|wedge-regression|test-tb|plan-diag|tb-probe|tb-smoke)[^/]*$|\.state\.json$/i;
+        const TEST_SESSION_RE = /(?:pupil_)?(?:plan-block-test|wedge-regression|test-tb|plan-diag|tb-probe|tb-smoke|e2e-smoke)[^/]*$|\.state\.json$/i;
         const sessions = all.filter((s) => !TEST_SESSION_RE.test(String(s.file || s.name || "")));
         const hiddenCount = all.length - sessions.length;
         if (!sessions.length) {
@@ -930,7 +973,12 @@
           row.type = "button";
           row.className = "session-row" + (s.file === state.activeSessionFile ? " active" : "");
           const when = s.ts ? new Date(s.ts).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : (s.date || "");
-          row.innerHTML = `<span class="s-dot"></span><span class="s-name">${unwrap(s.name || s.file).slice(0, 60).replace(/</g, "&lt;") || s.file}</span>` +
+          // 2026-12-13: a Pupil chat saved before it got a title is named by
+          // its file ("pupil_9929839e-…chat"); show a readable label instead.
+          const rawName = unwrap(s.name || s.file);
+          const untitled = /^pupil_[0-9a-f-]{8,}(\.chat)?$/i.test(rawName) || rawName === s.file;
+          const label = untitled ? "Untitled chat" : rawName;
+          row.innerHTML = `<span class="s-dot"></span><span class="s-name${untitled ? " untitled" : ""}">${label.slice(0, 60).replace(/</g, "&lt;")}</span>` +
             `<span class="s-meta"><span class="src">${(s.source || "").replace(/</g, "&lt;")}</span><span>${when}</span></span>`;
           row.title = s.file;
           row.addEventListener("click", () => openSession(s.file));
@@ -1001,6 +1049,42 @@
     }
 
     /* AG-UI Phase 1: tool-call cards (see /agui/run's TOOL_CALL_* events) */
+    /* ── Progress panel (Cowork-style): one step per action, live ── */
+    const ACTION_VERB = { RUN: "Run", RUNTERM: "Run in terminal", READ: "Read", CREATE: "Create", EDIT: "Edit", BROWSER_NAV: "Open", DONE: "Finished" };
+    function describeAction(args) {
+      const a = args || {};
+      const verb = ACTION_VERB[a.kind] || a.kind || "Action";
+      const target = String(a.target || a.path || a.command || "").trim();
+      return target ? `${verb}: ${target.length > 90 ? target.slice(0, 90) + "…" : target}` : verb;
+    }
+    function progressReset(task) {
+      $("#progressList").innerHTML = "";
+      $("#progressTask").textContent = String(task || "").slice(0, 160);
+    }
+    function progressStep(label, stepState = "running") {
+      const li = document.createElement("li");
+      li.className = "p-step";
+      li.dataset.state = stepState;
+      li.innerHTML = '<span class="p-icon"></span><span class="p-label"></span>';
+      li.querySelector(".p-label").textContent = label;
+      $("#progressList").appendChild(li);
+      return li;
+    }
+    function progressSet(li, stepState, label) {
+      if (!li) return;
+      li.dataset.state = stepState;
+      if (label) li.querySelector(".p-label").textContent = label;
+    }
+    function progressOutput(path) {
+      const list = $("#outputsList");
+      if (!path || [...list.children].some((li) => li.title === path)) return;
+      list.querySelector(".cp-empty")?.remove();
+      const li = document.createElement("li");
+      li.title = path;
+      li.textContent = "📄 " + String(path).split("/").pop();
+      list.appendChild(li);
+    }
+
     function appendToolCallCard(name, args) {
       const node = document.createElement("div");
       node.className = "tool-card";
@@ -1017,12 +1101,14 @@
       }
       messages.appendChild(node);
       messages.scrollTop = messages.scrollHeight;
+      node._step = progressStep(args ? describeAction(args) : (name || "Action"));
       return node;
     }
 
     function updateToolCallCard(node, { result, blocked, reason } = {}) {
       if (!node) return;
       node.dataset.state = blocked ? "blocked" : "done";
+      progressSet(node._step, blocked ? "blocked" : "done");
       const detail = document.createElement("div");
       detail.className = "tool-card-detail";
       detail.textContent = blocked ? (reason || "blocked") : JSON.stringify(result ?? null);
@@ -1049,6 +1135,7 @@
     }
 
     function addApprovalControls(node, actionId, action) {
+      progressSet(node._step, "waiting", describeAction(action) + " — waiting for your OK");
       const row = document.createElement("div");
       row.className = "tool-card-detail";
       const approve = document.createElement("button");
@@ -1075,6 +1162,7 @@
       state.mode = mode || "plan";
       modeText.textContent = state.mode;
       document.body.dataset.mode = state.mode;
+      const pm = document.getElementById("progressMode"); if (pm) pm.textContent = state.mode;
       document.querySelectorAll("[data-mode]").forEach((button) => {
         button.setAttribute("aria-pressed", button.dataset.mode === state.mode ? "true" : "false");
       });
@@ -1161,6 +1249,8 @@
     async function sendChat(prompt) {
       sendButton.disabled = true;
       appendMessage("user", prompt);
+      progressReset(prompt);
+      const answerStep = progressStep("Working on it");
       appendMessage("system", "Pupil is waiting for Master AI...");
       const toolCards = new Map();
       let assistantText = "";
@@ -1191,6 +1281,8 @@
                 detail.textContent = JSON.stringify(payload.args);
                 node.appendChild(detail);
                 let kind = (payload.args || {}).kind || "";
+                progressSet(node._step, "running", describeAction(payload.args));
+                if (kind === "CREATE" || kind === "EDIT") progressOutput((payload.args || {}).target || (payload.args || {}).path);
                 let dispatchArgs = payload.args;
                 if (kind === "BROWSER_NAV") {
                   // /extension/approve_action only dispatches RUN/RUNTERM/
@@ -1251,6 +1343,8 @@
         }
         if (!sawAnyEvent) messages.lastElementChild.remove();
         appendMessage("assistant", assistantText || "(empty reply)");
+        progressSet(answerStep, "done", "Answered");
+        $("#progressList").appendChild(answerStep);  // last step, after the actions
         if (runInfo) {
           appendMessage("system", `Route: ${runInfo.route || "unknown"} | Model: ${runInfo.model || "unknown"} | ${runInfo.latency_ms ?? 0} ms`);
           if (runInfo.model) { state.lastAnswered = runInfo.model; renderModelBadge(); }
@@ -1262,6 +1356,8 @@
         // dropped it, so don't blow away a real tool-call card here.
         if (!sawAnyEvent && messages.lastElementChild) messages.lastElementChild.remove();
         appendMessage("system", `Chat failed: ${error.message}`);
+        progressSet(answerStep, "blocked", "Failed: " + error.message);
+        $("#progressList").appendChild(answerStep);
       } finally {
         sendButton.disabled = false;
         promptBox.focus();
@@ -1475,6 +1571,7 @@
       else if (state.pinnedModel) { text = short(state.pinnedModel); why = `Pinned: ${state.pinnedModel}`; }
       else { text = "Auto"; why = `Auto routing${state.localModel ? ` (local: ${state.localModel})` : ""}`; }
       modelText.textContent = text;
+      $("#progressModel").textContent = text;
       modelText.parentElement.title = why;
     }
 
