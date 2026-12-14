@@ -7791,6 +7791,10 @@ try:
 except Exception:
     _CLOUD_TURN_BUDGET_S = 25.0
 try:
+    _CLOUD_HOP_CAP_S = float(os.environ.get("MASTER_AI_CLOUD_HOP_CAP_S", "12"))
+except ValueError:
+    _CLOUD_HOP_CAP_S = 12.0
+try:
     _HEDGE_SLOWER_THAN_S = float(os.environ.get("MASTER_AI_HEDGE_SLOWER_THAN_S", "10"))
 except Exception:
     _HEDGE_SLOWER_THAN_S = 10.0
@@ -8846,7 +8850,11 @@ def ask_cloud(messages: Any, provider: str = "opencode") -> Any:
             _recording_slug(fn, used_model),
             messages,
             cloud_provider=used_model,
-            timeout=max(1.0, min(_CLOUD_HARD_TIMEOUT, _remaining)),
+            # One hung backup must not spend the whole budget: 2026-12-13
+            # nvidia hung 25s, every other backup was skipped and the turn
+            # said "cloud providers are unavailable". Each backup gets at
+            # most _CLOUD_HOP_CAP_S, so at least two are always tried.
+            timeout=max(1.0, min(_CLOUD_HARD_TIMEOUT, _remaining, _CLOUD_HOP_CAP_S)),
         )
         _lat = round(time.time() - _t0, 3)
         _router_metric(

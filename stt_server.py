@@ -119,6 +119,50 @@ def _load_api_master_ai_module(lane):
     return module
 
 
+def _deck_preview_file(pptx, n):
+    """The preview PNG for slide n of a deck_builder deck, or None.
+
+    Serves only <deck>_previews/slide-<n>.png next to a real .pptx inside the
+    home folder, so the route cannot be pointed at any other file.
+    """
+    from pathlib import Path
+
+    try:
+        n = int(n)
+        deck = Path(os.path.expanduser(str(pptx))).resolve()
+    except (TypeError, ValueError, OSError):
+        return None
+    home = Path.home().resolve()
+    if not 1 <= n <= 99 or deck.suffix.lower() != ".pptx" or home not in deck.parents:
+        return None
+    if not deck.is_file():
+        return None
+    png = (deck.parent / f"{deck.stem}_previews" / f"slide-{n}.png").resolve()
+    if png.parent.parent != deck.parent or not png.is_file():
+        return None
+    return png
+
+
+def _saved_pin(module, fallback=None):
+    """The model the operator has selected right now.
+
+    Each lane's copy of master_ai reads ~/.master_ai_active_model once, when
+    it is first loaded, and the model picker only rewrites the file. So a
+    lane loaded before a switch kept answering with the OLD model until the
+    server restarted (2026-12-13: the deep lane sent every turn to an
+    exhausted OpenCode Go model while the picker said NVIDIA). Read the file
+    on every request instead. Empty or "auto" means no pin (auto-router).
+    """
+    path = getattr(module, "ACTIVE_MODEL_FILE", None)
+    try:
+        value = path.read_text().strip() if path is not None and path.exists() else ""
+    except OSError:
+        return fallback
+    if value.lower() in ("", "cloud", "connected", "auto", "default"):
+        return None
+    return value
+
+
 def _get_api_master_ai_module(lane):
     lane = str(lane or "local").strip().lower() or "local"
     with _API_MASTER_AI_MODULES_LOCK:
@@ -399,7 +443,15 @@ def _health_payload():
 
 
 def _scripts_on_path():
-    here = os.path.dirname(os.path.abspath(__file__))
+    # realpath, not abspath: the service runs ~/scripts/stt_server.py, a
+    # symlink into this checkout, but ~/scripts also links 117 helper modules
+    # to the OLD master-branch checkout (master-ai-cli). Putting ~/scripts
+    # first made Pupil's server run this branch's master_ai.py on September's
+    # sensei_tables.py -- whose lane list has no ollama-cloud, so the backup
+    # chain dropped the one healthy lane (2026-12-13: "cloud providers are
+    # unavailable" while Ollama Cloud was 12/12 OK). The terminal Sensei
+    # already resolves here, because Python follows the script's symlink.
+    here = os.path.dirname(os.path.realpath(__file__))
     if here not in sys.path:
         sys.path.insert(0, here)
     return here
@@ -1853,7 +1905,14 @@ def _api_parse_actions(reply, *, mode="plan", model="", source="", session_id=""
             action["target"] = target
         if not kind or not target:
             return
-        key = (kind, target)
+        # File targets compare by real path: the typed parser expands "~"
+        # and the line fallback does not, so "~/x" and "/home/u/x" slipped
+        # past this check and CREATE ran twice -- the fallback copy with an
+        # EMPTY body, overwriting the file just written (2026-12-13).
+        if kind in ("CREATE", "EDIT", "READ"):
+            key = (kind, os.path.realpath(os.path.expanduser(target)))
+        else:
+            key = (kind, target)
         if key in seen:
             return
         seen.add(key)
@@ -2014,7 +2073,42 @@ def _api_parse_actions(reply, *, mode="plan", model="", source="", session_id=""
         )
         add(action)
 
-    return actions
+    return _in_reply_order(actions, reply)
+
+
+def _in_reply_order(actions, reply):
+    """Put actions back in the order the model wrote them.
+
+    typed_actions groups by kind (every single-line directive first, then the
+    CREATE/EDIT blocks), so "CREATE the outline, then RUN the builder" was
+    dispatched as RUN-then-CREATE and the builder ran on a file that did not
+    exist yet (2026-12-13). Each action is matched to the first unused reply
+    line that starts its directive and names its target; an action that
+    cannot be placed keeps its relative order after the placed ones.
+    """
+    lines = (reply or "").splitlines()
+    used = set()
+
+    def position(action):
+        kind = str(action.get("kind") or "").upper()
+        target = str(action.get("target") or "")
+        names = {target, os.path.basename(target)} - {""}
+        head = re.compile(rf"\b{re.escape(kind)}:", re.IGNORECASE)
+        for i, line in enumerate(lines):
+            if i in used or not head.search(line):
+                continue
+            if kind in ("CREATE", "EDIT"):
+                rest = os.path.expanduser(line.split(":", 1)[1].strip())
+                if os.path.basename(rest) not in names and rest not in names:
+                    continue
+            elif names and not any(n[:40] in line for n in names):
+                continue
+            used.add(i)
+            return i
+        return len(lines)
+
+    keyed = [(position(a), n, a) for n, a in enumerate(actions)]
+    return [a for _pos, _n, a in sorted(keyed, key=lambda t: (t[0], t[1]))]
 
 
 def _tool_find(payload):
@@ -2389,6 +2483,8 @@ def api_handle(payload):
                 _m.MODE = mode_req
             if requested_model and requested_model != "master-ai":
                 _m.PINNED_MODEL = requested_model
+            else:
+                _m.PINNED_MODEL = _saved_pin(_m, prev_pinned)
             reply = _m.handle(api_user_text, history)
             route = getattr(_m, "LAST_ROUTE", "") or "local"
             model = getattr(_m, "LAST_MODEL", "") or requested_model or "master-ai"
@@ -3516,6 +3612,24 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
             except Exception:
                 pass
             self._json({'skills': skills, 'count': len(skills)})
+            return
+
+        # GET /deck-preview?path=<deck.pptx>&n=<slide> — the PNG deck_builder
+        # rendered for one slide, so Pupil can show a filmstrip in the chat.
+        if self.path.startswith('/deck-preview?'):
+            from urllib.parse import urlparse, parse_qs as _pqs
+            qs = _pqs(urlparse(self.path).query)
+            png = _deck_preview_file((qs.get('path') or [''])[0], (qs.get('n') or [''])[0])
+            if png is None:
+                self._json({'error': 'no such preview'}, status=404)
+                return
+            data = png.read_bytes()
+            self.send_response(200)
+            self.send_header('Content-Type', 'image/png')
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Cache-Control', 'no-cache')
+            self.end_headers()
+            self.wfile.write(data)
             return
 
         # GET /sessions?file=<name> — Pupil IDE chat sidebar. No file param:

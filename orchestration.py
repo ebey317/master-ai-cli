@@ -1841,6 +1841,25 @@ def handle(
         'REMOTE_MCP: {"server":"name-or-url","method":"tools/list"|"tools/call","params":{...}} — call a configured remote MCP server after extension-side REMOTE_MCP approval\n'
         "REMEMBER: <fact>                         — save a durable note to memory\n"
         "DONE: <one-line summary>                 — explicit completion signal; ends the agent loop\n\n"
+        "SLIDE DECKS / PRESENTATIONS: never lay out slides by hand with "
+        "python-pptx. Write the outline, the builder does the design: "
+        "CREATE: ~/Desktop/Decks/<name>.deck.json (always there: auto mode may write the outline only inside Desktop) with "
+        '{"title":"...","theme":"midnight|paper|ember|forest","slides":[...]} '
+        "where each slide is one of "
+        '{"layout":"title","title":"...","subtitle":"..."}, '
+        '{"layout":"section","title":"...","subtitle":"..."}, '
+        '{"layout":"bullets","title":"...","bullets":["..."]} (max 6, short), '
+        '{"layout":"two_column","title":"...","left":{"heading":"...","bullets":["..."]},"right":{...}}, '
+        '{"layout":"stats","title":"...","stats":[{"value":"92%","label":"..."}]} (1-4), '
+        '{"layout":"quote","quote":"...","attribution":"..."}, '
+        '{"layout":"closing","title":"...","subtitle":"..."}; '
+        'any slide may add "notes". Then '
+        "RUN: python3 ~/scripts/deck_builder.py ~/Desktop/Decks/<name>.deck.json <deck path> "
+        "(the .pptx goes wherever the user asked, default ~/Desktop/Decks/<name>.pptx), "
+        "with the CREATE written BEFORE the RUN "
+        "— it prints {ok, pptx, slides, previews}; on ok:false fix the outline "
+        "it names and run it again. Finish with DONE: naming the .pptx path. "
+        "Dark themes (midnight, ember, forest) unless the user asks for light (paper).\n\n"
         f"{_tool_server_block}"
         "SEARCH: vs BROWSER_NAV: — two different tools, do not reach for the wrong "
         "one. SEARCH: is the default for facts/current events/prices/identifying "
