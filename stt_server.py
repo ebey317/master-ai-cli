@@ -1742,6 +1742,32 @@ def _synthesize_5wh(action_kind, target, reply_text, page_url):
     return {"who": who, "what": what, "where": where, "why": why, "how": how}
 
 
+_SEARCH_LINE_RE = re.compile(r"(?m)^\s*(?:\*\*)?SEARCH:(?:\*\*)?\s*(.+?)\s*$")
+_MAX_SEARCHES_PER_TURN = 3
+
+
+def _run_search_directives(m, reply):
+    """(query, results) for each SEARCH: line in a reply, via the agent's
+    own web_search (TinyFish -> Gemini -> Wikipedia -> DuckDuckGo). Read
+    only, so it runs without a confirmation; capped at 3 per turn."""
+    out = []
+    found_lines = _SEARCH_LINE_RE.findall(reply or "")
+    # A model can glue two directives onto one line ("...IndianaSEARCH: ...").
+    queries = [part for line in found_lines for part in re.split(r"(?:\*\*)?SEARCH:(?:\*\*)?", line)]
+    for q in queries:
+        q = q.strip().strip("`\"'").strip()
+        if not q or any(q == done for done, _ in out):
+            continue
+        try:
+            found = m.web_search(q)
+        except Exception as e:  # a dead search must not kill the turn
+            found = f"Search unavailable: {type(e).__name__}: {e}"
+        out.append((q, str(found or "No results.")))
+        if len(out) >= _MAX_SEARCHES_PER_TURN:
+            break
+    return out
+
+
 def _api_parse_actions(reply, *, mode="plan", model="", source="", session_id="", schedule_id="", page_context=None):
     actions = []
     seen = set()
@@ -2362,7 +2388,7 @@ def api_handle(payload):
                 # execution; the harness is the executor. Keep captured_actions as-is.
                 _server_out = []
                 _server_results = []
-            elif source == "chrome_extension" and effective_mode == "auto":
+            elif (source == "chrome_extension" or source == "pupil") and effective_mode == "auto":
                 _real = {n: o for n, o in patches}
                 for _name in ("confirm_run", "confirm_runterm", "confirm_create", "confirm_edit"):
                     if _name in _real:
@@ -2493,7 +2519,7 @@ def api_handle(payload):
                                     "error_message": "blocked or refused",
                                 })
                             else:
-                                _stdout = getattr(_r, "stdout", "") or ""
+                                _stdout = str(_r) if _r else ""
                                 _ok = getattr(_r, "ok", True)
                                 _verify_pending_clear(session_key, _target)
                                 _suffix = "" if _ok else " (exit nonzero)"
@@ -2693,6 +2719,21 @@ def api_handle(payload):
                             "error_code": "dispatcher_error",
                             "error_message": str(_e),
                         })
+                # 2026-12-13: SEARCH: is read-only and not a typed action, so
+                # it never reached the loop above -- Pupil showed the bare
+                # "SEARCH: weather tomorrow" as its whole answer. Run it here
+                # so the follow-up below answers from the results.
+                for _q, _found in _run_search_directives(_m, reply):
+                    _server_out.append(f"SEARCH {_q}:\n{_found}")
+                    _server_results.append({
+                        "kind": "SEARCH",
+                        "target": _q,
+                        "status": "success",
+                        "executed": True,
+                        "error_code": None,
+                        "error_message": None,
+                        "observed_text": str(_found)[:2000],
+                    })
                 if _server_out:
                     reply_with_results = (reply or "") + "\n\n— server-dispatched output —\n" + "\n\n".join(_server_out)
                     reply = reply_with_results
@@ -2700,7 +2741,7 @@ def api_handle(payload):
                         history[-1]["content"] = reply_with_results
                     _server_progressed = True
                     _has_run_read = any(
-                        str(_row.get("kind") or "").upper() in ("RUN", "READ")
+                        str(_row.get("kind") or "").upper() in ("RUN", "READ", "SEARCH")
                         for _row in _server_results
                     )
                     if route in ("cloud", "cloud_fast", "cloud_deep") and not _browser_only and _has_run_read:
@@ -2828,7 +2869,12 @@ def api_handle(payload):
                                     history[-1]["content"] = reply
                                 _server_results.extend(_synth_rows)
                             _browser_only = _synth_browser
-                captured_actions = _browser_only
+                # For Pupil source, include executed server results in the response
+                # since there's no browser extension to handle them separately.
+                if source == "pupil":
+                    captured_actions = _server_results + _browser_only
+                else:
+                    captured_actions = _browser_only
 
             try:
                 _m._LAST_BLOCKED_ACTION = {}
