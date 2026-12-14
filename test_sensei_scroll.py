@@ -197,7 +197,9 @@ def main():
     app._apply_scroll_to_render(9)
     assert app._output_window.render_info.vertical_scroll == 39, "glide apply failed"
     app._apply_scroll_to_render(0)
-    assert app._output_window.render_info.vertical_scroll == 48, "return to bottom failed"
+    assert app._output_window.render_info.vertical_scroll == 48, (
+        "return to bottom failed"
+    )
     app._apply_scroll_to_render(1000)  # clamp at the top of the buffer
     assert app._output_window.render_info.vertical_scroll == 0, "top clamp failed"
     app._output_window.render_info.vertical_scroll = 39
@@ -214,7 +216,9 @@ def main():
     )
     app._output_render_lines = 0
     app._apply_scroll_to_render(5)
-    assert app._output_window.render_info.vertical_scroll == 0, "empty-buffer no-op failed"
+    assert app._output_window.render_info.vertical_scroll == 0, (
+        "empty-buffer no-op failed"
+    )
 
     # ── cursor math against a REAL 60-line buffer (cache warms here) ──
     # NOTE: _output_render_lines is derived from the rendered cache, not an
@@ -239,13 +243,54 @@ def main():
     # The animator's force-apply lands within one 60fps frame after converge;
     # poll for it (disp==target flips BEFORE the apply finishes — race-safe).
     import time as _time
+
     _deadline = _time.time() + 2.0
-    while app._output_window.render_info.vertical_scroll != 28 and _time.time() < _deadline:
+    while (
+        app._output_window.render_info.vertical_scroll != 28
+        and _time.time() < _deadline
+    ):
         _time.sleep(0.01)
     assert app._output_window.render_info.vertical_scroll == 28, (
         f"animator must force vscroll: {app._output_window.render_info.vertical_scroll}"
     )
     app._output_window = real_window
+
+    # ── 2026-10-25: runaway-glide safety valve ──
+    # Live incident: _animate_scroll pegged one core at 100% for 5+ hours
+    # with the viewport visually static -- the exact external trigger that
+    # kept resetting disp/target faster than the glide could converge
+    # wasn't reproducible after the fact. This proves the fix holds
+    # regardless of cause: continuously yank the target out from under the
+    # animator (worse than any real scroll-input burst) and confirm the
+    # hard ceiling still force-stops it, _scroll_anim_active still clears,
+    # and the thread still lands on *some* target value rather than
+    # spinning forever.
+    import threading as _threading
+
+    app._scroll_disp = 0.0
+    app._scroll_target = 0.0
+    app._scroll_anim_active = False
+    _stop_yanking = _threading.Event()
+
+    def _yank_target():
+        n = 1.0
+        while not _stop_yanking.is_set():
+            with app._scroll_anim_lock:
+                app._scroll_target = n
+            n += 1.0
+            _time.sleep(0.001)  # far faster than SCROLL_TAU can ever converge
+
+    app._start_scroll_anim()
+    yanker = _threading.Thread(target=_yank_target, daemon=True)
+    yanker.start()
+    _settle_deadline = _time.time() + 3.0  # ceiling is 2.0s; this must not time out
+    while app._scroll_anim_active and _time.time() < _settle_deadline:
+        _time.sleep(0.01)
+    _stop_yanking.set()
+    yanker.join(timeout=1.0)
+    assert app._scroll_anim_active is False, (
+        "runaway glide must self-stop within the hard ceiling, not spin forever"
+    )
 
     print("PASS: focus-aware chat scroll is wired correctly")
 
