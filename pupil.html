@@ -1050,7 +1050,7 @@
 
     /* AG-UI Phase 1: tool-call cards (see /agui/run's TOOL_CALL_* events) */
     /* ── Progress panel (Cowork-style): one step per action, live ── */
-    const ACTION_VERB = { RUN: "Run", RUNTERM: "Run in terminal", READ: "Read", CREATE: "Create", EDIT: "Edit", BROWSER_NAV: "Open", DONE: "Finished" };
+    const ACTION_VERB = { RUN: "Run", RUNTERM: "Run in terminal", READ: "Read", CREATE: "Create", EDIT: "Edit", BROWSER_NAV: "Open", DONE: "Finished", SEARCH: "Search the web" };
     function describeAction(args) {
       const a = args || {};
       const verb = ACTION_VERB[a.kind] || a.kind || "Action";
@@ -1283,6 +1283,19 @@
                 let kind = (payload.args || {}).kind || "";
                 progressSet(node._step, "running", describeAction(payload.args));
                 if (kind === "CREATE" || kind === "EDIT") progressOutput((payload.args || {}).target || (payload.args || {}).path);
+                // 2026-12-13: the server already ran it (RUN, READ, SEARCH...)
+                // or it is just the closing DONE note. Show the outcome; sending
+                // it to approve_action again ran commands twice and errored on
+                // SEARCH/DONE.
+                if (payload.args && (payload.args.executed === true || kind === "DONE")) {
+                  node.dataset.managed = "1";
+                  const failed = payload.args.status && payload.args.status !== "success" && kind !== "DONE";
+                  const seen = kind === "DONE" ? payload.args.target : (payload.args.observed_text || payload.args.error_message || "");
+                  updateToolCallCard(node, failed
+                    ? { blocked: true, reason: payload.args.error_message || payload.args.status }
+                    : { result: String(seen || "done").slice(0, 600) });
+                  break;
+                }
                 let dispatchArgs = payload.args;
                 if (kind === "BROWSER_NAV") {
                   // /extension/approve_action only dispatches RUN/RUNTERM/
