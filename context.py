@@ -179,8 +179,34 @@ def _compact_history_in_place(history: Any) -> bool:
             f"to keep this session going without restarting]\n{summary}"
         ),
     }
-    history[:] = system + [note] + recent
+    history[:] = system + [note] + [_clip_bulky(m) for m in recent[:-2]] + recent[-2:]
     return True
+
+
+# 2026-12-14: the recent messages were kept verbatim whatever their size, so
+# when they were tool output (a whole web page from BROWSER_READ_PAGE, a long
+# RUN log) compaction summarized a few small old turns and freed almost
+# nothing -- live: "compacted — 121,663 → 121,746 chars". Keep the head and
+# tail of an oversized message (where the command and its outcome live) and
+# drop the middle. The last two messages are never touched.
+_CLIP_OVER = 6000
+_CLIP_HEAD = 2500
+_CLIP_TAIL = 1500
+
+
+def _clip_bulky(msg: Any) -> Any:
+    text = msg.get("content")
+    if not isinstance(text, str) or len(text) <= _CLIP_OVER:
+        return msg
+    dropped = len(text) - _CLIP_HEAD - _CLIP_TAIL
+    return {
+        **msg,
+        "content": (
+            text[:_CLIP_HEAD]
+            + f"\n[… {dropped:,} characters trimmed during compaction …]\n"
+            + text[-_CLIP_TAIL:]
+        ),
+    }
 
 
 def compact_history(history: Any) -> None:

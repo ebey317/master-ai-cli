@@ -2061,7 +2061,8 @@ class SenseiApp:
             pass
 
     def set_label(self, label: str) -> None:
-        self._label = (label or "").strip()
+        # Stored kebab-case (aoe renames panes with it); shown as words.
+        self._label = (label or "").strip().replace("-", " ")
         try:
             self._app.invalidate()
         except Exception:
