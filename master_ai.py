@@ -1306,6 +1306,7 @@ def print_thread_box_top() -> None:
     """Top rule of input frame — label sits BOTTOM-LEFT (inside the rule)."""
     cols = _term_cols()
     label = load_thread_label()
+    label = label.replace("-", " ")
     tag = f" ✏ {label} " if label else " ✏ "
     # Left-align the label on the rule (what user asked for: banner bottom-left)
     right = max(2, cols - 2 - len(tag))
@@ -1372,6 +1373,13 @@ def _auto_label_bg(history_snapshot: Any) -> None:
             f"(lowercase, hyphens, no punctuation). Output ONLY the label.\n\n{transcript}"
         )
         suggested = _ask_cloud_for_label([{"role": "user", "content": prompt}]) or ""
+        # 2026-12-14: models sometimes answer with a sentence instead of a
+        # label ("You're all set — that's the current output…"), which got
+        # slugged into "you-re-all-set-that-s-the-current-out". A label is
+        # at most 5 words; anything longer is a reply, not a title.
+        _words = re.findall(r"[A-Za-z0-9]+", suggested.split("\n")[0])
+        if not _words or len(_words) > 5:
+            suggested = ""
         if not suggested:
             # All cloud lanes dead (groq placeholder, openrouter down) —
             # derive locally from the first real user message so a title
@@ -10754,6 +10762,30 @@ def _refresh_opencode_go_key() -> None:
         pass
 
 
+_CATALOG_REFRESH_STARTED = False
+
+
+def _refresh_openrouter_catalog_in_background() -> None:
+    """Start one daemon-thread catalog download per process when the cache
+    is missing or older than its TTL. Never blocks the turn."""
+    global _CATALOG_REFRESH_STARTED
+    if _CATALOG_REFRESH_STARTED:
+        return
+    try:
+        fresh = (
+            time.time() - json.loads(_OPENROUTER_MODELS_CACHE.read_text()).get("ts", 0)
+            < _OPENROUTER_MODELS_TTL
+        )
+    except Exception:
+        fresh = False
+    if fresh:
+        return
+    _CATALOG_REFRESH_STARTED = True
+    threading.Thread(
+        target=_openrouter_model_catalog, name="openrouter-catalog", daemon=True
+    ).start()
+
+
 def _active_model_context_tokens() -> tuple:
     """The ACTIVE model's real context window, in tokens.
 
@@ -10778,9 +10810,18 @@ def _active_model_context_tokens() -> tuple:
     probe = model.split("::")[-1].strip()
     probe = probe.lstrip("/")
     if probe:
+        # 2026-12-14: the catalog was only ever downloaded by the /model
+        # picker. On a machine where nobody opened it, the cache never
+        # existed, every OpenRouter pin read as "unknown", and the budget
+        # fell to the 60k-char floor -- smaller than Sensei's own system
+        # prompt, so every turn "compacted" (saving nothing) and the status
+        # bar sat at CTX:171%. Fetch it in the background when missing or
+        # old, and use an old copy meanwhile: a model's window rarely
+        # changes, and a day-old real number beats the floor.
+        _refresh_openrouter_catalog_in_background()
         try:
             cached = json.loads(_OPENROUTER_MODELS_CACHE.read_text())
-            if time.time() - cached.get("ts", 0) < _OPENROUTER_MODELS_TTL:
+            if cached.get("models"):
                 by_id = {str(m.get("id") or ""): m for m in cached.get("models", [])}
                 # Exact match wins, and MUST keep ":free" distinct: the free
                 # and paid variants of the same model can carry very
@@ -18892,11 +18933,14 @@ def _idle_care_run(history: Any) -> None:
             done = False
         if done:
             after = sum(len(m.get("content", "") or "") for m in history)
-            print(
-                f"  \033[38;5;245m● tidied the conversation while you were away: "
-                f"{before:,} → {after:,} characters{X}"
-            )
             log(f"IDLE_COMPACT: {before} -> {after}")
+            # Only mention it when it made a real difference; "103,811 →
+            # 102,473" is noise, not news (2026-12-14).
+            if before and (before - after) / before >= 0.05:
+                print(
+                    f"  \033[38;5;245m● tidied the conversation while you were away: "
+                    f"{before:,} → {after:,} characters{X}"
+                )
     if "reload" in chores and _code_changed():
         _reload_if_code_changed(history, "")  # saves, restores, never returns
 
@@ -19537,13 +19581,23 @@ def main() -> None:
 
     show_last_summary()
 
-    # Discoverability hint: saved chats are now browsable like Hermes sessions.
-    show_hint(
-        "Past chats are saved",
-        "Type 'sessions list' to browse prior chats, then 'sessions resume <number>' to reload one.",
-    )
+    # 2026-12-14: these are first-week hints. They used to print on every
+    # launch forever, so a months-in user still read "First time? Try the
+    # tutorial" each morning. Once there are a handful of saved chats, the
+    # user has found their way around; stop showing them.
+    try:
+        _new_user = sum(1 for _ in CHATS_DIR.glob("*.chat")) < 5
+    except Exception:
+        _new_user = True
 
-    if not TUTORIAL_FILE.exists():
+    # Discoverability hint: saved chats are now browsable like Hermes sessions.
+    if _new_user:
+        show_hint(
+            "Past chats are saved",
+            "Type 'sessions list' to browse prior chats, then 'sessions resume <number>' to reload one.",
+        )
+
+    if _new_user and not TUTORIAL_FILE.exists():
         show_hint(
             "First time? Try the tutorial",
             "Type 'tutorial' to learn all features step-by-step.\nOr just start typing — I'll respond to plain English.",

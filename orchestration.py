@@ -354,7 +354,11 @@ def orchestrate(history: Any, user_text: Any, image_path: Any | None = None) -> 
         _pressure_desc = f"{_real_tokens:,} real tokens (limit {int(_wm_tokens * CONTEXT_FILL_RATIO):,} = 95% of {_wm_tokens:,} ctx, native count from {_wm_src})"
     else:
         _over_budget = total_chars >= _wm
-        _pressure_desc = f"{total_chars:,} chars (limit {_wm:,} = 95% of {(_wm_tokens or 0):,} ctx, char estimate — no real measurement yet)"
+        _pressure_desc = (
+            f"{total_chars:,} chars (limit {_wm:,} = 95% of {_wm_tokens:,} tokens, estimated)"
+            if _wm_tokens
+            else f"{total_chars:,} chars (limit {_wm:,}, safety floor — this model's window is unknown)"
+        )
     if _over_budget:
         # 2026-09-28: Elijah: "it needs to compact like all the other
         # frameworks compact. it doesn't need to restart, it just needs to
@@ -386,7 +390,7 @@ def orchestrate(history: Any, user_text: Any, image_path: Any | None = None) -> 
             print(
                 glyphs.tag(
                     "✓",
-                    f"{G}compacted — {_after_chars:,} chars now, same session.{X}\n",
+                    f"{G}compacted — {total_chars:,} → {_after_chars:,} chars, same session.{X}\n",
                 )
             )
         else:
@@ -1841,6 +1845,12 @@ def handle(
         'REMOTE_MCP: {"server":"name-or-url","method":"tools/list"|"tools/call","params":{...}} — call a configured remote MCP server after extension-side REMOTE_MCP approval\n'
         "REMEMBER: <fact>                         — save a durable note to memory\n"
         "DONE: <one-line summary>                 — explicit completion signal; ends the agent loop\n\n"
+        "REPORTING UPDATES: when you tell the user what you changed or "
+        "finished, give each update one or two plain-English sentences "
+        "that say what is different for him now, with no jargon. File "
+        "names and versions only after that, if at all. Example: "
+        "'Model label: Pupil now shows the model that actually answered, "
+        "instead of always saying deepseek-r1.'\n\n"
         "SLIDE DECKS / PRESENTATIONS: never lay out slides by hand with "
         "python-pptx. Write the outline, the builder does the design: "
         "CREATE: ~/Desktop/Decks/<name>.deck.json (always there: auto mode may write the outline only inside Desktop) with "
@@ -3207,7 +3217,17 @@ def handle(
         if not reply2:
             break
         continuation_turns += 1
-        print(_pill("STEP", f"{D}{continuation_turns}/{max_continuation_turns}{X}"))
+        # "STEP 1/300" read as 1/300th done; the 300 is a safety cap, not a
+        # plan. Show the step alone, and the cap only once it is close.
+        _near_cap = continuation_turns >= max_continuation_turns * 0.8
+        print(
+            _pill(
+                "STEP",
+                f"{D}{continuation_turns}"
+                + (f" of max {max_continuation_turns}" if _near_cap else "")
+                + f"{X}",
+            )
+        )
         if _repeats.stuck(reply2, history):
             print(
                 _pill(
