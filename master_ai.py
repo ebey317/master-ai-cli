@@ -9090,8 +9090,27 @@ def _aria_voice_settings() -> None:
         return None
 
 
+# 2026-12-13, Elijah: "the restart voice, you can turn that off." Every
+# restart spoke "Picked back up..." and then read out the whole auto-resumed
+# answer -- three restarts in ten minutes, three long speeches. A restart now
+# stays silent until he speaks; MASTER_AI_RESTART_VOICE=1 brings it back.
+_QUIET_AFTER_RESTART = False
+
+
+def _restart_voice_on() -> bool:
+    return os.environ.get("MASTER_AI_RESTART_VOICE", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
 def speak(text: str) -> Any:
     if _agent_pane_active():
+        return None
+    if _QUIET_AFTER_RESTART:
+        log("SPEAK_MUTED: restart turn, voice stays off until the operator speaks")
         return None
     if not text:
         return
@@ -15310,61 +15329,14 @@ def show_doctor() -> Any:
 
 
 def run_in_terminal(cmd: Any) -> Any:
-    """Spawn cmd in a fresh graphical terminal window. Fire-and-forget —
-    we do NOT wait, do NOT capture output, do NOT impose a timeout.
-    For visual / interactive scripts (matrix-rain, htop, vim, curses apps)
-    that need a real TTY. Keeps the terminal open after exit with a
-    'press Enter to close' so brief output doesn't vanish.
-    Fallback chain: x-terminal-emulator (Debian alt) → gnome-terminal → xterm.
-    Returns a status string; the actual run happens in the spawned window."""
-    print(f"\n  🥷  {BOLD}Spawning in new terminal:{X} {Y}{cmd}{X}")
-    import typed_actions
-
-    _typed = typed_actions.TypedAction(
-        kind="RUNTERM",
-        target=cmd,
-        cwd=os.getcwd(),
-        created_by_model=globals().get("_LAST_MODEL", ""),
-        status=typed_actions.Status.EXECUTING,
-    )
-    typed_actions.classify_risk(_typed)
-    wrapped = f"{cmd}; echo; read -p 'Press Enter to close...'"
-    candidates = [
-        ["x-terminal-emulator", "-e", "bash", "-c", wrapped],
-        ["gnome-terminal", "--", "bash", "-c", wrapped],
-        ["xterm", "-e", f'bash -c "{wrapped}"'],
-    ]
-    for argv in candidates:
-        try:
-            subprocess.Popen(
-                argv,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            print(_pill("SPAWNED", f"{D}{argv[0]} · {cmd[:50]}{X}"))
-            log(f"PC_RUNTERM: {cmd} via {argv[0]}")
-            # "completed" = spawned; fire-and-forget, we never see the
-            # terminal's own exit code (see docstring above).
-            _typed.status = typed_actions.Status.COMPLETED
-            _typed.extras.update({"spawned_via": argv[0]})
-            _record_live_typed_action(_typed)
-            return f"[spawned in {argv[0]}]"
-        except FileNotFoundError:
-            continue
-        except Exception as e:
-            log(f"RUNTERM_ERROR ({argv[0]}): {e}")
-            continue
-    print(
-        _pill(
-            "ERROR",
-            f"{D}no graphical terminal available (tried x-terminal-emulator, gnome-terminal, xterm){X}",
-        )
-    )
-    _typed.status = typed_actions.Status.FAILED
-    _typed.extras.update({"error": "no graphical terminal available"})
-    _record_live_typed_action(_typed)
-    return "no-terminal-available"
+    """Opened a new graphical terminal until 2026-12-13; new windows are off
+    now (see confirm_runterm). Kept for already-approved queue entries: a
+    command that prints and exits runs captured, an interactive one is
+    refused, since its window would never report back."""
+    if _looks_interactive_run(cmd):
+        log(f"RUNTERM-NO-WINDOWS (approved entry): {cmd}")
+        return "no-new-windows: interactive commands need the user's own terminal"
+    return run_command(cmd)
 
 
 # ── KICK ESCAPE FROM CONFIRM PROMPTS ─────────────────────────
@@ -16183,14 +16155,12 @@ def confirm_runterm(cmd: str) -> Any:
         _record_blocked_action("runterm", cmd, policy_issue, "POLICY-RUNTERM-BLOCK")
         return None
 
-    # Nobody watches a window the headless agent opens, and its output never
-    # comes back: run anything that can be captured as an ordinary command.
-    if _agent_pane_active() and not _looks_interactive_run(cmd):
-        return confirm_run(cmd)
-
-    if _agent_repeat_blocked("runterm", cmd):
-        return None
-
+    # 2026-12-13, Elijah: "remove the code that makes him open up other
+    # terminals. we don't need that anymore." A window nobody watches sends
+    # no output back, so the model kept re-asking (23 windows in a minute).
+    # RUNTERM keeps every safety gate above; after them, apps still open,
+    # anything that prints and exits runs captured through RUN, and anything
+    # that needs a live human is refused with a non-interactive hint.
     desktop_argv = _desktop_launch_from_command(cmd)
     if desktop_argv:
         print(
@@ -16199,6 +16169,9 @@ def confirm_runterm(cmd: str) -> Any:
         log(f"RUNTERM-REDIRECT-DESKTOP: {cmd}")
         _audit("DESKTOP-REDIRECT", cmd)
         return _launch_desktop_argv(desktop_argv, label="desktop target")
+
+    if _agent_repeat_blocked("runterm", cmd):
+        return None
 
     if cmd.rstrip().endswith("\\"):
         print(
@@ -16246,100 +16219,21 @@ def confirm_runterm(cmd: str) -> Any:
     if _is_sudo_cmd(cmd):
         return _sudo_handoff(cmd)
 
-    if is_approved(cmd, cwd=os.getcwd()):
-        print(
-            glyphs.tag("⚡", f"{C}{glyphs.label('approved')}{X}{Y}{cmd}{X}", colour=C)
+    if _looks_interactive_run(cmd):
+        why = (
+            "new terminal windows are off -- nothing watches them and their "
+            "output never comes back. Use a form that prints and exits "
+            "(top -b -n 1, tail -n 50 FILE, ssh -o BatchMode=yes HOST 'CMD', "
+            "git --no-pager ...), or ask the user to run it themselves."
         )
-        _audit("RUNTERM", cmd)
-        if _fire_hook_or_block("pre_runterm", cmd):
-            _record_blocked_action(
-                "runterm",
-                cmd,
-                globals().get("_LAST_HOOK_BLOCK", {}).get("reason", "pre_runterm hook"),
-                "RUNTERM-BLOCK-HOOK",
-            )
-            return None
-        result = run_in_terminal(cmd)
-        _remember_last_action("runterm", command=cmd)
-        return result
-
-    if globals().get("MODE", "plan") == "auto":
-        print(
-            glyphs.tag(
-                "⚡",
-                f"{C}{glyphs.label('auto-flow')}{X}{D}new terminal · {X}{Y}{cmd}{X}",
-                colour=C,
-            )
-        )
-        _audit("RUNTERM-AUTO", cmd)
-        if _fire_hook_or_block("pre_runterm", cmd):
-            _record_blocked_action(
-                "runterm",
-                cmd,
-                globals().get("_LAST_HOOK_BLOCK", {}).get("reason", "pre_runterm hook"),
-                "RUNTERM-BLOCK-HOOK",
-            )
-            return None
-        result = run_in_terminal(cmd)
-        _remember_last_action("runterm", command=cmd)
-        return result
-
-    print(f"\n{D}╔══════════════════════════════════════════════════════╗{X}")
-    print(f"{D}║  🥷  {BOLD}AI wants to run in a NEW terminal:{X}")
-    print(f"{D}║  {Y}  {cmd}{X}")
-    print(f"{D}╠══════════════════════════════════════════════════════╣{X}")
-    _opts = [
-        ("1", BTN_G, "Yes     — spawn in new terminal       "),
-        # Was labelled 3 with no option 2 anywhere. The branch below is
-        # `if choice == "1": ... else: skip`, so 2 and 3 have always taken
-        # the identical path — relabelling to 2 changes no behaviour, it just
-        # matches every other gate and makes "2" a real answer.
-        ("2", BTN_R, "No      — skip                          "),
-    ]
-    for _l in _opt_lines(_opts):
-        print(f"{D}{_l}")
-    print(f"{D}╚══════════════════════════════════════════════════════╝{X}")
-    choice = _safe_choice(
-        f"  {BOLD}Choose ({'/'.join(c for c, _s, _d in _opts)}) — or y/n: {X}",
-        options=_opts,
-        aliases={"y": "1", "n": "2"},
-        audit_cmd=cmd,
-    )
-    if choice is None:
-        _record_blocked_action(
-            "runterm", cmd, "no live terminal for confirmation", "RUNTERM-BLOCK-NO-TTY"
-        )
-        _queue_for_approval(
-            "run_terminal",
-            who="master_ai.confirm_runterm",
-            what=cmd,
-            where=os.getcwd(),
-            why="no live terminal to confirm",
-            how="run_in_terminal(cmd) on approval",
-            payload={"cmd": cmd},
-        )
+        print(_pill("BLOCKED", f"{D}no new terminal windows: {cmd[:60]}{X}"))
+        log(f"RUNTERM-NO-WINDOWS: {cmd}")
+        _audit("RUNTERM-NO-WINDOWS", cmd)
+        _record_blocked_action("runterm", cmd, why, "RUNTERM-NO-WINDOWS")
         return None
-    _check_kick_escape(choice)
-    if choice == "1":
-        _audit("RUNTERM", cmd)
-        if _fire_hook_or_block("pre_runterm", cmd):
-            _record_blocked_action(
-                "runterm",
-                cmd,
-                globals().get("_LAST_HOOK_BLOCK", {}).get("reason", "pre_runterm hook"),
-                "RUNTERM-BLOCK-HOOK",
-            )
-            return None
-        result = run_in_terminal(cmd)
-        _remember_last_action("runterm", command=cmd)
-        return result
-    print(glyphs.tag("⏭", f"{Y}Skipped.{X}"))
-    globals()["_LAST_DENIED_ACTION"] = {"kind": "runterm", "command": cmd}
-    _record_blocked_action(
-        "runterm", cmd, "user declined RUNTERM command", "RUNTERM-DENIED"
-    )
-    _remember_last_action("runterm_denied", command=cmd)
-    return None
+
+    log(f"RUNTERM-AS-RUN: {cmd}")
+    return confirm_run(cmd)
 
 
 def _looks_like_english(s: str) -> bool:
@@ -19747,6 +19641,8 @@ def main() -> None:
                             }
                         )
                         resumed_from_notes = True
+                        if not _restart_voice_on():
+                            globals()["_QUIET_AFTER_RESTART"] = True
                         try:
                             first_bullet = next(
                                 (
@@ -19782,6 +19678,8 @@ def main() -> None:
                                 "…" if len(last_you) > 140 else ""
                             )
                             recap = f'🔄 Picked back up after an update — last thing you said: "{preview}"'
+                            if not _restart_voice_on():
+                                globals()["_QUIET_AFTER_RESTART"] = True
                             print(f"\n  {C}{recap}{X}\n")
                             history.append(
                                 {
@@ -19831,6 +19729,8 @@ def main() -> None:
     # message the operator was actually mid-typing during a hot-reload
     # takes priority over an auto-continue nudge from a save+refresh, and
     # the two triggers shouldn't coincide in practice anyway.
+    if resumed_from_notes and not _restart_voice_on():
+        globals()["_QUIET_AFTER_RESTART"] = True
     if resumed_from_notes:
         # 2026-09-25: first live run of this exact mechanism surfaced a
         # real relevance bug, not a wiring bug -- Elijah: "it's still
@@ -19911,6 +19811,8 @@ def main() -> None:
             globals()["PENDING_USER_NOTE"] = ""
             print(glyphs.tag("▶", f"{C}Redirecting to AI:{X} {cmd}"))
         else:
+            # A real prompt from the operator: the restart's quiet is over.
+            globals()["_QUIET_AFTER_RESTART"] = False
             draw_status_bar(history)
             maybe_auto_label(history)
             if _SENSEI_APP is None:

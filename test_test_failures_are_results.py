@@ -24,6 +24,11 @@ def _fake_runs(monkeypatch, outcomes):
 
     monkeypatch.setattr(master_ai, "confirm_run", confirm_run)
     monkeypatch.setattr(master_ai, "_fire_on_blocked", lambda *a, **k: None)
+    # Other test files leave Tahuti's pane mode or a pending block behind;
+    # this is about the RUN chain, so pin both.
+    monkeypatch.delenv("MASTER_AI_AGENT_DIR", raising=False)
+    monkeypatch.setattr(master_ai, "_agent_pane_active", lambda: False)
+    monkeypatch.setattr(master_ai, "_LAST_BLOCKED_ACTION", {}, raising=False)
     return ran
 
 

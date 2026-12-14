@@ -835,10 +835,10 @@ class TestTypedLifecycleDispatch(_IsolateRuntimeState, unittest.TestCase):
                 master_ai.run_command(f"echo n{i}")
         self.assertEqual(len(master_ai._LAST_LIVE_TYPED_ACTIONS), cap)
 
-    def test_run_in_terminal_spawns_and_records_completed(self):
-        """RUNTERM: first available terminal emulator wins, status completed."""
+    def test_run_in_terminal_never_opens_a_window(self):
+        """2026-12-13: new terminal windows are off. An interactive command is
+        refused; nothing is spawned."""
         spawns = []
-        # First candidate succeeds — patch Popen to a real no-op recorder.
         with ExitStack() as st:
             self._patch_run_env(st)
             st.enter_context(
@@ -849,29 +849,8 @@ class TestTypedLifecycleDispatch(_IsolateRuntimeState, unittest.TestCase):
                 )
             )
             res = master_ai.run_in_terminal("htop")
-        self.assertIn("spawned", res)
-        self.assertEqual(len(spawns), 1)
-        last = master_ai._LAST_LIVE_TYPED_ACTIONS[-1]
-        self.assertEqual(last["kind"], "RUNTERM")
-        self.assertEqual(last["status"], "completed")
-        self.assertIn("spawned_via", last["extras"])
-
-    def test_run_in_terminal_no_terminal_available_fails(self):
-        """Every candidate raises FileNotFoundError → status failed."""
-        with ExitStack() as st:
-            self._patch_run_env(st)
-            st.enter_context(
-                mock.patch.object(
-                    master_ai.subprocess,
-                    "Popen",
-                    mock.MagicMock(side_effect=FileNotFoundError()),
-                )
-            )
-            res = master_ai.run_in_terminal("htop")
-        self.assertEqual(res, "no-terminal-available")
-        last = master_ai._LAST_LIVE_TYPED_ACTIONS[-1]
-        self.assertEqual(last["status"], "failed")
-        self.assertIn("no graphical terminal", last["extras"]["error"])
+        self.assertIn("no-new-windows", res)
+        self.assertEqual(spawns, [])
 
     def test_typed_action_rejected_by_validator_has_lifecycle_trace(self):
         """The gate + validator reject invalid payloads; a valid TypedAction
