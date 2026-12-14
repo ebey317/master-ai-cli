@@ -2716,6 +2716,16 @@ def process_reply(
             ):
                 _ma().log(f"CHAIN_CONTINUE: informational nonzero exit on {cmd}")
                 continue
+            # Failing tests are a result the model must read and keep
+            # working from, not a crash that ends the turn.
+            if isinstance(result, _ma().RunResult) and _ma()._is_test_failures_result(
+                cmd, result.exit_code
+            ):
+                _ma().log(f"CHAIN_CONTINUE: test failures reported by {cmd}")
+                _ran_ok.append(_ma()._format_tool_result("RUN", cmd, result))
+                if continue_after_tools:
+                    tool_result_feedback.append(_ran_ok[-1])
+                continue
             # Feed safeguard-blocked directives back into history so the next
             # model turn sees the BLOCKED instead of hallucinating that the
             # command ran. Without this the LLM (esp. cloud lanes) would

@@ -13590,6 +13590,33 @@ def _is_web_grep_no_match(cmd: Any, exit_code: Any | None = None) -> Any:
     return _first_shell_word(parts[-1]) in {"grep", "egrep", "fgrep", "rg"}
 
 
+_TEST_RUNNER_RE = re.compile(
+    r"^(?:pytest|py\.test|python3?\s+-m\s+(?:pytest|unittest))(?:\s|$)"
+)
+
+
+def _is_test_failures_result(cmd: Any, exit_code: Any | None = None) -> bool:
+    """True when a test runner exited 1: it RAN and some tests failed. That
+    is the answer to "run the tests", not a broken tool. 2026-12-13 live:
+    `pytest -q --maxfail=1` exited 1 on one flaky live test, Sensei treated
+    it as a crash, skipped every remaining command and forced a "short
+    closing answer" at step 2/300 -- Elijah got a verdict built on 114 of
+    1,797 tests. Exit 2+ (interrupted, usage error, internal error, no
+    tests collected) still counts as a real failure. Only a bare runner
+    counts: in `cd x && pytest` the 1 could be cd's own failure."""
+    if exit_code not in (1, "1") or not cmd:
+        return False
+    s = str(cmd).strip()
+    if "&&" in s or "||" in s or ";" in s or len(_split_top_level_pipes(s) or [s]) > 1:
+        return False
+    while s and "=" in s.split(None, 1)[0]:  # FOO=bar pytest ...
+        parts = s.split(None, 1)
+        if len(parts) < 2:
+            return False
+        s = parts[1].lstrip()
+    return bool(_TEST_RUNNER_RE.match(s))
+
+
 def _is_informational_cmd(cmd: str, exit_code: Any | None = None) -> bool:
     """True for commands whose nonzero exits are diagnostic answers, not
     failures. `systemctl status` returns 3 when a service is inactive —
