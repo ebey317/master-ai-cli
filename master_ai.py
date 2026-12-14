@@ -19731,6 +19731,13 @@ def main() -> None:
     # the two triggers shouldn't coincide in practice anyway.
     if resumed_from_notes and not _restart_voice_on():
         globals()["_QUIET_AFTER_RESTART"] = True
+    # 2026-12-13: Tahuti's headless pane has nobody to continue for -- its
+    # history showed the resume prompt answered with "Task complete." / "Hi!"
+    # after every restart: a paid model call each time, and a chance to redo
+    # finished work. Its next real goal arrives through the inbox.
+    if resumed_from_notes and _agent_pane_active():
+        log("AUTO_RESUME_SKIPPED: headless agent pane, waiting for the next goal")
+        resumed_from_notes = False
     if resumed_from_notes:
         # 2026-09-25: first live run of this exact mechanism surfaced a
         # real relevance bug, not a wiring bug -- Elijah: "it's still
