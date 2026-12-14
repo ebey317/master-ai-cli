@@ -290,6 +290,14 @@
     .cp-card h3 { margin: 0 0 8px; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text2); }
     .cp-task { margin: 0 0 8px; font-size: 12px; color: var(--text); line-height: 1.4; }
     .cp-task:empty { display: none; }
+    .deck-preview { align-self: stretch; border: 1px solid var(--border, #2a2f3a); border-radius: 12px; padding: 10px 12px; background: var(--panel, rgba(255,255,255,.03)); }
+    .deck-head { font-size: 13px; font-weight: 600; margin-bottom: 8px; color: var(--text); }
+    .deck-strip { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 4px; scroll-snap-type: x mandatory; }
+    .deck-strip a { flex: 0 0 auto; scroll-snap-align: start; border-radius: 8px; overflow: hidden; outline-offset: 2px; transition: transform .15s ease; }
+    .deck-strip a:hover, .deck-strip a:focus-visible { transform: translateY(-2px); }
+    .deck-strip img { display: block; width: 240px; aspect-ratio: 16 / 9; object-fit: cover; background: #0b0f17; }
+    .deck-none { font-size: 12px; color: var(--text2); }
+    @media (prefers-reduced-motion: reduce) { .deck-strip a { transition: none; } }
     .cp-steps, .cp-outputs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
     .p-step { display: flex; gap: 8px; align-items: flex-start; font-size: 12px; color: var(--text2); line-height: 1.35; }
     .p-step .p-label { overflow-wrap: anywhere; }
@@ -1202,6 +1210,46 @@
       list.appendChild(li);
     }
 
+    // 2026-12-13: deck_builder.py prints {"ok":true,"pptx":...,"previews":[...]}.
+    // Show the slides themselves, the way Cowork shows what it made.
+    function deckFromResult(text) {
+      const m = String(text || "").match(/\{"ok": ?true, ?"pptx":[^\n]*\}/);
+      if (!m) return null;
+      try {
+        const d = JSON.parse(m[0]);
+        return d.pptx && Array.isArray(d.previews) ? d : null;
+      } catch { return null; }
+    }
+    function appendDeckPreview(deck) {
+      const wrap = document.createElement("div");
+      wrap.className = "deck-preview";
+      const head = document.createElement("div");
+      head.className = "deck-head";
+      head.textContent = `🖼️ ${String(deck.pptx).split("/").pop()} · ${deck.slides} slides`;
+      head.title = deck.pptx;
+      wrap.appendChild(head);
+      const strip = document.createElement("div");
+      strip.className = "deck-strip";
+      deck.previews.forEach((_p, i) => {
+        const url = `/deck-preview?path=${encodeURIComponent(deck.pptx)}&n=${i + 1}&t=${Date.now()}`;
+        const a = document.createElement("a");
+        a.href = url; a.target = "_blank"; a.rel = "noopener";
+        const img = document.createElement("img");
+        img.src = url; img.alt = `Slide ${i + 1}`; img.loading = "lazy";
+        a.appendChild(img);
+        strip.appendChild(a);
+      });
+      if (!deck.previews.length) {
+        const none = document.createElement("div");
+        none.className = "deck-none";
+        none.textContent = "Deck saved. Previews need LibreOffice.";
+        strip.appendChild(none);
+      }
+      wrap.appendChild(strip);
+      messages.appendChild(wrap);
+      messages.scrollTop = messages.scrollHeight;
+    }
+
     function appendToolCallCard(name, args) {
       const node = document.createElement("div");
       node.className = "tool-card";
@@ -1407,6 +1455,8 @@
                 // SEARCH/DONE.
                 if (payload.args && (payload.args.executed === true || kind === "DONE")) {
                   node.dataset.managed = "1";
+                  const deck = deckFromResult(payload.args.observed_text);
+                  if (deck) { progressOutput(deck.pptx); appendDeckPreview(deck); }
                   const failed = payload.args.status && payload.args.status !== "success" && kind !== "DONE";
                   const seen = kind === "DONE" ? payload.args.target : (payload.args.observed_text || payload.args.error_message || "");
                   updateToolCallCard(node, failed
