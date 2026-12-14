@@ -4,7 +4,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue)](https://python.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-64%20files-green)](tests/)
+[![Tests](https://img.shields.io/badge/tests-138%20files-green)](tests/)
 [![Platform](https://img.shields.io/badge/Platform-Linux-blue)]()
 
 ![Master AI — one controller runs the whole operation](assets/master-ai-hero.webp)
@@ -15,6 +15,8 @@
 - **Pupil** — the browser extension. Same brain, same memory, visual side panel for web work.
 
 The runtime routes between local models (Ollama) and cloud providers (OpenRouter, Groq, Gemini, Anthropic, OpenAI) based on task need, cost, and availability. It is designed to work offline by default and escalate to cloud only when necessary.
+
+> **Reviewers & hiring managers:** [ENGINEERING.md](ENGINEERING.md) is the "how it works and why it's hard" story, written for someone who has never met the author.
 
 ---
 
@@ -72,22 +74,22 @@ flowchart LR
 
 | File | Lines | Responsibility |
 |---|---|---|
-| `master_ai.py` | ~8K | Thin delegate wrappers; legacy loop entry |
-| `orchestration.py` | ~4K | REPL loop: `handle → orchestrate` |
-| `dispatch.py` | ~2.9K | Reply parsing and typed-action dispatch |
-| `context.py` | ~375 | Compaction, memory, and session summarization |
-| `routing.py` | ~546 | Model routing and provider selection |
-| `runtime_host.py` | ~150 | Thread-local caller binding for lane-isolated copies |
-| `sensei_tui.py` | ~1.1K | Terminal UI |
-| `sensei_reasoning_loop.py` | ~465 | Browser-turn reasoning |
-| `skill_runtime.py` | ~476 | Skill state machine |
-| `approval_queue.py` | ~403 | Safety: destructive-action approval |
-| `hooks.py` | ~428 | Pre/post file-operation guards |
-| `capabilities.py` | ~227 | Hardware capability detection |
-| `observability.py` | ~214 | Monitoring and audit logging |
-| `router.py` | ~111 | Model selection (local vs cloud) |
-| `subagent_registry.py` | ~149 | Subagent registration and dispatch |
-| `tts_server.py` | ~84 | Text-to-speech server |
+| `master_ai.py` | ~22.6K | Core agent runtime and loop entry |
+| `orchestration.py` | ~3.3K | REPL loop: `handle → orchestrate` |
+| `dispatch.py` | ~3.2K | Reply parsing and typed-action dispatch |
+| `context.py` | ~386 | Compaction, memory, and session summarization |
+| `routing.py` | ~561 | Model routing and provider selection |
+| `runtime_host.py` | ~96 | Thread-local caller binding for lane-isolated copies |
+| `sensei_tui.py` | ~2.2K | Terminal UI |
+| `sensei_reasoning_loop.py` | ~929 | Browser-turn reasoning |
+| `skill_runtime.py` | ~510 | Skill state machine |
+| `approval_queue.py` | ~497 | Safety: destructive-action approval |
+| `hooks.py` | ~593 | Pre/post file-operation guards |
+| `capabilities.py` | ~324 | Hardware capability detection |
+| `observability.py` | ~219 | Monitoring and audit logging |
+| `router.py` | ~140 | Model selection (local vs cloud) |
+| `subagent_registry.py` | ~155 | Subagent registration and dispatch |
+| `tts_server.py` | ~134 | Text-to-speech server |
 
 **Browser extension:** `sensei_extension/` — content scripts, service worker, side panel, native messaging host.
 
@@ -101,12 +103,12 @@ flowchart LR
 
 | Metric | Count |
 |---|---|
-| Python lines | ~43,000 |
-| Shell lines | ~10,000 |
-| JavaScript lines | ~7,900 |
+| Python lines | ~99,000 |
+| Shell lines | ~10,900 |
+| JavaScript lines | ~9,700 |
 | HTML lines | ~2,200 |
-| Test files | 64 |
-| Total files | 470 |
+| Test files | 138 |
+| Total files (tracked) | 539 |
 
 ---
 
@@ -235,7 +237,7 @@ Once you know who Linux is, what the superintendent does, why the promoter is th
 - **June 2026** — Added browser automation, subagents, systemd services, 57 test files.
 - **Present** — Running on Hermes Agent. The promoter still works. The nightclub is open.
 
-I'm a self-taught developer. HVAC installer by day, building AI systems by night. I started with Anthropic's paid Claude, and it was good — but I couldn't afford it. So I found open models, found free API providers, and built an agent system that runs on my machine, uses my keys, follows my rules, and works whether I'm online or not.
+I'm a self-taught developer. Facility maintenance by day, building AI systems by night. I started with Anthropic's paid Claude, and it was good — but I couldn't afford it. So I found open models, found free API providers, and built an agent system that runs on my machine, uses my keys, follows my rules, and works whether I'm online or not.
 
 ---
 
@@ -289,7 +291,7 @@ MIT — see [LICENSE](LICENSE).
 
 ## Author
 
-**Elijah Wilkins** — AI systems builder, HVAC engineer, creator of Master AI.
+**Elijah Wilkins** — AI agent engineer (self-taught), creator of Master AI.
 
 - GitHub: [@ebey317](https://github.com/ebey317)
 - Repository: [ebey317/master-ai-cli](https://github.com/ebey317/master-ai-cli)
