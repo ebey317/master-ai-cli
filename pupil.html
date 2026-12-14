@@ -659,7 +659,7 @@
       <div class="chip-row">
         <span class="chip">Health <strong id="healthText">checking</strong></span>
         <span class="chip">Mode <strong id="modeText">plan</strong></span>
-        <span class="chip">Local model <strong id="modelText">master-ai</strong></span>
+        <span class="chip">Model <strong id="modelText">…</strong></span>
       </div>
       <span class="spacer"></span>
       <div class="mode-buttons" role="group" aria-label="Mode">
@@ -1089,7 +1089,8 @@
         const health = await healthRes.json();
         const status = await statusRes.json();
         healthText.textContent = health.ollama || "unknown";
-        modelText.textContent = status.model || health.model || "master-ai";
+        state.localModel = status.model || health.model || "";
+        renderModelBadge();
         setModeButtons(status.mode || "plan");
         healthDot.style.background = health.ok ? "var(--auto)" : "var(--plan)";
         const mem = status.mem || {};
@@ -1252,6 +1253,7 @@
         appendMessage("assistant", assistantText || "(empty reply)");
         if (runInfo) {
           appendMessage("system", `Route: ${runInfo.route || "unknown"} | Model: ${runInfo.model || "unknown"} | ${runInfo.latency_ms ?? 0} ms`);
+          if (runInfo.model) { state.lastAnswered = runInfo.model; renderModelBadge(); }
         }
         loadStatus();
       } catch (error) {
@@ -1448,6 +1450,11 @@
 
     modelSelect.addEventListener("change", () => {
       state.modelOverride = modelSelect.value;
+      // Clearing the per-message choice does NOT unpin the server, so fall
+      // back to the server's own pin rather than claiming "Auto".
+      state.pinnedModel = modelSelect.value || state.serverPin || "";
+      state.lastAnswered = "";                // next reply will confirm it
+      renderModelBadge();
       appendMessage("system", state.modelOverride
         ? `This conversation now requests model: ${state.modelOverride} (per-message).`
         : "Model override cleared — router decides per message.");
@@ -1457,11 +1464,28 @@
     // reports the active pin (`auto:false` + `active:<id>`), but the composer
     // used to always show "Auto (router)" — a GUI claiming auto while the
     // server is hard-pinned to e.g. poolside/laguna. Show the pin when set.
+    // 2026-12-13: the header said "Local model: master-ai" (Sensei's local
+    // Ollama name) while a pinned cloud model did every turn. The badge now
+    // names who is really answering: the model that answered last, else the
+    // pin, else Auto — the hover title says which of the three it is.
+    function renderModelBadge() {
+      const short = (id) => String(id || "").replace(/^[a-z0-9-]+::/i, "");
+      let text, why;
+      if (state.lastAnswered) { text = short(state.lastAnswered); why = `Last reply came from ${state.lastAnswered}`; }
+      else if (state.pinnedModel) { text = short(state.pinnedModel); why = `Pinned: ${state.pinnedModel}`; }
+      else { text = "Auto"; why = `Auto routing${state.localModel ? ` (local: ${state.localModel})` : ""}`; }
+      modelText.textContent = text;
+      modelText.parentElement.title = why;
+    }
+
     async function syncModelState() {
       try {
         const res = await fetch("/models", { cache: "no-store" });
         const body = await res.json();
         refreshComposerSelect([]);
+        state.serverPin = (body && body.auto === false && body.active) ? body.active : "";
+        state.pinnedModel = state.serverPin;
+        renderModelBadge();
         if (body && body.auto === false && body.active) {
           const opt = document.createElement("option");
           opt.value = body.active;
