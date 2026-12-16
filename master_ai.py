@@ -8054,8 +8054,62 @@ def _set_reasoning_only(flag: bool) -> None:
         pass
 
 
-def _lane_reply(fn: Any, messages: Any) -> Any:
+_CLOUD_TOOL_BLOCK_PREFIXES = (
+    "[RUN RESULT]",
+    "[RUNTERM RESULT]",
+    "[SEARCH RESULT]",
+    "[READ RESULT]",
+    "[File contents]",
+    "[EDIT RESULT]",
+    "[CREATE RESULT]",
+    "[TASK LIST RESULT]",
+    "[SUBAGENT RESULT]",
+    "[SUBAGENT ERROR]",
+    "[SEND_EMAIL RESULT]",
+    "[SEND_TELEGRAM RESULT]",
+    "[FBPOST RESULT]",
+    "[BROWSER RESULT]",
+    "[TOOL FAILED]",
+    "[TOOL BLOCKED]",
+    "[READ FAILED]",
+    "[HOOK BLOCKED]",
+    "[Directive repair]",
+)
+
+
+def _cloud_request_size(messages: Any) -> tuple:
+    """(total chars, tool-output chars) for a cloud request, no content read out.
+
+    Cheap: one len() and one prefix check per message. Tool blocks are the
+    labelled results the loop appends after RUN/READ/etc.; counting them tells
+    us next time whether a slow request was mostly injected tool output.
+    """
+    total = tool = 0
+    for message in messages or ():
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if not isinstance(content, str):
+            continue
+        n = len(content)
+        total += n
+        if content.lstrip().startswith(_CLOUD_TOOL_BLOCK_PREFIXES):
+            tool += n
+    return total, tool
+
+
+def _log_cloud_request_size(messages: Any, provider: Any = None) -> None:
+    """One number-only log line per real provider call. Never logs text."""
+    total, tool = _cloud_request_size(messages)
+    line = f"CLOUD_REQUEST_SIZE: total_chars={total} tool_chars={tool}"
+    if provider:
+        line += f" provider={provider}"
+    log(line)
+
+
+def _lane_reply(fn: Any, messages: Any, lane: Any = None) -> Any:
     """Call a lane and report (text, reasoning_only) for THAT call."""
+    _log_cloud_request_size(messages, lane)
     _set_reasoning_only(False)
     try:
         text = fn(messages)
@@ -8137,13 +8191,16 @@ def _race_first_answer(
     started = {}
     try:
         fut = _CLOUD_CALL_EXECUTOR.submit(
-            _lane_reply, _recording_slug(primary_fn, primary_lane), messages
+            _lane_reply,
+            _recording_slug(primary_fn, primary_lane),
+            messages,
+            primary_lane,
         )
         futures[fut] = (primary_lane, True)
         started[fut] = time.time()
         for lane, fn in list(backups or []):
             f2 = _CLOUD_CALL_EXECUTOR.submit(
-                _lane_reply, _recording_slug(fn, lane), messages
+                _lane_reply, _recording_slug(fn, lane), messages, lane
             )
             futures[f2] = (lane, False)
             started[f2] = time.time()
@@ -8203,6 +8260,8 @@ def _call_with_hard_timeout(
     cloud_provider: Any | None = None,
     **kwargs,
 ) -> Any:
+    if cloud_provider:
+        _log_cloud_request_size(args[0] if args else None, cloud_provider)
     future = _CLOUD_CALL_EXECUTOR.submit(fn, *args, **kwargs)
     try:
         # 2026-08-30: poll in ~1s slices instead of one blocking
@@ -11768,6 +11827,24 @@ def _model_required_key(model: Any) -> Any:
     return "openrouter" if "/" in m else ""
 
 
+def _model_key_ready(key_name: Any) -> bool:
+    """Is the key the CALLER will actually read present?
+
+    Ollama Cloud and OpenCode Go read their secrets from ~/.hermes/.env at
+    call time, not from the master-ai keychain. Asking load_keys() for them
+    reported "key not saved; calls will fail" while the same calls worked.
+    Check each provider through the reader that provider actually uses.
+    """
+    if not key_name:
+        return True  # no key needed for this lane
+    name = str(key_name).strip().lower()
+    if name == "ollama-cloud":
+        return bool(_ollama_cloud_key())
+    if name in ("opencode-go", "opencode_go"):
+        return bool(_opencode_go_key())
+    return bool((load_keys().get(key_name) or "").strip())
+
+
 def _pin_model_choice(choice: Any) -> tuple:
     global PINNED_MODEL
     resolved = _resolve_model_choice(choice)
@@ -11797,8 +11874,7 @@ def _pin_model_choice(choice: Any) -> tuple:
     msg = f"{G}✅ Selected model: {W}{resolved}{X}"
     key_name = _model_required_key(resolved)
     if key_name:
-        keys_now = load_keys()
-        if (keys_now.get(key_name) or "").strip():
+        if _model_key_ready(key_name):
             msg += f"  {D}key:{key_name} ready{X}"
         else:
             msg += (
