@@ -2055,6 +2055,7 @@ def process_reply(
                     injected_block.append(
                         f"--- {exp}:{start_line}-{end_line} ---\n{content}"
                     )
+                    _ma()._mark_turn_path_read(exp)
                     print(
                         f"{C}      📄  Read: {Y}{exp}:{start_line}-{end_line}{C} ({len(content)} chars){X}"
                     )
@@ -2063,7 +2064,17 @@ def process_reply(
                     # whole-file read so audits don't stall on tiny chunks.
                     _read_cap = 64000 if _ma()._read_path_is_framework(exp) else 8000
                     content = full_text[:_read_cap]
+                    if len(full_text) > _read_cap:
+                        # Say the read was cut, and how to see the rest: a model
+                        # appending to a long file otherwise never sees its end.
+                        _total = full_text.count("\n") + 1
+                        content += (
+                            f"\n... [TRUNCATED: first {_read_cap} of {len(full_text)} "
+                            f"chars; the file has {_total} lines. To see the end, "
+                            f"READ: {exp}:{max(1, _total - 60)}-{_total}]"
+                        )
                     injected_block.append(f"--- {exp} ---\n{content}")
+                    _ma()._mark_turn_path_read(exp)
                     print(
                         glyphs.tag(
                             "📄", f"{C}Read: {Y}{exp}{C} ({len(content)} chars){X}"
@@ -2346,7 +2357,10 @@ def process_reply(
     # current chain so the next turn can re-emit READ: + EDIT:. Files
     # CREATEd this chain are exempt (model just wrote them).
     if edit_ops:
-        read_set = {os.path.realpath(os.path.expanduser(p)) for p in read_paths}
+        read_set = {
+            os.path.realpath(os.path.expanduser(_parse_read_target(p)[0]))
+            for p in read_paths
+        } | set(getattr(_ma(), "_TURN_READ_PATHS", set()))
         created_set = {os.path.realpath(os.path.expanduser(p)) for p, _ in create_files}
         unread_edits = []
         for ep, _, _ in edit_ops:

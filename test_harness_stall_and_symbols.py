@@ -88,3 +88,54 @@ def test_meta_gets_time_to_reason_and_retries_can_reach_it():
     assert inspect.signature(master_ai._ask_meta).parameters["timeout"].default >= 180
     # A retry that fires while the provider is still paused is never sent.
     assert longjob.RETRY_DELAYS[2] > master_ai._META_TIMEOUT_PAUSE_S
+
+
+def _edit_reply(path):
+    return (
+        f"EDIT: {path}\n<<<FIND\nold line\n>>>FIND\n<<<REPLACE\nnew line\n>>>REPLACE\n"
+    )
+
+
+def _run_edit(monkeypatch, path):
+    calls = []
+    monkeypatch.setattr(
+        master_ai, "confirm_edit", lambda p, f, r: calls.append(p) or True
+    )
+    history = []
+    dispatch.process_reply(
+        _edit_reply(path), history, streamed=True, continue_after_tools=True
+    )
+    repaired = any("not READ this turn" in str(m.get("content", "")) for m in history)
+    return calls, repaired
+
+
+def test_edit_after_a_read_in_an_earlier_step_is_allowed(tmp_path, monkeypatch):
+    f = tmp_path / "notes.md"
+    f.write_text("old line\n")
+    master_ai._reset_turn_verify_state()
+    master_ai._mark_turn_path_read(str(f))  # READ happened in an earlier step
+    calls, repaired = _run_edit(monkeypatch, f)
+    assert not repaired
+    assert calls == [str(f)]
+
+
+def test_edit_with_no_read_this_turn_is_still_blocked(tmp_path, monkeypatch):
+    f = tmp_path / "notes.md"
+    f.write_text("old line\n")
+    master_ai._reset_turn_verify_state()
+    calls, repaired = _run_edit(monkeypatch, f)
+    assert repaired
+    assert calls == []
+
+
+def test_cut_off_read_says_so_and_how_to_see_the_end(tmp_path):
+    f = tmp_path / "big.md"
+    f.write_text("\n".join(f"line {i}" for i in range(1, 3001)))
+    master_ai._reset_turn_verify_state()
+    history = []
+    dispatch.process_reply(
+        f"READ: {f}\n", history, streamed=True, continue_after_tools=True
+    )
+    fed_back = "\n".join(str(m.get("content", "")) for m in history)
+    assert "TRUNCATED" in fed_back
+    assert f"READ: {f}:2940-3000" in fed_back

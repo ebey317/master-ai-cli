@@ -14359,8 +14359,26 @@ def _is_non_code_verify_path(path: Any) -> Any:
 
 def _reset_turn_verify_state() -> None:
     globals()["_TURN_EDITED_PATHS"] = set()
+    globals()["_TURN_READ_PATHS"] = set()
     globals()["_TURN_VERIFIED_SINCE_EDIT"] = True
     globals()["_VERIFY_STOP_ATTEMPTS"] = 0
+
+
+_TURN_READ_PATHS: set = set()
+
+
+def _mark_turn_path_read(filepath: Any) -> None:
+    """A file READ in any step of this turn counts for read-before-edit.
+
+    The check used to look only at READs in the same reply as the EDIT, so a
+    model that read in one step and edited in the next was told to read again,
+    forever (seen live 2026-12-16 appending to ~/MD/HANDOFF.md)."""
+    try:
+        globals()["_TURN_READ_PATHS"].add(
+            os.path.realpath(os.path.expanduser(filepath))
+        )
+    except Exception:
+        pass
 
 
 def _mark_turn_path_mutated(filepath: Any) -> None:
