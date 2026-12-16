@@ -59,3 +59,22 @@ def test_main_loop_only_swallows_real_task_commands():
     src = inspect.getsource(master_ai.main)
     assert "and handle_task_cmd(cmd):" in src
     assert "handle_task_cmd(cmd)\n            continue" not in src
+
+
+def test_write_target_file_is_not_read_or_questioned(tmp_path):
+    big = tmp_path / "HANDOFF.md"
+    big.write_text("\n".join(f"line {i}" for i in range(1200)))
+    text = (
+        "Review commit 5870ac3 with git show. Then append your findings, with file "
+        f"and line, to {big} under a new heading."
+    )
+    ctx, meta = master_ai.auto_inject_context(text)
+    assert meta["big_file_no_symbol_match"] == []
+    assert str(big) not in ctx
+
+
+def test_file_to_read_is_still_flagged(tmp_path):
+    big = tmp_path / "HANDOFF.md"
+    big.write_text("\n".join(f"line {i}" for i in range(1200)))
+    ctx, meta = master_ai.auto_inject_context(f"review {big}")
+    assert meta["big_file_no_symbol_match"] == [big]

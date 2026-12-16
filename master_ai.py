@@ -9717,6 +9717,16 @@ def auto_inject_context(user_text: str, enabled: bool = True) -> tuple:
         if expanded in seen:
             continue
         seen.add(expanded)
+        # "append your findings to ~/MD/HANDOFF.md" names where to WRITE, not
+        # what to read; treating it as a read made the big-file guardrail stop
+        # the turn to ask which part of HANDOFF.md to look at.
+        if re.search(
+            r"\b(?:append|write|save|add|log|record|put|dump|output)\b[^\n]{0,160}?"
+            r"\b(?:to|into|in)\s+" + re.escape(c),
+            user_text,
+            re.IGNORECASE,
+        ):
+            continue
 
         path = None
         if os.path.isfile(expanded):
