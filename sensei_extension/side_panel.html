@@ -4,22 +4,22 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Sensei</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
   <link rel="stylesheet" href="side_panel.css">
 </head>
 <body>
   <main class="shell">
     <header class="topbar">
       <div class="brand">
-        <span class="brand-mark" aria-hidden="true">M</span>
+        <span class="brand-mark" aria-hidden="true"></span>
         <div class="brand-text">
           <h1>Sensei</h1>
           <p id="connectionState">Checking backend</p>
         </div>
       </div>
-      <button id="openOptions" class="icon-button" title="Options" aria-label="Options">⚙</button>
+      <span id="routeMeta" class="route-meta"></span>
+      <button id="openOptions" class="icon-button" title="Options" aria-label="Options">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.6v1.8M8 12.6v1.8M1.6 8h1.8M12.6 8h1.8M3.5 3.5l1.3 1.3M11.2 11.2l1.3 1.3M12.5 3.5l-1.3 1.3M4.8 11.2l-1.3 1.3"/></svg>
+      </button>
     </header>
 
     <section id="chatLog" class="chat-log" aria-live="polite"></section>
@@ -38,20 +38,18 @@
     </section>
 
     <form id="composer" class="composer">
-      <div class="mode-row">
+      <textarea id="promptInput" rows="1" placeholder="Ask Sensei"></textarea>
+      <div class="composer-bar">
         <select id="modeSelect" aria-label="Mode">
           <option value="review">Ask before acting</option>
           <option value="plan">Plan only</option>
           <option value="auto">Act without asking</option>
-          <option value="quick">Quick mode (single-letter commands)</option>
+          <option value="quick">Quick mode</option>
         </select>
-        <span id="routeMeta" class="route-meta"></span>
-      </div>
-      <textarea id="promptInput" rows="3" placeholder="Ask Sensei"></textarea>
-      <div class="composer-actions">
-        <button id="recordButton" class="secondary" type="button">Record</button>
-        <button id="micButton" class="secondary" type="button">Mic</button>
-        <button id="sendButton" type="submit">Send</button>
+        <span class="bar-spacer"></span>
+        <button id="recordButton" class="secondary" type="button" title="Record a workflow">Record</button>
+        <button id="micButton" class="secondary" type="button" title="Speak">Mic</button>
+        <button id="sendButton" type="submit" aria-label="Send">Send</button>
       </div>
     </form>
 
@@ -86,6 +84,6 @@
       </form>
     </dialog>
   </main>
-  <script src="side_panel.js?v=0.1.2"></script>
+  <script src="side_panel.js?v=0.2.0"></script>
 </body>
 </html>

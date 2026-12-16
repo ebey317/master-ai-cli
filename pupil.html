@@ -6,8 +6,13 @@
   <meta name="theme-color" content="#08090a">
   <link rel="manifest" href="/pupil.webmanifest">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%2308090a'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%23e5e5e5'/%3E%3Ccircle cx='16' cy='16' r='3.5' fill='%2308090a'/%3E%3C/svg%3E">
-  <title>Pupil IDE - Master AI</title>
+  <title>Pupil - Master AI</title>
+  <link rel="preload" href="/pupil-inter.woff2" as="font" type="font/woff2" crossorigin>
   <style>
+    @font-face {
+      font-family: "Inter"; src: url("/pupil-inter.woff2") format("woff2");
+      font-weight: 100 900; font-style: normal; font-display: swap;
+    }
     /* ─────────────────────────────────────────────────────────────
        Pupil IDE — standalone product surface for the Master AI stack.
        2026-09-26. Sibling product to Sensei (terminal) — Pupil is the
@@ -290,6 +295,41 @@
     .session-row.muted { color: var(--text2); cursor: default; }
     .session-row.muted:hover { background: none; }
     .chat-main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+    .session-row .s-name.untitled { color: var(--text2); font-style: italic; }
+    /* 2026-12-13: Cowork-style right panel — live steps, outputs, model. */
+    .chat-progress {
+      width: 260px; flex-shrink: 0; display: none; flex-direction: column; gap: 10px;
+      padding: 12px; overflow-y: auto; border-left: 1px solid var(--line);
+      background: color-mix(in srgb, var(--panel) 60%, transparent);
+    }
+    .chat-main.has-convo ~ .chat-progress { display: flex; }
+    .cp-card { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--soft); }
+    .cp-card h3 { margin: 0 0 8px; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text2); }
+    .cp-task { margin: 0 0 8px; font-size: 12px; color: var(--text); line-height: 1.4; }
+    .cp-task:empty { display: none; }
+    .deck-preview { align-self: stretch; border: 1px solid var(--border, #2a2f3a); border-radius: 12px; padding: 10px 12px; background: var(--panel, rgba(255,255,255,.03)); }
+    .deck-head { font-size: 13px; font-weight: 600; margin-bottom: 8px; color: var(--text); }
+    .deck-strip { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 4px; scroll-snap-type: x mandatory; }
+    .deck-strip a { flex: 0 0 auto; scroll-snap-align: start; border-radius: 8px; overflow: hidden; outline-offset: 2px; transition: transform .15s ease; }
+    .deck-strip a:hover, .deck-strip a:focus-visible { transform: translateY(-2px); }
+    .deck-strip img { display: block; width: 240px; aspect-ratio: 16 / 9; object-fit: cover; background: #0b0f17; }
+    .deck-none { font-size: 12px; color: var(--text2); }
+    @media (prefers-reduced-motion: reduce) { .deck-strip a { transition: none; } }
+    .cp-steps, .cp-outputs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+    .p-step { display: flex; gap: 8px; align-items: flex-start; font-size: 12px; color: var(--text2); line-height: 1.35; }
+    .p-step .p-label { overflow-wrap: anywhere; }
+    .p-icon { flex-shrink: 0; width: 14px; height: 14px; margin-top: 1px; border-radius: 50%; border: 2px solid var(--line); }
+    .p-step[data-state="running"] .p-icon { border-color: var(--accent2); border-top-color: transparent; animation: cpspin 0.9s linear infinite; }
+    .p-step[data-state="done"] { color: var(--text); }
+    .p-step[data-state="done"] .p-icon { border-color: var(--auto); background: var(--auto); }
+    .p-step[data-state="blocked"] .p-icon { border-color: var(--plan); background: var(--plan); }
+    .p-step[data-state="waiting"] .p-icon { border-color: var(--review, #e5b94a); }
+    @keyframes cpspin { to { transform: rotate(360deg); } }
+    .cp-outputs li { font-size: 12px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cp-outputs li.cp-empty { color: var(--text2); white-space: normal; }
+    .cp-model { margin: 0 0 4px; font-size: 12px; color: var(--text2); }
+    .cp-model strong { color: var(--text); }
+    @media (max-width: 1150px) { .chat-main.has-convo ~ .chat-progress { display: none; } }
     .chat-main .messages { flex: 1; }
     @media (max-width: 900px) {
       .chat-sessions { width: 56px; }
@@ -324,7 +364,33 @@
       margin-left: auto;
       background: var(--user-bubble); border-color: var(--user-border); color: var(--text);
     }
-    .message.assistant { background: var(--surface); }
+    .message.assistant { background: var(--surface); color: var(--text); white-space: normal; }
+    /* 2026-12-13 gold pass: formatted answers */
+    .md > :first-child { margin-top: 0; }
+    .md > :last-child { margin-bottom: 0; }
+    .md p { margin: 0 0 10px; }
+    .md h3, .md h4, .md h5 { margin: 14px 0 6px; font-size: 15px; font-weight: 650; color: var(--text); }
+    .md ul, .md ol { margin: 0 0 10px; padding-left: 22px; }
+    .md li { margin: 3px 0; }
+    .md li::marker { color: var(--accent2); }
+    .md strong { color: var(--text); font-weight: 650; }
+    .md a { color: var(--accent2); text-decoration: underline; text-underline-offset: 2px; }
+    .md code { font-family: var(--mono); font-size: 12.5px; padding: 1px 6px; border-radius: 6px; background: var(--soft2); border: 1px solid var(--line-subtle); }
+    .code-block { margin: 8px 0 12px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: color-mix(in srgb, var(--bg) 80%, black); }
+    .code-head { display: flex; justify-content: space-between; align-items: center; padding: 5px 10px; font-size: 11px; color: var(--text3); border-bottom: 1px solid var(--line-subtle); font-family: var(--mono); }
+    .code-block pre { margin: 0; padding: 10px 12px; overflow-x: auto; }
+    .code-block pre code { padding: 0; border: 0; background: none; white-space: pre; font-size: 12.5px; line-height: 1.5; }
+    .msg-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; min-height: 22px; }
+    .msg-meta { font-size: 11px; color: var(--text4); font-family: var(--mono); }
+    .copy-btn { font: inherit; font-size: 11px; padding: 2px 9px; border-radius: 7px; cursor: pointer; border: 1px solid var(--line); background: transparent; color: var(--text3); opacity: 0.55; transition: opacity .15s, color .15s; }
+    .message:hover .copy-btn, .code-block:hover .copy-btn, .copy-btn:focus-visible { opacity: 1; }
+    .copy-btn:hover { color: var(--text); }
+    .message.thinking { width: auto; display: inline-flex; gap: 5px; padding: 12px 16px; }
+    .message.thinking .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent2); animation: pdot 1.2s ease-in-out infinite; }
+    .message.thinking .dot:nth-child(2) { animation-delay: .15s; }
+    .message.thinking .dot:nth-child(3) { animation-delay: .3s; }
+    @keyframes pdot { 0%, 80%, 100% { opacity: .25; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-3px); } }
+    @media (prefers-reduced-motion: reduce) { .message.thinking .dot, .p-step[data-state="running"] .p-icon { animation: none; } }
     .message.system {
       width: 100%; background: transparent; border-color: transparent;
       color: var(--text4); font-size: 12px; font-family: var(--mono);
@@ -536,6 +602,341 @@
       .side-footer { display: none; }
       .main { min-height: 0; }
     }
+
+    /* ── 2026-12-13 Cowork upgrade: welcome + assistant cards + polish ──
+       Ideas taken from AionUi's feature list (assistants, cowork framing),
+       built natively here — plain CSS, follows the active belt theme. */
+    .welcome {
+      display: none; flex: 1; min-height: 0; overflow: auto;
+      padding: 40px 24px 16px; position: relative;
+      background:
+        radial-gradient(60% 50% at 50% 0%, color-mix(in srgb, var(--accent) 18%, transparent), transparent 70%),
+        radial-gradient(40% 40% at 85% 30%, color-mix(in srgb, var(--accent2) 10%, transparent), transparent 70%);
+    }
+    .chat-main:not(.has-convo) .welcome { display: block; }
+    .chat-main:not(.has-convo) #messages { display: none; }
+    .welcome-inner { max-width: 880px; margin: 0 auto; }
+    .welcome h1 {
+      margin: 0 0 6px; font-size: clamp(24px, 3.4vw, 34px); font-weight: 680; letter-spacing: -0.6px;
+      color: var(--text);
+    }
+    .welcome h1 .glow {
+      background: linear-gradient(90deg, var(--accent), var(--accent3));
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    .welcome .sub { margin: 0 0 22px; color: var(--text3); font-size: 14px; }
+    .assistant-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
+    .assistant-card {
+      display: flex; flex-direction: column; gap: 6px; text-align: left; cursor: pointer;
+      padding: 14px; border-radius: 14px; font: inherit; color: var(--text2);
+      border: 1px solid var(--line);
+      background: color-mix(in srgb, var(--surface) 70%, transparent);
+      backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+      transition: transform 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+    }
+    .assistant-card:hover, .assistant-card:focus-visible {
+      transform: translateY(-2px); outline: none;
+      border-color: color-mix(in srgb, var(--accent) 65%, var(--line));
+      box-shadow: 0 8px 24px -10px color-mix(in srgb, var(--accent) 55%, transparent);
+    }
+    .assistant-card .a-icon {
+      width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; font-size: 18px;
+      background: color-mix(in srgb, var(--accent) 16%, transparent);
+    }
+    .assistant-card .a-name { color: var(--text); font-weight: 620; font-size: 14px; }
+    .assistant-card .a-blurb { color: var(--text3); font-size: 12px; line-height: 1.45; }
+    @media (prefers-reduced-motion: reduce) { .assistant-card { transition: none; } .assistant-card:hover { transform: none; } }
+
+    /* Polish: rounder bubbles, accent rail on replies, glowing composer */
+    .message { border-radius: 14px; box-shadow: var(--shadow); }
+    .message.system { box-shadow: none; }
+    .message.assistant { border-left: 3px solid color-mix(in srgb, var(--accent) 70%, transparent); }
+    textarea { border-radius: 14px; }
+    textarea:focus { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+    .send-row button { border-radius: 10px; box-shadow: 0 6px 18px -8px var(--accent); }
+
+    /* Mobile: saved chats become a slide-out drawer (was crushed red dots) */
+    .chats-toggle { display: none; }
+    .drawer-backdrop { display: none; }
+    @media (max-width: 900px) {
+      .chats-toggle { display: inline-flex; }
+      .chat-body { position: relative; }
+      .chat-sessions {
+        position: absolute; z-index: 30; inset: 0 auto 0 0; width: min(300px, 84vw);
+        background: var(--panel); transform: translateX(-105%); transition: transform 180ms ease;
+        box-shadow: 8px 0 24px rgba(0,0,0,0.45);
+      }
+      .chat-body.drawer-open .chat-sessions { transform: none; }
+      .chat-sessions .s-name { display: block; }
+      .chat-sessions .s-meta { display: flex; }
+      .chat-sessions .sessions-head span { display: inline; }
+      .panel-head:has(#chatsToggle) h2 { display: none; }
+      .panel-head:has(#chatsToggle) > div { width: 100%; justify-content: space-between; }
+      .panel-head .ghost-btn { white-space: nowrap; }
+      .chat-sessions .session-row { padding: 10px 12px; }
+      .chat-sessions .session-row .s-dot { display: none; }
+      .sessions-head { justify-content: space-between; }
+      .chat-body.drawer-open .drawer-backdrop {
+        display: block; position: absolute; inset: 0; z-index: 25; background: var(--backdrop);
+      }
+      .welcome { padding: 22px 14px 10px; }
+      .assistant-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+      .assistant-card .a-blurb { display: none; }
+    }
+
+    /* ── 2026-12-14 senior pass ─────────────────────────────────────────
+       Lijah: "looks and feels amateur ... junior." One calm column, one
+       icon family, one real typeface (bundled Inter), chrome that gets out
+       of the way. Overrides only; the belt themes and every id the script
+       uses are unchanged. ─────────────────────────────────────────────── */
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+    body {
+      font-family: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-size: 14.5px; letter-spacing: -0.006em;
+      font-feature-settings: "cv11", "ss03";
+      text-rendering: optimizeLegibility;
+    }
+    :root[data-theme="black-belt"] {
+      --bg: #0a0a0b; --panel: #0e0e10; --surface: #161619; --hover: #1d1d21;
+      --text2: #cdcdd3; --text3: #8d8d96; --text4: #5e5e67;
+      --line: rgba(255,255,255,0.09); --line-subtle: rgba(255,255,255,0.055);
+      --soft2: rgba(255,255,255,0.06);
+    }
+    :root {
+      --logo: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23f4f4f5'/%3E%3Ccircle cx='16' cy='16' r='7.5' fill='%230a0a0b'/%3E%3Ccircle cx='18.6' cy='13.4' r='2.1' fill='%23f4f4f5'/%3E%3C/svg%3E");
+    }
+
+    /* Rail: icons only, labels as tooltips */
+    .sidebar, .sidebar.collapsed {
+      width: 60px; min-width: 60px; padding: 12px 0; align-items: center; gap: 4px;
+      background: var(--bg); border-right: 1px solid var(--line-subtle);
+    }
+    .side-brand { position: relative; padding: 2px 0 14px; justify-content: center; cursor: default; }
+    .side-brand::before { content: ""; width: 30px; height: 30px; border-radius: 9px; background: var(--logo) center / cover; }
+    .side-brand h1, .side-brand .sub, .sidebar-collapse-glyph { display: none; }
+    .side-brand .dot { position: absolute; right: -3px; top: -1px; width: 8px; height: 8px; box-shadow: 0 0 0 2px var(--bg); }
+    .nav-item, .sidebar.collapsed .nav-item {
+      width: 40px; height: 40px; padding: 0; justify-content: center; font-size: 0; gap: 0;
+      border-radius: 10px; color: var(--text3);
+    }
+    .nav-item svg { width: 18px; height: 18px; opacity: 1; }
+    .nav-item .badge { display: none; }
+    .nav-item.active { background: var(--soft2); color: var(--text); }
+    .theme-label, .side-foot-note { display: none; }
+    .theme-row { grid-template-columns: 1fr; gap: 7px; justify-items: center; padding: 0; }
+    .theme-swatch { width: 14px; height: 14px; border-radius: 50%; border-width: 1.5px; }
+    .theme-swatch.active { border-color: var(--text); }
+    .topbar { display: none; }
+
+    /* Chat list */
+    .chat-sessions { width: 264px; background: var(--panel); border-right: 1px solid var(--line-subtle); }
+    .sessions-head { border: 0; padding: 12px 10px 4px; gap: 6px; text-transform: none; letter-spacing: 0; }
+    .new-chat-btn {
+      flex: 1; display: flex; align-items: center; gap: 8px; padding: 8px 11px; cursor: pointer;
+      border-radius: 10px; border: 1px solid var(--line); background: var(--surface);
+      color: var(--text); font: inherit; font-size: 13px; font-weight: 550;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+    .new-chat-btn:hover { background: var(--hover); border-color: color-mix(in srgb, var(--text) 18%, transparent); }
+    .new-chat-btn svg { width: 15px; height: 15px; color: var(--text3); }
+    .icon-btn {
+      display: inline-grid; place-items: center; width: 32px; height: 32px; flex-shrink: 0;
+      border-radius: 8px; border: 0; background: transparent; color: var(--text3); cursor: pointer;
+      transition: background 120ms ease, color 120ms ease;
+    }
+    .icon-btn:hover { background: var(--soft2); color: var(--text); }
+    .icon-btn svg { width: 16px; height: 16px; }
+    .sessions-list { padding: 2px 8px 12px; }
+    .session-group { padding: 16px 10px 5px; font-size: 11.5px; font-weight: 550; color: var(--text4); }
+    .session-row { padding: 7px 10px; margin: 0 0 1px; border: 0; border-radius: 8px; }
+    .session-row .s-name { font-size: 13px; color: var(--text2); font-weight: 430; }
+    .session-row .s-name.untitled { font-style: normal; color: var(--text2); }
+    .session-row:hover { background: var(--soft2); }
+    .session-row:hover .s-name, .session-row.active .s-name { color: var(--text); }
+    .session-row.active { background: var(--soft2); border: 0; }
+    .session-row .s-meta, .session-row .s-dot { display: none; }
+    .session-row.muted { padding: 14px 10px; font-size: 12.5px; color: var(--text4); }
+
+    /* Header of the open chat */
+    .chat-head {
+      justify-content: flex-start; gap: 8px; min-height: 50px; padding: 8px 12px 8px 20px;
+      background: transparent; border-bottom: 1px solid var(--line-subtle);
+    }
+    .chat-head h2 {
+      flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      font-size: 14px; font-weight: 550; letter-spacing: -0.01em; text-transform: none; color: var(--text);
+    }
+    .head-actions { display: flex; gap: 2px; }
+
+    /* Home screen */
+    .welcome { background: none; padding: clamp(36px, 9vh, 96px) 24px 16px; }
+    .welcome-inner { max-width: 760px; }
+    .welcome-mark { width: 40px; height: 40px; border-radius: 12px; margin-bottom: 20px; background: var(--logo) center / cover; }
+    .welcome h1 { margin: 0 0 6px; font-size: 30px; font-weight: 600; letter-spacing: -0.028em; }
+    .welcome .sub { margin: 0 0 30px; font-size: 15px; color: var(--text3); }
+    .assistant-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .assistant-card {
+      display: grid; grid-template-columns: 34px 1fr; grid-template-rows: auto auto; column-gap: 12px; row-gap: 1px;
+      align-items: center; padding: 12px 14px; border-radius: 12px;
+      border: 1px solid var(--line-subtle); background: transparent;
+      backdrop-filter: none; -webkit-backdrop-filter: none;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+    .assistant-card:hover, .assistant-card:focus-visible {
+      transform: none; box-shadow: none; background: var(--panel);
+      border-color: var(--line);
+    }
+    .assistant-card .a-icon {
+      grid-row: 1 / 3; width: 34px; height: 34px; border-radius: 9px;
+      background: var(--surface); border: 1px solid var(--line-subtle); color: var(--text2);
+    }
+    .assistant-card:hover .a-icon { color: var(--text); }
+    .assistant-card .a-icon svg { width: 16px; height: 16px; }
+    .assistant-card .a-name { font-size: 13.5px; font-weight: 550; align-self: end; }
+    .assistant-card .a-blurb { font-size: 12.5px; color: var(--text3); align-self: start; }
+
+    /* Conversation: one centred reading column */
+    .messages { padding: 28px 24px 16px; }
+    .message {
+      width: 100%; max-width: 760px; margin: 0 auto 22px; padding: 0;
+      border: 0; border-radius: 0; box-shadow: none; background: transparent;
+      font-size: 15px; line-height: 1.68; letter-spacing: -0.008em; color: var(--text);
+    }
+    .message.assistant { border-left: 0; background: transparent; padding: 0; }
+    .message.user {
+      width: fit-content; max-width: min(620px, 86%);
+      margin-left: auto; margin-right: max(0px, calc((100% - 760px) / 2));
+      padding: 10px 16px; border-radius: 18px; border: 1px solid var(--line-subtle);
+      background: var(--surface); color: var(--text);
+    }
+    .message.system { font-family: inherit; font-size: 12.5px; color: var(--text4); text-align: center; }
+    .message.thinking { width: fit-content; max-width: none; margin-left: max(0px, calc((100% - 760px) / 2)); padding: 6px 0; }
+    .message.thinking .dot { background: var(--text3); }
+    .tool-card, .deck-preview {
+      width: 100%; max-width: 760px; margin: 0 auto 14px; border-radius: 12px;
+      background: var(--panel); border: 1px solid var(--line-subtle); font-size: 12.5px; padding: 9px 14px;
+    }
+    .md li::marker { color: var(--text4); }
+    .md a { color: var(--text); text-decoration-color: var(--text4); }
+    .md code { background: var(--surface); }
+    .code-block { border-color: var(--line-subtle); border-radius: 12px; background: var(--panel); }
+    .msg-meta { font-family: inherit; font-size: 11.5px; }
+    .copy-btn { border: 0; background: transparent; }
+    .copy-btn:hover { background: var(--soft2); }
+
+    /* Composer: one card, controls inside */
+    .composer-wrap { padding: 4px 24px 12px; }
+    .composer {
+      max-width: 760px; margin: 0 auto; padding: 10px 10px 8px 16px;
+      border: 1px solid var(--line); border-radius: 22px; background: var(--surface);
+      box-shadow: 0 10px 34px -16px rgba(0,0,0,0.7);
+      transition: border-color 140ms ease;
+    }
+    .composer:focus-within { border-color: color-mix(in srgb, var(--text) 24%, transparent); }
+    .composer textarea, .composer textarea:focus {
+      display: block; min-height: 26px; max-height: 260px; resize: none; padding: 5px 0 6px;
+      border: 0; border-radius: 0; background: transparent; box-shadow: none; font-size: 15px; line-height: 1.55;
+    }
+    .composer-bar { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+    .bar-spacer { flex: 1; }
+    .composer .mode-buttons { border: 0; border-radius: 999px; padding: 2px; background: var(--soft2); }
+    .composer .mode-buttons button { padding: 4px 11px; border-radius: 999px; font-size: 12px; font-weight: 520; color: var(--text3); }
+    .composer .mode-buttons button:hover { background: transparent; color: var(--text); }
+    .composer .mode-buttons button[aria-pressed="true"] { background: var(--hover); box-shadow: 0 0 0 1px var(--line); }
+    .model-select {
+      max-width: 230px; padding: 5px 8px; cursor: pointer;
+      border: 0; border-radius: 999px; background: transparent; color: var(--text3); font-size: 12px;
+    }
+    .model-select:hover { background: var(--soft2); color: var(--text); }
+    .composer .hint { font-size: 11.5px; color: var(--text4); margin-right: 4px; }
+    .composer .hint kbd { min-width: 0; padding: 0 4px; font-size: 10px; border-bottom-width: 1px; font-family: inherit; }
+    #sendButton {
+      display: grid; place-items: center; width: 34px; height: 34px; padding: 0; flex-shrink: 0;
+      border: 0; border-radius: 50%; cursor: pointer; box-shadow: none;
+      background: var(--text); color: var(--bg); transition: opacity 120ms ease, transform 120ms ease;
+    }
+    #sendButton svg { width: 16px; height: 16px; }
+    #sendButton:hover { background: var(--text); opacity: 0.86; }
+    #sendButton:active { transform: scale(0.94); }
+    #sendButton:disabled { opacity: 0.3; cursor: not-allowed; }
+    .composer-note { max-width: 760px; margin: 8px auto 0; text-align: center; font-size: 11.5px; color: var(--text4); }
+    .slash-palette { left: 24px; right: 24px; max-width: 760px; margin: 0 auto; border-radius: 14px; }
+
+    /* Progress panel */
+    .chat-progress { width: 280px; gap: 0; padding: 14px 16px; background: var(--panel); border-left: 1px solid var(--line-subtle); }
+    .cp-card { padding: 4px 0 16px; margin-bottom: 14px; border: 0; border-bottom: 1px solid var(--line-subtle); border-radius: 0; background: transparent; }
+    .cp-card:last-child { border-bottom: 0; }
+    .cp-card h3 { font-size: 12.5px; font-weight: 600; letter-spacing: -0.005em; text-transform: none; color: var(--text); }
+
+    /* Other views */
+    .panel-head { background: transparent; min-height: 50px; padding: 8px 20px; }
+    .panel-head h2 { font-size: 15px; font-weight: 600; letter-spacing: -0.015em; text-transform: none; color: var(--text); }
+    .ghost-btn { border-radius: 8px; border-color: var(--line); }
+    .card { border-radius: 12px; background: var(--panel); }
+
+    .chats-toggle, .new-chat-mobile { display: none; }
+    .tool-echo { max-width: 760px; margin: -8px auto 16px; font-size: 12.5px; color: var(--text4); }
+    .tool-echo summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px 3px 6px; border-radius: 7px; }
+    .tool-echo summary::-webkit-details-marker { display: none; }
+    .tool-echo summary::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--auto); opacity: 0.8; }
+    .tool-echo summary:hover { background: var(--soft2); color: var(--text2); }
+    .tool-echo pre { margin: 6px 0 0; padding: 10px 12px; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: 11.5px; color: var(--text3); background: var(--panel); border: 1px solid var(--line-subtle); border-radius: 10px; }
+    .cp-card:has(.cp-task:empty):has(.cp-steps:empty) { display: none; }
+    .cp-outputs li:not(.cp-empty)::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 7px; vertical-align: -2px; background: var(--text3);
+      -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5'%3E%3Cpath d='M4 1.8h5.2L12.5 5v8.2c0 .6-.5 1-1 1H4c-.6 0-1-.4-1-1V2.8c0-.6.4-1 1-1z'/%3E%3C/svg%3E") center / contain no-repeat;
+              mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5'%3E%3Cpath d='M4 1.8h5.2L12.5 5v8.2c0 .6-.5 1-1 1H4c-.6 0-1-.4-1-1V2.8c0-.6.4-1 1-1z'/%3E%3C/svg%3E") center / contain no-repeat; }
+    .deck-head { font-weight: 550; color: var(--text2); }
+
+    @media (max-width: 900px) { .chats-toggle, .new-chat-mobile { display: inline-grid; } }
+    @media (max-width: 860px) {
+      .sidebar, .sidebar.collapsed { width: 100%; min-width: 0; height: 54px; flex-direction: row; padding: 6px 10px; border-right: 0; border-bottom: 1px solid var(--line-subtle); }
+      .side-brand { padding: 0 8px 0 2px; }
+      .nav-item, .sidebar.collapsed .nav-item { width: 38px; height: 38px; flex-shrink: 0; }
+      .panel-head.chat-head:has(#chatsToggle) h2 { display: block; }
+      .panel-head.chat-head:has(#chatsToggle) > .head-actions { width: auto; justify-content: flex-end; }
+      .chat-head { padding-left: 8px; }
+      .messages { padding: 18px 14px 10px; }
+      .composer-wrap { padding: 4px 10px 10px; }
+      .composer .hint, .composer-note { display: none; }
+      .model-select { max-width: 116px; }
+      .welcome h1 { font-size: 24px; }
+      .welcome .sub { margin-bottom: 20px; }
+      .assistant-card { grid-template-columns: 30px 1fr; padding: 10px 12px; }
+      .assistant-card .a-icon { width: 30px; height: 30px; }
+      .assistant-card { grid-template-rows: auto; }
+      .assistant-card .a-icon { grid-row: 1; }
+      .assistant-card .a-name { align-self: center; }
+    }
+  
+    /* ── 2026-12-14 steps ── */
+    .steps { max-width: 760px; margin: 2px auto 14px; width: 100%; font-size: 13px; color: var(--text3); }
+    .steps-sum { list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px 4px 7px; margin-left: -7px; border-radius: 8px; color: var(--text3); user-select: none; }
+    .steps-sum::-webkit-details-marker, .step > summary::-webkit-details-marker { display: none; }
+    .steps-sum::before { content: ""; width: 7px; height: 7px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform .15s ease; margin-right: 3px; opacity: .7; }
+    .steps[open] > .steps-sum::before { transform: rotate(45deg); }
+    .steps-sum:hover { background: var(--soft2); color: var(--text2); }
+    .steps-list { margin: 4px 0 0 4px; padding-left: 14px; border-left: 1px solid var(--line-subtle); display: flex; flex-direction: column; gap: 1px; }
+    .step > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 9px; padding: 5px 8px; border-radius: 8px; min-width: 0; }
+    .step > summary:hover { background: var(--soft2); }
+    .step.no-out > summary { cursor: default; }
+    .step.no-out > summary:hover { background: transparent; }
+    .step-ic { width: 15px; height: 15px; flex: none; fill: none; stroke: var(--text4); stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+    .step-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text2); }
+    .step-mark { flex: none; width: 14px; height: 14px; display: grid; place-items: center; }
+    .step[data-state="running"] .step-mark::before, .step[data-state="waiting"] .step-mark::before { content: ""; width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid var(--line); border-top-color: var(--text3); animation: cpspin .8s linear infinite; }
+    .step[data-state="waiting"] .step-mark::before { border-top-color: var(--plan); }
+    .step[data-state="done"] .step-mark::before { content: ""; width: 8px; height: 4px; border-left: 1.5px solid var(--auto); border-bottom: 1.5px solid var(--auto); transform: rotate(-45deg) translate(1px, -1px); }
+    .step[data-state="blocked"] .step-mark::before { content: "!"; font: 600 11px/1 var(--mono); color: var(--plan); }
+    .step[data-state="blocked"] .step-label { color: var(--text3); }
+    .step-body { padding: 2px 8px 8px 32px; }
+    .step-body pre { margin: 0; padding: 10px 12px; max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: 11.5px; line-height: 1.5; color: var(--text3); background: var(--panel); border: 1px solid var(--line-subtle); border-radius: 10px; }
+    .step-approve { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--text2); }
+    .step-approve span { margin-right: 4px; }
+    .step-approve button { font: inherit; font-size: 12.5px; padding: 5px 12px; border-radius: 8px; border: 1px solid var(--line); cursor: pointer; }
+    .step-approve .tool-card-approve { background: var(--text); border-color: var(--text); color: var(--bg); }
+    .step-approve .tool-card-decline { background: transparent; color: var(--text2); }
+    .step-approve button:disabled { opacity: .5; cursor: default; }
+    @media (prefers-reduced-motion: reduce) { .step-mark::before { animation: none !important; } }
   </style>
 </head>
 <body data-mode="plan">
@@ -543,7 +944,7 @@
     <div class="side-brand">
       <span class="dot" id="healthDot" aria-hidden="true"></span>
       <h1>Pupil</h1>
-      <span class="sub">IDE</span>
+      <span class="sub">Master AI</span>
       <span class="sidebar-collapse-glyph" style="opacity:0; font-size:14px; color:var(--text4); margin-left:auto; cursor:pointer;">≡</span>
     </div>
 
@@ -582,7 +983,7 @@
         <button class="theme-swatch" data-theme-set="black-belt"  style="background:linear-gradient(135deg,#000000,#ff3b30)" title="Black Belt"></button>
 <button class="theme-swatch" data-theme-set="frontier-belt" style="background:linear-gradient(135deg,#000000,#ff00ff)" title="Frontier Belt"></button>
       </div>
-      <div class="side-foot-note">Pupil IDE · Master AI stack</div>
+      <div class="side-foot-note">Pupil · Master AI</div>
     </div>
   </nav>
 
@@ -591,13 +992,7 @@
       <div class="chip-row">
         <span class="chip">Health <strong id="healthText">checking</strong></span>
         <span class="chip">Mode <strong id="modeText">plan</strong></span>
-        <span class="chip">Local model <strong id="modelText">master-ai</strong></span>
-      </div>
-      <span class="spacer"></span>
-      <div class="mode-buttons" role="group" aria-label="Mode">
-        <button type="button" data-mode="plan" aria-pressed="false">Plan</button>
-        <button type="button" data-mode="review" aria-pressed="false">Review</button>
-        <button type="button" data-mode="auto" aria-pressed="false">Auto</button>
+        <span class="chip">Model <strong id="modelText">…</strong></span>
       </div>
     </header>
 
@@ -605,45 +1000,90 @@
 
       <!-- CHAT -->
       <section id="view-chat" class="panel-view active" aria-label="Pupil chat">
-        <div class="panel-head">
-          <h2>Conversation</h2>
-          <div>
-            <button type="button" class="ghost-btn" id="newChatButton" title="Start a fresh session">+ New Chat</button>
-            <button type="button" class="ghost-btn" id="shortcutsButton">Shortcuts</button>
-            <button type="button" class="ghost-btn" id="clearButton">Clear</button>
-          </div>
-        </div>
         <div class="chat-body">
         <aside class="chat-sessions" aria-label="Saved chats">
           <div class="sessions-head">
-            <span>Saved chats</span>
-            <button type="button" class="ghost-btn" id="sessionsRefresh" title="Reload session list">↻</button>
+            <button type="button" class="new-chat-btn" id="newChatButton" title="Start a fresh chat">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11.2 2.3l2.5 2.5-7.4 7.4-3.1.6.6-3.1 7.4-7.4z"/></svg>
+              New chat
+            </button>
+            <button type="button" class="icon-btn" id="sessionsRefresh" aria-label="Reload chats" title="Reload chats">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg>
+            </button>
           </div>
           <div id="sessionsList" class="sessions-list">
             <div class="session-row muted">Loading…</div>
           </div>
         </aside>
-        <div class="chat-main">
+        <div class="drawer-backdrop" id="drawerBackdrop"></div>
+        <div class="chat-main" id="chatMain">
+        <div class="panel-head chat-head">
+          <button type="button" class="icon-btn chats-toggle" id="chatsToggle" aria-controls="sessionsList" aria-expanded="false" aria-label="Chats" title="Chats">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 4h11M2.5 8h11M2.5 12h7"/></svg>
+          </button>
+          <h2 id="chatTitle">New chat</h2>
+          <div class="head-actions">
+            <button type="button" class="icon-btn new-chat-mobile" id="newChatMobile" aria-label="New chat" title="New chat">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11.2 2.3l2.5 2.5-7.4 7.4-3.1.6.6-3.1 7.4-7.4z"/></svg>
+            </button>
+            <button type="button" class="icon-btn" id="shortcutsButton" aria-label="Keyboard shortcuts" title="Keyboard shortcuts">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="4" width="13" height="8.5" rx="1.8"/><path d="M4.5 7h.01M7 7h.01M9.5 7h.01M12 7h.01M5 10h6"/></svg>
+            </button>
+            <button type="button" class="icon-btn" id="clearButton" aria-label="Clear this view" title="Clear this view">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5h11M6.5 4.5V3h3v1.5M4 4.5l.7 8.6c.1.8.7 1.4 1.5 1.4h3.6c.8 0 1.4-.6 1.5-1.4l.7-8.6"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="welcome" id="welcome">
+          <div class="welcome-inner">
+            <div class="welcome-mark" aria-hidden="true"></div>
+            <h1 id="welcomeTitle">What are we working on?</h1>
+            <p class="sub">Sensei does the work on this computer. You stay in control.</p>
+            <div class="assistant-grid" id="assistantGrid" role="list"></div>
+          </div>
+        </div>
         <div id="messages" class="messages" tabindex="0" aria-live="polite">
-          <div class="message system">Pupil is ready. Use the browser normally: right-click, Ctrl+C, Ctrl+V, Tab, Shift+Tab, touch selection, and scrolling are native. Type / for commands.</div>
         </div>
         <div class="composer-wrap">
           <div id="slashPalette" class="slash-palette" role="listbox" aria-label="Slash commands"></div>
           <form id="chatForm" class="composer">
-            <div class="composer-meta">
-              <label for="prompt">Message Master AI</label>
+            <label for="prompt" class="sr-only">Message Sensei</label>
+            <textarea id="prompt" name="prompt" rows="1" autocomplete="off" placeholder="Ask Sensei anything — type / for commands"></textarea>
+            <div class="composer-bar">
+              <div class="mode-buttons" role="group" aria-label="Mode">
+                <button type="button" data-mode="plan" aria-pressed="false" title="Plan: Sensei proposes, you approve">Plan</button>
+                <button type="button" data-mode="review" aria-pressed="false" title="Review: asks before risky steps">Review</button>
+                <button type="button" data-mode="auto" aria-pressed="false" title="Auto: works on its own inside safe folders">Auto</button>
+              </div>
               <select id="modelSelect" class="model-select" aria-label="Model for this message">
                 <option value="">Auto (router)</option>
               </select>
-            </div>
-            <textarea id="prompt" name="prompt" autocomplete="off" placeholder="Ask Pupil anything. / for commands · Ctrl+Enter sends · Enter = newline"></textarea>
-            <div class="send-row">
-              <span class="hint">Native web controls stay intact — this is a GUI, not a terminal.</span>
-              <button type="submit" id="sendButton">Send</button>
+              <span class="bar-spacer"></span>
+              <span class="hint"><kbd>Enter</kbd> send · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line</span>
+              <button type="submit" id="sendButton" aria-label="Send" title="Send">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg>
+              </button>
             </div>
           </form>
+          <p class="composer-note">Sensei works on this computer. Check important results.</p>
         </div>
         </div>
+        <aside class="chat-progress" id="chatProgress" aria-label="Task progress">
+          <section class="cp-card">
+            <h3>Progress</h3>
+            <p class="cp-task" id="progressTask"></p>
+            <ol class="cp-steps" id="progressList"></ol>
+          </section>
+          <section class="cp-card">
+            <h3>Outputs</h3>
+            <ul class="cp-outputs" id="outputsList"><li class="cp-empty">Files Sensei creates or edits show up here.</li></ul>
+          </section>
+          <section class="cp-card">
+            <h3>Working with</h3>
+            <p class="cp-model">Model <strong id="progressModel">…</strong></p>
+            <p class="cp-model">Mode <strong id="progressMode">…</strong></p>
+          </section>
+        </aside>
         </div>
       </section>
 
@@ -821,7 +1261,14 @@
     /* ── Chat sessions (commercial-chatbot persistence) ── */
     // One stable session id per browser tab: server keys history +
     // ~/.master_ai_chats/pupil_<id>.chat on it. New Chat = new id.
-    state.sessionId = localStorage.getItem("pupil-session-id") || (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + "-" + Math.random().toString(36).slice(2));
+    const newSessionId = () => crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + "-" + Math.random().toString(36).slice(2);
+    state.sessionId = localStorage.getItem("pupil-session-id") || newSessionId();
+    // 2026-12-14: a GUI test once left this browser on the id "test-tb-create".
+    // The chat list hides test-named sessions, so every real chat saved under
+    // it vanished from the list. Never reuse a test-shaped id for real chats.
+    if (/^(?:plan-block-test|wedge-regression|test-tb|plan-diag|tb-probe|tb-smoke|e2e-smoke|diag-)/i.test(state.sessionId)) {
+      state.sessionId = newSessionId();
+    }
     localStorage.setItem("pupil-session-id", state.sessionId);
     state.activeSessionFile = "";
 
@@ -837,35 +1284,164 @@
         // sidebar (pupil_plan-block-test-*, pupil_wedge-regression, and
         // *.state.json snapshots). Files on disk are never deleted — they
         // just shouldn't be a buyer's first impression.
-        const TEST_SESSION_RE = /(?:pupil_)?(?:plan-block-test|wedge-regression)[^/]*$|\.state\.json$/i;
+        // 2026-12-13: also hide GUI-eval/diagnostic runs (test-tb-*, plan-diag-*,
+        // tb-probe*, tb-smoke) — same rule: hidden from the list, never deleted.
+        const TEST_SESSION_RE = /(?:pupil_)?(?:plan-block-test|wedge-regression|test-tb|plan-diag|tb-probe|tb-smoke|e2e-smoke|diag-)[^/]*$|\.state\.json$/i;
         const sessions = all.filter((s) => !TEST_SESSION_RE.test(String(s.file || s.name || "")));
         const hiddenCount = all.length - sessions.length;
         if (!sessions.length) {
-          list.innerHTML = '<div class="session-row muted">No saved chats yet</div>' +
-            (hiddenCount ? `<div class="session-row muted">${hiddenCount} test session(s) hidden</div>` : "");
+          list.innerHTML = '<div class="session-row muted">No chats yet</div>';
           return;
         }
         list.innerHTML = "";
+        // Group like every modern chat app: Today / Yesterday / week / older.
+        const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
+        const groupOf = (s) => {
+          const t = s.ts ? new Date(s.ts).getTime() : NaN;
+          if (!Number.isFinite(t)) return "Older";
+          const days = Math.floor((dayStart.getTime() - t) / 86400000) + 1;
+          return t >= dayStart.getTime() ? "Today" : days <= 1 ? "Yesterday" : days <= 7 ? "Previous 7 days" : "Older";
+        };
+        let lastGroup = "";
         for (const s of sessions) {
+          const g = groupOf(s);
+          if (g !== lastGroup) {
+            const head = document.createElement("div");
+            head.className = "session-group";
+            head.textContent = g;
+            list.appendChild(head);
+            lastGroup = g;
+          }
           const row = document.createElement("button");
           row.type = "button";
           row.className = "session-row" + (s.file === state.activeSessionFile ? " active" : "");
           const when = s.ts ? new Date(s.ts).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : (s.date || "");
-          row.innerHTML = `<span class="s-dot"></span><span class="s-name">${unwrap(s.name || s.file).slice(0, 60).replace(/</g, "&lt;") || s.file}</span>` +
+          // 2026-12-13: a Pupil chat saved before it got a title is named by
+          // its file ("pupil_9929839e-…chat"); show a readable label instead.
+          // Internal tags like "[RUN RESULT]" or "[local]" are not titles.
+          const rawName = unwrap(s.name || s.file).replace(/^(?:\s*\[[^\]]{1,40}\]\s*)+/, "").trim();
+          const untitled = !rawName || /^pupil_[0-9a-f-]{8,}(\.chat)?$/i.test(rawName) || rawName === s.file;
+          const label = untitled ? "Untitled chat" : rawName;
+          row.innerHTML = `<span class="s-dot"></span><span class="s-name${untitled ? " untitled" : ""}">${label.slice(0, 60).replace(/</g, "&lt;")}</span>` +
             `<span class="s-meta"><span class="src">${(s.source || "").replace(/</g, "&lt;")}</span><span>${when}</span></span>`;
           row.title = s.file;
-          row.addEventListener("click", () => openSession(s.file));
+          row.addEventListener("click", () => {
+            openSession(s.file);
+            $("#chatTitle").textContent = label;
+          });
           list.appendChild(row);
         }
-        if (hiddenCount) {
-          const note = document.createElement("div");
-          note.className = "session-row muted";
-          note.textContent = `${hiddenCount} test session(s) hidden`;
-          list.appendChild(note);
-        }
+        if (hiddenCount) list.title = `${hiddenCount} automated test chats are hidden`;
       } catch (e) {
         list.innerHTML = `<div class="session-row muted">Sessions unavailable: ${e.message}</div>`;
       }
+    }
+
+    /* ── 2026-12-14 steps: one quiet look for tool calls, live and saved ──
+       A run of tool calls sits in one "steps" block (open while working,
+       folded to "Used N steps" when the answer lands). Each step reads as a
+       plain sentence with a status mark; its output is one click away. */
+    const STEP_ICON = {
+      run: '<path d="M2.5 3.5h11v9h-11z"/><path d="M5 7l2 1.5L5 10M8.5 10.5h2.5"/>',
+      file: '<path d="M4 1.8h5.2L12.5 5v8.2c0 .6-.5 1-1 1H4c-.6 0-1-.4-1-1V2.8c0-.6.4-1 1-1z"/><path d="M9 2v3.3h3.3"/>',
+      edit: '<path d="M10.8 2.6l2.6 2.6L6 12.6H3.4V10z"/>',
+      web: '<circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c1.7 1.7 2.5 3.7 2.5 6S9.7 12.3 8 14C6.3 12.3 5.5 10.3 5.5 8S6.3 3.7 8 2z"/>',
+      search: '<circle cx="7" cy="7" r="4.3"/><path d="M10.2 10.2l3.3 3.3"/>',
+      done: '<path d="M3.5 8.5l3 3 6-7"/>',
+      other: '<circle cx="8" cy="8" r="1.4"/><circle cx="3.5" cy="8" r="1.4"/><circle cx="12.5" cy="8" r="1.4"/>'
+    };
+    function stepIconFor(kind) {
+      const k = String(kind || "").toUpperCase();
+      if (k === "RUN" || k === "RUNTERM") return "run";
+      if (k === "READ") return "file";
+      if (k === "CREATE" || k === "EDIT") return "edit";
+      if (k === "SEARCH") return "search";
+      if (k === "DONE") return "done";
+      if (k.startsWith("BROWSER")) return "web";
+      return "other";
+    }
+    function stepGroup() {
+      const last = messages.lastElementChild;
+      if (last && last.classList.contains("steps") && !last.dataset.closed) return last;
+      const g = document.createElement("details");
+      g.className = "steps";
+      g.open = true;
+      g.innerHTML = '<summary class="steps-sum"><span class="steps-count"></span></summary><div class="steps-list"></div>';
+      messages.appendChild(g);
+      return g;
+    }
+    function stepGroupRefresh(g) {
+      if (!g) return;
+      const rows = g.querySelectorAll(".step");
+      const bad = g.querySelectorAll('.step[data-state="blocked"]').length;
+      const busy = g.querySelectorAll('.step[data-state="running"], .step[data-state="waiting"]').length;
+      const n = rows.length;
+      g.querySelector(".steps-count").textContent =
+        busy && !g.dataset.closed ? `Working · ${n} step${n === 1 ? "" : "s"}`
+             : `Used ${n} step${n === 1 ? "" : "s"}` + (bad ? ` · ${bad} didn't work` : "");
+    }
+    function stepClose(g) {
+      if (!g || g.dataset.closed) return;
+      g.dataset.closed = "1";
+      g.open = false;
+      stepGroupRefresh(g);
+    }
+    function stepCloseOpen() {
+      messages.querySelectorAll(".steps:not([data-closed])").forEach(stepClose);
+    }
+    function appendStep(kind, label, stepState = "running") {
+      const g = stepGroup();
+      const row = document.createElement("details");
+      row.className = "step";
+      row.dataset.state = stepState;
+      const sum = document.createElement("summary");
+      sum.innerHTML = `<svg class="step-ic" viewBox="0 0 16 16" aria-hidden="true">${STEP_ICON[stepIconFor(kind)]}</svg><span class="step-label"></span><span class="step-mark" aria-hidden="true"></span>`;
+      sum.querySelector(".step-label").textContent = label;
+      row.appendChild(sum);
+      const body = document.createElement("div");
+      body.className = "step-body";
+      row.appendChild(body);
+      g.querySelector(".steps-list").appendChild(row);
+      stepGroupRefresh(g);
+      messages.scrollTop = messages.scrollHeight;
+      return row;
+    }
+    function stepSetOutput(row, text) {
+      if (!row) return;
+      const body = row.querySelector(".step-body");
+      body.querySelector("pre")?.remove();
+      const t = String(text ?? "").trim();
+      if (!t) { row.classList.add("no-out"); return; }
+      row.classList.remove("no-out");
+      const pre = document.createElement("pre");
+      pre.textContent = t.length > 4000 ? t.slice(0, 4000) + "\n…" : t;
+      body.prepend(pre);
+    }
+    function stepSet(row, stepState, label) {
+      if (!row) return;
+      row.dataset.state = stepState;
+      if (label) row.querySelector(".step-label").textContent = label;
+      stepGroupRefresh(row.closest(".steps"));
+    }
+    // Readable output from whatever the server sent back.
+    function stepText(result) {
+      if (result == null) return "";
+      if (typeof result === "string") return result;
+      const r = result.envelope || result;
+      const pick = r.observed_text ?? r.output ?? r.stdout ?? r.result ?? r.message ?? r.error_message;
+      if (pick != null && typeof pick !== "object") return String(pick);
+      try { return JSON.stringify(r, null, 2); } catch { return String(r); }
+    }
+
+    function appendToolEcho(tag, body) {
+      // Saved chats: "[BROWSER_NAV RESULT] ..." / "[RUN OUTPUT] ..." etc.
+      const kind = tag.trim().split(/[\s_]+(?:RESULT|OUTPUT|ERROR|BLOCKED)\b/i)[0].replace(/\s+/g, "_").toUpperCase();
+      const words = tag.replace(/_/g, " ").toLowerCase().replace(/^./, (c) => c.toUpperCase());
+      const label = ACTION_VERB[kind] ? ACTION_VERB[kind] : words;
+      const firstLine = String(body || "").split("\n").find((l) => l.trim()) || "";
+      const failed = /\b(blocked|error|failed|timed out|traceback)\b/i.test(tag + " " + firstLine);
+      const row = appendStep(kind, firstLine && firstLine.length < 90 && kind !== "RUN" ? `${label}: ${firstLine}` : label, failed ? "blocked" : "done");
+      stepSetOutput(row, body);
     }
 
     async function openSession(file) {
@@ -877,7 +1453,17 @@
         messages.innerHTML = "";
         const msgs = data.messages || [];
         if (!msgs.length) appendMessage("system", "(empty session)");
-        for (const m of msgs) appendMessage(m.role === "user" ? "user" : "assistant", m.content || "");
+        for (const m of msgs) {
+          // Tool output Sensei feeds back to the model is stored as a "user"
+          // turn ("[BROWSER_NAV RESULT] ..."). It is not something Lijah said:
+          // show it as a quiet, collapsed tool row instead of his bubble.
+          const tag = m.role === "user" && /^\s*\[([A-Za-z][A-Za-z_ ]{2,40})\]/.exec(m.content || "");
+          if (tag) appendToolEcho(tag[1], (m.content || "").slice(tag[0].length).trim());
+          // A saved reply that was only commands has nothing to read; its
+          // steps row (right after it) already shows what ran.
+          else if (m.role !== "user" && !cleanReply(m.content)) continue;
+          else { stepCloseOpen(); appendMessage(m.role === "user" ? "user" : "assistant", m.content || ""); }
+        }
         // Pupil-written sessions rebind this tab so replies continue the
         // same server-side thread. Sensei's own .chat files load read-only.
         if (data.format === "chat" && file.startsWith("pupil_") && file.endsWith(".chat")) {
@@ -890,6 +1476,9 @@
           state.sessionId = crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
           localStorage.setItem("pupil-session-id", state.sessionId);
         }
+        stepCloseOpen();
+        const firstAsk = msgs.find((m) => m.role === "user" && !/^\s*\[[A-Za-z][A-Za-z_ ]{2,40}\]/.test(m.content || ""));
+        if (firstAsk) $("#chatTitle").textContent = String(firstAsk.content).trim().split("\n")[0].slice(0, 80);
         state.activeSessionFile = file;
         appendMessage("system", data.format === "chat" && file.startsWith("pupil_")
           ? "Resumed this chat — new messages continue the same thread."
@@ -905,49 +1494,218 @@
       localStorage.setItem("pupil-session-id", state.sessionId);
       state.activeSessionFile = "";
       messages.innerHTML = "";
-      appendMessage("system", "New chat started. Saved automatically on the server as you talk.");
+      $("#chatTitle").textContent = "New chat";
       document.querySelectorAll(".session-row").forEach((r) => r.classList.remove("active"));
+      promptBox.focus();
       loadSessions();
     }
     $("#newChatButton").addEventListener("click", newChat);
+    $("#newChatMobile").addEventListener("click", newChat);
     $("#sessionsRefresh").addEventListener("click", loadSessions);
 
     /* ── Messages ── */
+    /* ── 2026-12-13 gold pass: formatted answers ──
+       Safe by construction: every character is HTML-escaped BEFORE any
+       markdown is turned into tags, and links must be http(s). */
+    const DIRECTIVE_LINE_RE = /^\s*(?:\*\*)?(DONE|SEARCH|RUN|RUNTERM|READ|CREATE|EDIT|REMEMBER|PLAN|THINK|ASK|BROWSER_[A-Z_]+):(?:\*\*)?\s?(.*)$/;
+    function cleanReply(text) {
+      // Agent directives belong in the progress panel, not in the answer.
+      const kept = [], done = [];
+      let dropped = 0;
+      let inFence = false;
+      // 2026-12-14: some models wrap directives in <tool_call> tags and glue
+      // several onto one line ("<tool_call>RUN: ls<tool_call>RUN: cat x"),
+      // which showed up in the answer as a wall of commands. Put each on its
+      // own line so the directive filter below can drop it.
+      const DIRECTIVE_GLUE_RE = /\s+(?=(?:RUN|RUNTERM|READ|CREATE|EDIT|SEARCH|DONE|BROWSER_[A-Z_]+):\s)/g;
+      const lines = String(text || "")
+        .replace(/<\/?tool_call>/g, "\n")
+        .split("\n")
+        .flatMap((l) => DIRECTIVE_LINE_RE.test(l) ? l.split(DIRECTIVE_GLUE_RE) : [l]);
+      for (const line of lines) {
+        if (/^\s*```/.test(line)) inFence = !inFence;
+        const m = !inFence && line.match(DIRECTIVE_LINE_RE);
+        if (m) { dropped++; if (m[1] === "DONE" && m[2].trim()) done.push(m[2].trim()); continue; }
+        if (!inFence && /^\s*— server-dispatched output —\s*$/.test(line)) break;
+        kept.push(line);
+      }
+      const body = kept.join("\n").trim();
+      if (body || done.length) return body || done.join("\n");
+      // Only commands, no words for Lijah: say so instead of dumping them.
+      return dropped ? "" : String(text || "").trim();
+    }
+    const esc = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    function inlineMd(t) {
+      return t
+        .replace(/`([^`\n]+)`/g, (_m, c) => `<code>${c}</code>`)
+        .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+        .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
+        .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+        .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
+    }
+    function renderMarkdown(src) {
+      const lines = esc(src).split("\n");
+      const out = [];
+      let list = null, para = [];
+      const flushPara = () => { if (para.length) { out.push(`<p>${inlineMd(para.join("<br>"))}</p>`); para = []; } };
+      const flushList = () => { if (list) { out.push(`<${list.tag}>${list.items.map((i) => `<li>${inlineMd(i)}</li>`).join("")}</${list.tag}>`); list = null; } };
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const fence = line.match(/^\s*```\s*([\w+-]*)\s*$/);
+        if (fence) {
+          flushPara(); flushList();
+          const code = [];
+          for (i++; i < lines.length && !/^\s*```\s*$/.test(lines[i]); i++) code.push(lines[i]);
+          out.push(`<div class="code-block"><div class="code-head"><span>${fence[1] || "code"}</span><button type="button" class="copy-btn" data-copy="code">Copy</button></div><pre><code>${code.join("\n")}</code></pre></div>`);
+          continue;
+        }
+        const h = line.match(/^(#{1,3})\s+(.+)$/);
+        if (h) { flushPara(); flushList(); out.push(`<h${h[1].length + 2}>${inlineMd(h[2])}</h${h[1].length + 2}>`); continue; }
+        const li = line.match(/^\s*(?:[-*•]|(\d+)[.)])\s+(.+)$/);
+        if (li) {
+          flushPara();
+          const tag = li[1] ? "ol" : "ul";
+          if (!list || list.tag !== tag) { flushList(); list = { tag, items: [] }; }
+          list.items.push(li[2]);
+          continue;
+        }
+        if (!line.trim()) { flushPara(); flushList(); continue; }
+        flushList(); para.push(line);
+      }
+      flushPara(); flushList();
+      return out.join("");
+    }
+    async function copyText(text, btn) {
+      try { await navigator.clipboard.writeText(text); }
+      catch (_e) {  // http:// on the tablet has no clipboard API
+        const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta);
+        ta.select(); document.execCommand("copy"); ta.remove();
+      }
+      if (btn) { const was = btn.textContent; btn.textContent = "Copied"; setTimeout(() => { btn.textContent = was; }, 1200); }
+    }
+    messages.addEventListener("click", (e) => {
+      const btn = e.target.closest(".copy-btn");
+      if (!btn) return;
+      if (btn.dataset.copy === "code") copyText(btn.closest(".code-block").querySelector("code").textContent, btn);
+      else copyText(btn.closest(".message").dataset.raw || "", btn);
+    });
+
     function appendMessage(role, text) {
       const node = document.createElement("div");
       node.className = `message ${role}`;
-      node.textContent = text;
-      messages.appendChild(node);
-      messages.scrollTop = messages.scrollHeight;
-    }
-
-    /* AG-UI Phase 1: tool-call cards (see /agui/run's TOOL_CALL_* events) */
-    function appendToolCallCard(name, args) {
-      const node = document.createElement("div");
-      node.className = "tool-card";
-      node.dataset.state = "running";
-      const nameEl = document.createElement("div");
-      nameEl.className = "tool-card-name";
-      nameEl.textContent = name || "action";
-      node.appendChild(nameEl);
-      if (args && Object.keys(args).length) {
-        const detail = document.createElement("div");
-        detail.className = "tool-card-detail";
-        detail.textContent = JSON.stringify(args);
-        node.appendChild(detail);
+      if (role === "assistant") {
+        const clean = cleanReply(text);
+        node.dataset.raw = clean;
+        node.innerHTML = `<div class="md">${renderMarkdown(clean)}</div>` +
+          '<div class="msg-foot"><span class="msg-meta"></span><button type="button" class="copy-btn" title="Copy answer">Copy</button></div>';
+      } else {
+        node.textContent = text;
       }
       messages.appendChild(node);
       messages.scrollTop = messages.scrollHeight;
       return node;
     }
+    function appendThinking() {
+      const node = document.createElement("div");
+      node.className = "message assistant thinking";
+      node.setAttribute("aria-label", "Master AI is working");
+      node.innerHTML = '<span class="dot"></span><span class="dot"></span><span class="dot"></span>';
+      messages.appendChild(node);
+      messages.scrollTop = messages.scrollHeight;
+      return node;
+    }
+
+    /* AG-UI Phase 1: tool-call cards (see /agui/run's TOOL_CALL_* events) */
+    /* ── Progress panel (Cowork-style): one step per action, live ── */
+    const ACTION_VERB = { RUN: "Ran a command", RUNTERM: "Ran in terminal", READ: "Read", CREATE: "Created", EDIT: "Edited", BROWSER_NAV: "Opened", BROWSER_READ_PAGE: "Read the page", BROWSER_CLICK: "Clicked", BROWSER_FILL: "Filled in", BROWSER_WAIT: "Waited", BROWSER_SCREENSHOT: "Took a screenshot", DONE: "Finished", SEARCH: "Searched the web" };
+    function describeAction(args) {
+      const a = args || {};
+      const verb = ACTION_VERB[a.kind] || a.kind || "Action";
+      const target = String(a.target || a.path || a.command || "").trim();
+      return target ? `${verb}: ${target.length > 90 ? target.slice(0, 90) + "…" : target}` : verb;
+    }
+    function progressReset(task) {
+      $("#progressList").innerHTML = "";
+      $("#progressTask").textContent = String(task || "").slice(0, 160);
+    }
+    function progressStep(label, stepState = "running") {
+      const li = document.createElement("li");
+      li.className = "p-step";
+      li.dataset.state = stepState;
+      li.innerHTML = '<span class="p-icon"></span><span class="p-label"></span>';
+      li.querySelector(".p-label").textContent = label;
+      $("#progressList").appendChild(li);
+      return li;
+    }
+    function progressSet(li, stepState, label) {
+      if (!li) return;
+      li.dataset.state = stepState;
+      if (label) li.querySelector(".p-label").textContent = label;
+    }
+    function progressOutput(path) {
+      const list = $("#outputsList");
+      if (!path || [...list.children].some((li) => li.title === path)) return;
+      list.querySelector(".cp-empty")?.remove();
+      const li = document.createElement("li");
+      li.title = path;
+      li.textContent = String(path).split("/").pop();
+      li.title = String(path);
+      list.appendChild(li);
+    }
+
+    // 2026-12-13: deck_builder.py prints {"ok":true,"pptx":...,"previews":[...]}.
+    // Show the slides themselves, the way Cowork shows what it made.
+    function deckFromResult(text) {
+      const m = String(text || "").match(/\{"ok": ?true, ?"pptx":[^\n]*\}/);
+      if (!m) return null;
+      try {
+        const d = JSON.parse(m[0]);
+        return d.pptx && Array.isArray(d.previews) ? d : null;
+      } catch { return null; }
+    }
+    function appendDeckPreview(deck) {
+      const wrap = document.createElement("div");
+      wrap.className = "deck-preview";
+      const head = document.createElement("div");
+      head.className = "deck-head";
+      head.textContent = `${String(deck.pptx).split("/").pop()} · ${deck.slides} slides`;
+      head.title = deck.pptx;
+      wrap.appendChild(head);
+      const strip = document.createElement("div");
+      strip.className = "deck-strip";
+      deck.previews.forEach((_p, i) => {
+        const url = `/deck-preview?path=${encodeURIComponent(deck.pptx)}&n=${i + 1}&t=${Date.now()}`;
+        const a = document.createElement("a");
+        a.href = url; a.target = "_blank"; a.rel = "noopener";
+        const img = document.createElement("img");
+        img.src = url; img.alt = `Slide ${i + 1}`; img.loading = "lazy";
+        a.appendChild(img);
+        strip.appendChild(a);
+      });
+      if (!deck.previews.length) {
+        const none = document.createElement("div");
+        none.className = "deck-none";
+        none.textContent = "Deck saved. Previews need LibreOffice.";
+        strip.appendChild(none);
+      }
+      wrap.appendChild(strip);
+      messages.appendChild(wrap);
+      messages.scrollTop = messages.scrollHeight;
+    }
+
+    function appendToolCallCard(name, args) {
+      const kind = (args && args.kind) || name || "";
+      const node = appendStep(kind, args ? describeAction(args) : (ACTION_VERB[String(name || "").toUpperCase()] || "Working"), "running");
+      node._step = progressStep(args ? describeAction(args) : (name || "Action"));
+      return node;
+    }
 
     function updateToolCallCard(node, { result, blocked, reason } = {}) {
       if (!node) return;
-      node.dataset.state = blocked ? "blocked" : "done";
-      const detail = document.createElement("div");
-      detail.className = "tool-card-detail";
-      detail.textContent = blocked ? (reason || "blocked") : JSON.stringify(result ?? null);
-      node.appendChild(detail);
+      stepSet(node, blocked ? "blocked" : "done");
+      progressSet(node._step, blocked ? "blocked" : "done");
+      stepSetOutput(node, blocked ? (reason || "Blocked") : stepText(result));
+      if (blocked) node.open = true;  // a failure should be seen without a click
       messages.scrollTop = messages.scrollHeight;
     }
 
@@ -956,6 +1714,7 @@
        under the hood) instead of inventing a second one. */
     async function decideToolCall(node, actionId, action, verdict, buttonRow) {
       if (buttonRow) buttonRow.remove();
+      stepSet(node, "running");
       try {
         const res = await fetch("/extension/approve_action", {
           method: "POST",
@@ -970,8 +1729,14 @@
     }
 
     function addApprovalControls(node, actionId, action) {
+      progressSet(node._step, "waiting", describeAction(action) + " — waiting for your OK");
+      stepSet(node, "waiting");
+      node.open = true;
       const row = document.createElement("div");
-      row.className = "tool-card-detail";
+      row.className = "step-approve";
+      const ask = document.createElement("span");
+      ask.textContent = "Allow this?";
+      row.appendChild(ask);
       const approve = document.createElement("button");
       approve.textContent = "Approve";
       approve.className = "tool-card-approve";
@@ -986,9 +1751,11 @@
         approve.disabled = true; decline.disabled = true;
         decideToolCall(node, actionId, action, "reject", row);
       });
+      approve.textContent = "Allow";
+      decline.textContent = "Don't allow";
       row.appendChild(approve);
       row.appendChild(decline);
-      node.appendChild(row);
+      node.querySelector(".step-body").appendChild(row);
       messages.scrollTop = messages.scrollHeight;
     }
 
@@ -996,6 +1763,7 @@
       state.mode = mode || "plan";
       modeText.textContent = state.mode;
       document.body.dataset.mode = state.mode;
+      const pm = document.getElementById("progressMode"); if (pm) pm.textContent = state.mode;
       document.querySelectorAll("[data-mode]").forEach((button) => {
         button.setAttribute("aria-pressed", button.dataset.mode === state.mode ? "true" : "false");
       });
@@ -1010,7 +1778,8 @@
         const health = await healthRes.json();
         const status = await statusRes.json();
         healthText.textContent = health.ollama || "unknown";
-        modelText.textContent = status.model || health.model || "master-ai";
+        state.localModel = status.model || health.model || "";
+        renderModelBadge();
         setModeButtons(status.mode || "plan");
         healthDot.style.background = health.ok ? "var(--auto)" : "var(--plan)";
         const mem = status.mem || {};
@@ -1080,8 +1849,11 @@
 
     async function sendChat(prompt) {
       sendButton.disabled = true;
+      stepCloseOpen();
       appendMessage("user", prompt);
-      appendMessage("system", "Pupil is waiting for Master AI...");
+      progressReset(prompt);
+      const answerStep = progressStep("Working on it");
+      const thinking = appendThinking();
       const toolCards = new Map();
       let assistantText = "";
       let sawAnyEvent = false;
@@ -1098,7 +1870,8 @@
         const reader = res.body.getReader();
         for await (const evt of parseSseStream(reader)) {
           const payload = JSON.parse(evt.data);
-          if (!sawAnyEvent) { messages.lastElementChild.remove(); sawAnyEvent = true; }
+          sawAnyEvent = true;
+          if (thinking.isConnected) messages.appendChild(thinking);  // stay under the newest card
           switch (evt.name) {
             case "TOOL_CALL_START":
               toolCards.set(payload.toolCallId, appendToolCallCard(payload.toolCallName, null));
@@ -1106,11 +1879,26 @@
             case "TOOL_CALL_ARGS": {
               const node = toolCards.get(payload.toolCallId);
               if (node) {
-                const detail = document.createElement("div");
-                detail.className = "tool-card-detail";
-                detail.textContent = JSON.stringify(payload.args);
-                node.appendChild(detail);
                 let kind = (payload.args || {}).kind || "";
+                stepSet(node, "running", describeAction(payload.args));
+                node.querySelector(".step-ic").innerHTML = STEP_ICON[stepIconFor(kind)];
+                progressSet(node._step, "running", describeAction(payload.args));
+                if (kind === "CREATE" || kind === "EDIT") progressOutput((payload.args || {}).target || (payload.args || {}).path);
+                // 2026-12-13: the server already ran it (RUN, READ, SEARCH...)
+                // or it is just the closing DONE note. Show the outcome; sending
+                // it to approve_action again ran commands twice and errored on
+                // SEARCH/DONE.
+                if (payload.args && (payload.args.executed === true || kind === "DONE")) {
+                  node.dataset.managed = "1";
+                  const deck = deckFromResult(payload.args.observed_text);
+                  if (deck) { progressOutput(deck.pptx); appendDeckPreview(deck); }
+                  const failed = payload.args.status && payload.args.status !== "success" && kind !== "DONE";
+                  const seen = kind === "DONE" ? payload.args.target : (payload.args.observed_text || payload.args.error_message || "");
+                  updateToolCallCard(node, failed
+                    ? { blocked: true, reason: payload.args.error_message || payload.args.status }
+                    : { result: String(seen || "done").slice(0, 600) });
+                  break;
+                }
                 let dispatchArgs = payload.args;
                 if (kind === "BROWSER_NAV") {
                   // /extension/approve_action only dispatches RUN/RUNTERM/
@@ -1129,10 +1917,7 @@
                   dispatchArgs = { ...payload.args, kind: "RUN", target: "xdg-open " + quoted };
                 }
                 if (kind.startsWith("BROWSER_")) {
-                  const note = document.createElement("div");
-                  note.className = "tool-card-detail";
-                  note.textContent = "Not supported outside the Chrome extension yet.";
-                  node.appendChild(note);
+                  updateToolCallCard(node, { blocked: true, reason: "This browser step needs the Sensei extension; Pupil can only open links." });
                 } else {
                   // Pupil never actually executes actions[] itself -- the
                   // stream's own TOOL_CALL_RESULT that follows is always
@@ -1169,10 +1954,22 @@
               throw new Error(payload.message || "chat failed");
           }
         }
-        if (!sawAnyEvent) messages.lastElementChild.remove();
-        appendMessage("assistant", assistantText || "(empty reply)");
+        thinking.remove();
+        stepCloseOpen();
+        const replyNode = appendMessage("assistant",
+          cleanReply(assistantText) ? assistantText
+            : messages.querySelector(".steps:last-of-type") ? "Done — the steps above show what ran." : "(empty reply)");
+        progressSet(answerStep, "done", "Answered");
+        $("#progressList").appendChild(answerStep);  // last step, after the actions
         if (runInfo) {
-          appendMessage("system", `Route: ${runInfo.route || "unknown"} | Model: ${runInfo.model || "unknown"} | ${runInfo.latency_ms ?? 0} ms`);
+          // Who answered, small and under the answer (was a separate system line).
+          const secs = ((runInfo.latency_ms ?? 0) / 1000).toFixed(1);
+          const meta = replyNode.querySelector(".msg-meta");
+          if (meta) {
+            meta.textContent = `${String(runInfo.model || "unknown").replace(/^[a-z0-9-]+::/i, "")} · ${runInfo.route || "?"} · ${secs}s`;
+            meta.title = `Route: ${runInfo.route || "unknown"} | Model: ${runInfo.model || "unknown"} | ${runInfo.latency_ms ?? 0} ms`;
+          }
+          if (runInfo.model) { state.lastAnswered = runInfo.model; renderModelBadge(); }
         }
         loadStatus();
       } catch (error) {
@@ -1180,7 +1977,11 @@
         // streamed yet -- once a real event arrived, sawAnyEvent already
         // dropped it, so don't blow away a real tool-call card here.
         if (!sawAnyEvent && messages.lastElementChild) messages.lastElementChild.remove();
+        thinking.remove();
+        stepCloseOpen();
         appendMessage("system", `Chat failed: ${error.message}`);
+        progressSet(answerStep, "blocked", "Failed: " + error.message);
+        $("#progressList").appendChild(answerStep);
       } finally {
         sendButton.disabled = false;
         promptBox.focus();
@@ -1267,7 +2068,9 @@
         if (event.key === "Enter" && !event.ctrlKey && !event.metaKey && slashItems[slashIdx] && slashItems[slashIdx].passthrough !== true) { event.preventDefault(); runSlash(slashIdx); return; }
         if (event.key === "Escape") { event.preventDefault(); slashPalette.classList.remove("open"); return; }
       }
-      if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+      // Enter sends, Shift+Enter is a new line -- the frontier-app standard.
+      // (Ctrl/Cmd+Enter still sends; IME composition is left alone.)
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
         form.requestSubmit();
       }
@@ -1369,6 +2172,11 @@
 
     modelSelect.addEventListener("change", () => {
       state.modelOverride = modelSelect.value;
+      // Clearing the per-message choice does NOT unpin the server, so fall
+      // back to the server's own pin rather than claiming "Auto".
+      state.pinnedModel = modelSelect.value || state.serverPin || "";
+      state.lastAnswered = "";                // next reply will confirm it
+      renderModelBadge();
       appendMessage("system", state.modelOverride
         ? `This conversation now requests model: ${state.modelOverride} (per-message).`
         : "Model override cleared — router decides per message.");
@@ -1378,11 +2186,29 @@
     // reports the active pin (`auto:false` + `active:<id>`), but the composer
     // used to always show "Auto (router)" — a GUI claiming auto while the
     // server is hard-pinned to e.g. poolside/laguna. Show the pin when set.
+    // 2026-12-13: the header said "Local model: master-ai" (Sensei's local
+    // Ollama name) while a pinned cloud model did every turn. The badge now
+    // names who is really answering: the model that answered last, else the
+    // pin, else Auto — the hover title says which of the three it is.
+    function renderModelBadge() {
+      const short = (id) => String(id || "").replace(/^[a-z0-9-]+::/i, "");
+      let text, why;
+      if (state.lastAnswered) { text = short(state.lastAnswered); why = `Last reply came from ${state.lastAnswered}`; }
+      else if (state.pinnedModel) { text = short(state.pinnedModel); why = `Pinned: ${state.pinnedModel}`; }
+      else { text = "Auto"; why = `Auto routing${state.localModel ? ` (local: ${state.localModel})` : ""}`; }
+      modelText.textContent = text;
+      $("#progressModel").textContent = text;
+      modelText.parentElement.title = why;
+    }
+
     async function syncModelState() {
       try {
         const res = await fetch("/models", { cache: "no-store" });
         const body = await res.json();
         refreshComposerSelect([]);
+        state.serverPin = (body && body.auto === false && body.active) ? body.active : "";
+        state.pinnedModel = state.serverPin;
+        renderModelBadge();
         if (body && body.auto === false && body.active) {
           const opt = document.createElement("option");
           opt.value = body.active;
@@ -1516,6 +2342,106 @@
         appendMessage("system", `Mode change failed: ${error.message}`);
       }));
     });
+
+    /* ── 2026-12-13 Cowork upgrade: assistants, welcome, mobile drawer ── */
+    // 2026-12-14: one line-icon family (16px grid, 1.5 stroke) instead of
+    // emoji, which render differently on every OS and read as clip-art.
+    const ICONS = {
+      cowork: '<path d="M5.5 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM11 7.5a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4zM1.8 13c.4-2.2 1.9-3.6 3.7-3.6s3.3 1.4 3.7 3.6M9.6 9.6c.4-.1.9-.2 1.4-.2 1.6 0 2.8 1.2 3.2 3.1"/>',
+      doc: '<path d="M4 1.8h5.2L12.5 5v8.2c0 .6-.5 1-1 1H4c-.6 0-1-.4-1-1V2.8c0-.6.4-1 1-1z"/><path d="M9 2v3.3h3.3M5.5 8.3h5M5.5 10.8h3.5"/>',
+      sheet: '<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M2 6h12M2 9.5h12M6 2.5v11"/>',
+      slides: '<rect x="1.8" y="2.5" width="12.4" height="8.5" rx="1.4"/><path d="M8 11v2.5M5.5 13.5h5M5 8.5l2-2.2 1.6 1.4L11 5"/>',
+      search: '<circle cx="7" cy="7" r="4.3"/><path d="M10.2 10.2l3.3 3.3"/>',
+      briefcase: '<rect x="1.8" y="4.5" width="12.4" height="8.7" rx="1.5"/><path d="M5.8 4.5V3.3c0-.5.4-.8.8-.8h2.8c.4 0 .8.3.8.8v1.2M1.8 8.3h12.4"/>',
+      folder: '<path d="M1.8 4.2c0-.6.4-1 1-1h3.4l1.4 1.6h5.6c.6 0 1 .4 1 1v6.6c0 .6-.4 1-1 1H2.8c-.6 0-1-.4-1-1V4.2z"/>',
+      clock: '<circle cx="8" cy="8" r="6"/><path d="M8 4.8V8l2.2 1.4"/>',
+      code: '<path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5M9 3l-2 10"/>',
+      globe: '<circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c1.7 1.7 2.5 3.7 2.5 6S9.7 12.3 8 14C6.3 12.3 5.5 10.3 5.5 8S6.3 3.7 8 2z"/>',
+    };
+    const ASSISTANTS = [
+      { icon: "cowork", name: "Cowork", blurb: "Hand Sensei a multi-step job on this machine.", prompt: "Cowork with me on this task, step by step, and show me each step: " },
+      { icon: "doc", name: "Word doc", blurb: "Letters, resumes, proposals as a real .docx.", prompt: "Write a Word document (.docx) for me: " },
+      { icon: "sheet", name: "Spreadsheet", blurb: "Build or clean up an Excel or CSV file.", prompt: "Make an Excel spreadsheet (.xlsx) that " },
+      { icon: "slides", name: "Slides", blurb: "A pitch deck or presentation, ready to show.", prompt: "Make a slide deck (.pptx) about " },
+      { icon: "search", name: "Research", blurb: "Search the web and give me sources.", prompt: "Research this and give me a short answer with sources: " },
+      { icon: "briefcase", name: "Job hunt", blurb: "Fair-chance jobs, applications, follow-ups.", prompt: "Find fair-chance job openings near Indianapolis for " },
+      { icon: "folder", name: "Organize files", blurb: "Sort, rename, or clean up a folder.", prompt: "Organize this folder for me (show the plan before moving anything): " },
+      { icon: "clock", name: "Schedule it", blurb: "Run something on a timer, around the clock.", prompt: "Schedule this to run automatically: " },
+      { icon: "code", name: "Fix code", blurb: "Read, fix, and test code in a project.", prompt: "Read the code and fix this bug, then run the tests: " },
+      { icon: "globe", name: "Browser task", blurb: "Open sites, fill forms, take screenshots.", prompt: "In the browser, " },
+    ];
+
+    // The rail shows icons only; keep each name as a tooltip and for screen readers.
+    document.querySelectorAll(".nav-item").forEach((n) => {
+      const name = [...n.childNodes].filter((c) => c.nodeType === 3).map((c) => c.textContent.trim()).join("");
+      if (name) { n.title = name; n.setAttribute("aria-label", name); }
+    });
+
+    // Greeting by time of day, like a person would say it.
+    {
+      const h = new Date().getHours();
+      const part = h < 5 ? "Working late" : h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
+      $("#welcomeTitle").textContent = `${part}, Lijah`;
+    }
+
+    // The box grows with what you type (up to a limit), like every modern chat.
+    const autoGrow = () => {
+      promptBox.style.height = "auto";
+      promptBox.style.height = Math.min(promptBox.scrollHeight, 260) + "px";
+    };
+    promptBox.addEventListener("input", autoGrow);
+    form.addEventListener("submit", () => {
+      const title = $("#chatTitle");
+      const first = promptBox.value.trim().replace(/\s+/g, " ");
+      if (title.textContent === "New chat" && first && !first.startsWith("/")) {
+        title.textContent = first.length > 60 ? first.slice(0, 57) + "…" : first;
+      }
+      setTimeout(autoGrow, 0);
+    }, { capture: true });  // before the send handler empties the box
+
+    function useAssistant(a) {
+      // Fill-and-wait: the card starts the sentence, you finish it and send.
+      // Sensei never acts on a half-written request (matters for files/browser).
+      promptBox.value = a.prompt;
+      autoGrow();
+      promptBox.focus();
+      promptBox.setSelectionRange(promptBox.value.length, promptBox.value.length);
+    }
+
+    const assistantGrid = $("#assistantGrid");
+    for (const a of ASSISTANTS) {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "assistant-card";
+      card.setAttribute("role", "listitem");
+      card.innerHTML = `<span class="a-icon" aria-hidden="true"></span><span class="a-name"></span><span class="a-blurb"></span>`;
+      card.querySelector(".a-icon").innerHTML =
+        `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${ICONS[a.icon] || ""}</svg>`;
+      card.querySelector(".a-name").textContent = a.name;
+      card.querySelector(".a-blurb").textContent = a.blurb;
+      card.addEventListener("click", () => useAssistant(a));
+      assistantGrid.appendChild(card);
+    }
+
+    // Welcome shows only until the conversation has real turns. Watching the
+    // message list (instead of patching every code path that adds or clears
+    // messages) keeps it right for send, resume, New Chat and Clear alike.
+    const chatMain = $("#chatMain");
+    const syncWelcome = () => chatMain.classList.toggle(
+      "has-convo", !!messages.querySelector(".message.user, .message.assistant, .steps"));
+    new MutationObserver(syncWelcome).observe(messages, { childList: true });
+    syncWelcome();
+
+    const chatBody = document.querySelector(".chat-body");
+    const chatsToggle = $("#chatsToggle");
+    const setDrawer = (open) => {
+      chatBody.classList.toggle("drawer-open", open);
+      chatsToggle.setAttribute("aria-expanded", String(open));
+    };
+    chatsToggle.addEventListener("click", () => setDrawer(!chatBody.classList.contains("drawer-open")));
+    $("#drawerBackdrop").addEventListener("click", () => setDrawer(false));
+    $("#sessionsList").addEventListener("click", (e) => { if (e.target.closest(".session-row:not(.muted)")) setDrawer(false); });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") setDrawer(false); });
 
     $("#clearButton").addEventListener("click", () => {
       messages.innerHTML = "";
