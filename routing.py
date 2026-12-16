@@ -51,10 +51,13 @@ __all__ = [
     "_fast_classifier_enabled",
     "_json_object_from_text",
     "_CLOUD_CIRCUITS",
+    "_CLOUD_CIRCUIT_REASONS",
     "_NETWORK_DOWN_UNTIL",
     "_cloud_allowed",
     "_cloud_trip",
     "_cloud_trip_network",
+    "_cloud_reason",
+    "_cloud_remaining",
 ]
 
 
@@ -80,6 +83,7 @@ def log(msg: Any) -> None:
 
 
 _CLOUD_CIRCUITS: dict[str, float] = {}
+_CLOUD_CIRCUIT_REASONS: dict[str, str] = {}
 _NETWORK_DOWN_UNTIL = [0.0]  # mutable container for cross-module sharing
 _SCRAPPY_CACHE = ""
 _SCRAPPY_TS = 0.0
@@ -545,11 +549,13 @@ def _cloud_allowed(provider: Any) -> bool:
 
 def _cloud_trip(provider: Any, reason: Any, seconds: int = 30) -> None:
     _CLOUD_CIRCUITS[provider] = time.time() + seconds
+    _CLOUD_CIRCUIT_REASONS[provider] = str(reason)
     log(f"CLOUD_CIRCUIT [{provider}]: {reason} for {seconds}s")
 
 
 def _cloud_trip_network(reason: Any, seconds: int = 60) -> None:
     """Trip the global network circuit for genuine connectivity failures.
+
     Plain timeouts are treated as provider-local and do NOT trip the shared circuit.
     """
     if "timed out" in str(reason).lower():
@@ -559,3 +565,18 @@ def _cloud_trip_network(reason: Any, seconds: int = 60) -> None:
         return
     _NETWORK_DOWN_UNTIL[0] = time.time() + seconds
     log(f"CLOUD_NETWORK_DOWN: {reason} for {seconds}s")
+
+
+def _cloud_reason(provider: Any) -> str | None:
+    """Return the human-readable reason a provider's circuit is open, or None
+    if the circuit is not currently tripped."""
+    until = _CLOUD_CIRCUITS.get(provider, 0)
+    if not until or time.time() >= until:
+        return None
+    return _CLOUD_CIRCUIT_REASONS.get(provider)
+
+
+def _cloud_remaining(provider: Any) -> int:
+    """Seconds remaining on a provider's circuit breaker, or 0 if open."""
+    until = _CLOUD_CIRCUITS.get(provider, 0)
+    return max(0, round(until - time.time())) if until else 0

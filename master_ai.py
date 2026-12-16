@@ -3125,6 +3125,8 @@ def _show_recent_log(lines: int = 80) -> None:
 from routing import _CLOUD_CIRCUITS as _ROUTING_CLOUD_CIRCUITS
 from routing import (
     _cloud_allowed,
+    _cloud_reason,
+    _cloud_remaining,
     _cloud_trip,
     _cloud_trip_network,
 )
@@ -7306,6 +7308,7 @@ def _ask_meta(messages: Any, model: Any, label: Any, timeout: int = 240) -> Any:
     provider_key = f"meta/{label}"
     key = _meta_key()
     if not key:
+        globals()["_LAST_CLOUD_ERROR"] = f"meta/{label}: no MODEL_API_KEY found"
         return None
     # Finding 3: the circuit is per PROVIDER, not per label -- one revoked key must
     # stop every Meta label, not just the one that happened to return the 401.
@@ -7317,6 +7320,16 @@ def _ask_meta(messages: Any, model: Any, label: Any, timeout: int = 240) -> Any:
     # Both gates matter: "meta" is the whole-provider trip (dead key, 5xx), and
     # provider_key is the per-label trip (403 -- this model not allowed).
     if not _cloud_allowed("meta") or not _cloud_allowed(provider_key):
+        # 2026-12-16: carry the real reason (and remaining pause) to the
+        # warning instead of the generic "maxed out, rate-limited, or
+        # erroring" guess.  _cloud_reason / _cloud_remaining read the
+        # reason stored by _cloud_trip at the original failure point.
+        _tripped = "meta" if not _cloud_allowed("meta") else provider_key
+        _why = _cloud_reason(_tripped) or "circuit open"
+        _wait = _cloud_remaining(_tripped)
+        globals()["_LAST_CLOUD_ERROR"] = (
+            f"meta/{label}: paused after an earlier {_why}, retrying in {_wait}s"
+        )
         return None
     messages = _inject_identity(messages)
     log(f"CLOUD [{provider_key}]")
@@ -7339,19 +7352,27 @@ def _ask_meta(messages: Any, model: Any, label: Any, timeout: int = 240) -> Any:
             # The key itself is dead: stop paying a round trip on EVERY Meta label.
             log(f"CLOUD_AUTH_FAIL [meta]: 401 {body}")
             _cloud_trip("meta", "auth failed", 300)
+            globals()["_LAST_CLOUD_ERROR"] = f"meta/{label}: key rejected (401)"
         elif e.code == 403:
             # The key is fine, this model is not allowed for it: back off this
             # label only, so the other Meta models keep working (round 4, item 1).
             log(f"CLOUD_AUTH_FAIL [{provider_key}]: 403 {body}")
             _cloud_trip(provider_key, "model not allowed", 60)
+            globals()["_LAST_CLOUD_ERROR"] = (
+                f"meta/{label}: model not allowed for this key (403)"
+            )
         elif e.code == 429:
             _cloud_trip("meta", "rate limit", 30)
+            globals()["_LAST_CLOUD_ERROR"] = (
+                f"meta/{label}: rate limited (429), paused 30s"
+            )
         elif _network_error(e):
             _cloud_trip_network(e, 60)
         else:
             log(f"META_ERROR [{label}]: {e.code} {body}")
             if e.code >= 500:
                 _cloud_trip(provider_key, f"server error {e.code}", 60)
+                globals()["_LAST_CLOUD_ERROR"] = f"meta/{label}: server error {e.code}"
         return None
     except Exception as e:
         if _network_error(e):
@@ -7362,6 +7383,7 @@ def _ask_meta(messages: Any, model: Any, label: Any, timeout: int = 240) -> Any:
             # pause made all three continuation retries skip Meta unasked.
             _cloud_trip(provider_key, "timeout", _META_TIMEOUT_PAUSE_S)
             _cloud_trip_network(e, 60)
+            globals()["_LAST_CLOUD_ERROR"] = f"meta/{label}: timed out after {timeout}s"
             return None
         # Finding 4: a JSON/KeyError/parse bug is OUR bug, not "the provider is
         # unavailable" -- say what actually happened and do not trip the circuit
