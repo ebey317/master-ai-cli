@@ -44,3 +44,18 @@ def test_real_code_symbols_are_still_found():
     text = "explain HelpNowCore, CLOUD_SYSTEM, process_reply and class Config"
     found = master_ai._extract_target_symbols(text)
     assert {"HelpNowCore", "CLOUD_SYSTEM", "process_reply", "Config"} <= set(found)
+
+
+def test_natural_language_starting_with_task_is_not_a_task_command(monkeypatch):
+    monkeypatch.setattr(master_ai, "load_tasks", lambda: [])
+    monkeypatch.setattr(master_ai, "save_tasks", lambda t: None)
+    assert master_ai.handle_task_cmd("Task from Claude: review commit 5870ac3") is False
+    assert master_ai.handle_task_cmd("tasks") is True
+
+
+def test_main_loop_only_swallows_real_task_commands():
+    import inspect
+
+    src = inspect.getsource(master_ai.main)
+    assert "and handle_task_cmd(cmd):" in src
+    assert "handle_task_cmd(cmd)\n            continue" not in src

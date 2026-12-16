@@ -20626,8 +20626,10 @@ def main() -> None:
             continue
 
         # ── Task tracker ──────────────────────────────────────
-        if lo.startswith("task") or lo == "tasks":
-            handle_task_cmd(cmd)
+        # Only swallow the line if it really was a task command. "Task from
+        # Claude: review ..." starts with "task" too; it used to be dropped
+        # here silently, shown on screen but never sent to the model.
+        if (lo.startswith("task") or lo == "tasks") and handle_task_cmd(cmd):
             continue
 
         # ── Git shortcuts ─────────────────────────────────────
