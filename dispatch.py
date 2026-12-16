@@ -937,6 +937,25 @@ def _run_mcp_call_spec(spec: Any, history: list) -> None:
             pass
 
 
+# "Appending findings to HANDOFF.md now." -- a last sentence that opens on an
+# -ing verb, says "now", and reports no state. The verb is left open on purpose.
+_NOW_ANNOUNCEMENT_RE = re.compile(
+    r"^(?:now\s+)?(?!(?:every|any|some|no)thing\b)\w{3,}ing\b"
+    r"(?=.*\bnow\b)"
+    r"(?!.*\b(?:is|are|was|were|has|have|will|worked|done|complete[d]?|finished)\b)"
+    r"[^?]*$",
+    re.IGNORECASE,
+)
+
+
+def _announces_without_acting(narrative: str) -> bool:
+    """True if the reply's last sentence promises work that is starting now."""
+    sentences = [
+        x for x in re.split(r"(?<=[.!?\u2026])\s+|\n+", narrative.strip()) if x
+    ]
+    return bool(sentences) and bool(_NOW_ANNOUNCEMENT_RE.match(sentences[-1].strip()))
+
+
 def process_reply(
     reply: str,
     history: list,
@@ -1909,7 +1928,7 @@ def process_reply(
         not has_directives
         and narrative
         and len(narrative) < 400
-        and _stall_pattern.search(narrative)
+        and (_stall_pattern.search(narrative) or _announces_without_acting(narrative))
     )
     if is_stall or is_malformed_directive:
         reason = (

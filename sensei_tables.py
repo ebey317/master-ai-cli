@@ -1675,8 +1675,10 @@ _INSTRUCTION_VERB_BLACKLIST = frozenset(
 _SYMBOL_PATTERNS = [
     re.compile(r"\b([a-zA-Z_][a-zA-Z0-9_]{2,})\s*\(\s*\)"),  # function_name()
     re.compile(r"\b([A-Z][A-Z0-9_]{3,})\b"),  # ALL_CAPS_NAMES
-    re.compile(r"\b([A-Z][a-zA-Z0-9]{3,})\b"),  # CamelCase
-    re.compile(r"(?:def|class)\s+([a-z_][a-zA-Z0-9_]{3,})"),  # def foo / class Bar
+    # Needs a second capital: "any capitalized word" made Sensei, Claude and Task
+    # count as symbols and attached unrelated file slices to prompts.
+    re.compile(r"\b([A-Z][a-z0-9]+[A-Z][a-zA-Z0-9]*)\b"),  # CamelCase
+    re.compile(r"(?:def|class)\s+([A-Za-z_][a-zA-Z0-9_]{3,})"),  # def foo / class Bar
     re.compile(r"`([a-zA-Z_][a-zA-Z0-9_]{3,})`"),  # `backtick`
     re.compile(r"\b([a-z][a-z0-9_]{3,}_[a-z0-9_]+)\b"),  # snake_case (must contain _)
 ]
