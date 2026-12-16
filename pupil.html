@@ -104,7 +104,19 @@
       color-scheme: dark;
     }
 
-    * { box-sizing: border-box; }
+    :root[data-theme="frontier-belt"] {
+  --bg: #000000; --panel: #0a0a0a; --surface: #121212; --hover: #1a1a1a;
+  --text: #e0e0ff; --text2: #b0b0ff; --text3: #8080ff; --text4: #5050ff;
+  --accent: #ff00ff; --accent2: #ff00ff; --accent3: #ff00ff;
+  --line: rgba(224,224,255,0.10); --line-subtle: rgba(224,224,255,0.06);
+  --soft: rgba(224,224,255,0.03); --soft2: rgba(224,224,255,0.08);
+  --user-bubble: rgba(255,0,255,0.12); --user-border: rgba(255,0,255,0.3);
+  --plan: #ff5f57; --review: #f7b955; --auto: #32d74b; --ok: #32d74b;
+  --backdrop: rgba(0,0,0,0.85);
+  --shadow: 0 0 0 1px rgba(255,255,255,0.06), 0 2px 6px rgba(0,0,0,0.6);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
 
     html, body { min-height: 100%; margin: 0; }
 
@@ -568,6 +580,7 @@
         <button class="theme-swatch" data-theme-set="purple-belt" style="background:linear-gradient(135deg,#0f0a17,#c084fc)" title="Purple Belt"></button>
         <button class="theme-swatch" data-theme-set="brown-belt"  style="background:linear-gradient(135deg,#14100b,#d97706)" title="Brown Belt"></button>
         <button class="theme-swatch" data-theme-set="black-belt"  style="background:linear-gradient(135deg,#000000,#ff3b30)" title="Black Belt"></button>
+<button class="theme-swatch" data-theme-set="frontier-belt" style="background:linear-gradient(135deg,#000000,#ff00ff)" title="Frontier Belt"></button>
       </div>
       <div class="side-foot-note">Pupil IDE · Master AI stack</div>
     </div>
