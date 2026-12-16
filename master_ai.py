@@ -9888,9 +9888,13 @@ def auto_inject_context(user_text: str, enabled: bool = True) -> tuple:
         # "append your findings to ~/MD/HANDOFF.md" names where to WRITE, not
         # what to read; treating it as a read made the big-file guardrail stop
         # the turn to ask which part of HANDOFF.md to look at.
+        # Covers verb forms ("appending ... to") and shell redirects
+        # ("cat >> ~/MD/HANDOFF.md"), both seen live 2026-12-16.
         if re.search(
-            r"\b(?:append|write|save|add|log|record|put|dump|output)\b[^\n]{0,160}?"
-            r"\b(?:to|into|in)\s+" + re.escape(c),
+            r"\b(?:append(?:s|ed|ing)?|writ(?:e|es|ing|ten)|wrote|sav(?:e|es|ed|ing)"
+            r"|add(?:s|ed|ing)?|log(?:s|ged|ging)?|record(?:s|ed|ing)?|put(?:s|ting)?"
+            r"|dump(?:s|ed|ing)?|output(?:s|ted|ting)?)\b[^\n]{0,160}?"
+            r"\b(?:to|into|in)\s+" + re.escape(c) + r"|>>?\s*" + re.escape(c),
             user_text,
             re.IGNORECASE,
         ):

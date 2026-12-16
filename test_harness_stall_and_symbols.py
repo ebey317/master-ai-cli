@@ -139,3 +139,19 @@ def test_cut_off_read_says_so_and_how_to_see_the_end(tmp_path):
     fed_back = "\n".join(str(m.get("content", "")) for m in history)
     assert "TRUNCATED" in fed_back
     assert f"READ: {f}:2940-3000" in fed_back
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "Write it now with one RUN that appends (cat >> {p} <<'EOF' ... EOF) under a heading.",
+        "Read SPEC.md, then finish by appending your report to {p} under a heading.",
+        "Keep writing notes into {p} as you go.",
+    ],
+)
+def test_write_target_wordings_seen_live_are_not_read(tmp_path, template):
+    big = tmp_path / "HANDOFF.md"
+    big.write_text("\n".join(f"line {i}" for i in range(1200)))
+    ctx, meta = master_ai.auto_inject_context(template.format(p=big))
+    assert meta["big_file_no_symbol_match"] == []
+    assert str(big) not in ctx
