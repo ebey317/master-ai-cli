@@ -78,3 +78,13 @@ def test_file_to_read_is_still_flagged(tmp_path):
     big.write_text("\n".join(f"line {i}" for i in range(1200)))
     ctx, meta = master_ai.auto_inject_context(f"review {big}")
     assert meta["big_file_no_symbol_match"] == [big]
+
+
+def test_meta_gets_time_to_reason_and_retries_can_reach_it():
+    import inspect
+
+    import longjob
+
+    assert inspect.signature(master_ai._ask_meta).parameters["timeout"].default >= 180
+    # A retry that fires while the provider is still paused is never sent.
+    assert longjob.RETRY_DELAYS[2] > master_ai._META_TIMEOUT_PAUSE_S

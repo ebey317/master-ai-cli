@@ -7295,7 +7295,10 @@ def _meta_key_source() -> str:
     return ""
 
 
-def _ask_meta(messages: Any, model: Any, label: Any, timeout: int = 90) -> Any:
+_META_TIMEOUT_PAUSE_S = 25
+
+
+def _ask_meta(messages: Any, model: Any, label: Any, timeout: int = 240) -> Any:
     """Meta Muse direct (OpenAI-compatible chat/completions at api.meta.ai).
     Verified live 2026-11-04: POST /v1/chat/completions 200 with the same
     MODEL_API_KEY Tahuti uses. Muse reasons before answering, so give it a
@@ -7353,8 +7356,11 @@ def _ask_meta(messages: Any, model: Any, label: Any, timeout: int = 90) -> Any:
     except Exception as e:
         if _network_error(e):
             # A real timeout is provider-local: trip this provider, and let
-            # _cloud_trip_network decide whether it is a wider outage.
-            _cloud_trip(provider_key, "timeout", 60)
+            # _cloud_trip_network decide whether it is a wider outage. Muse
+            # reasons before answering and took 107s on one review step, so the
+            # limit is 240s, and the pause is shorter than the 30s retry: a 60s
+            # pause made all three continuation retries skip Meta unasked.
+            _cloud_trip(provider_key, "timeout", _META_TIMEOUT_PAUSE_S)
             _cloud_trip_network(e, 60)
             return None
         # Finding 4: a JSON/KeyError/parse bug is OUR bug, not "the provider is
