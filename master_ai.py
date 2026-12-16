@@ -6027,13 +6027,22 @@ def _ask_nvidia(messages: Any, model: Any, label: Any, timeout: int = 90) -> Any
     the request instead of waiting out the circuit breaker."""
     provider_key = f"nvidia/{label}"
     if not _cloud_allowed(provider_key):
+        _why = _cloud_reason(provider_key) or "circuit open"
+        _wait = _cloud_remaining(provider_key)
+        globals()["_LAST_CLOUD_ERROR"] = (
+            f"nvidia/{label}: paused after an earlier {_why}, retrying in {_wait}s"
+        )
         return None
     if _tombstone_is_dead("nvidia", model):
         # 2026-10-22: already known-dead (function retired for the account) —
         # do not burn a fresh 404 round-trip on it this turn.
+        globals()["_LAST_CLOUD_ERROR"] = (
+            f"nvidia/{label}: model tombstoned (404 not found for account)"
+        )
         return None
     keys = [k for k in (KEYS.get("nvidia"), KEYS.get("nvidia2")) if k]
     if not keys:
+        globals()["_LAST_CLOUD_ERROR"] = f"nvidia/{label}: no NVIDIA_API_KEY found"
         return None
     messages = _inject_identity(messages)
     payload = {
@@ -6067,6 +6076,20 @@ def _ask_nvidia(messages: Any, model: Any, label: Any, timeout: int = 90) -> Any
                 402: "OUT OF CREDITS",
             }.get(code, f"HTTP {code}")
             log(f"NVIDIA_ERROR [{label}]: {diag}")
+            if code == 401:
+                globals()["_LAST_CLOUD_ERROR"] = f"nvidia/{label}: key rejected (401)"
+            elif code == 403:
+                globals()["_LAST_CLOUD_ERROR"] = (
+                    f"nvidia/{label}: key not allowed (403)"
+                )
+            elif code == 402:
+                globals()["_LAST_CLOUD_ERROR"] = f"nvidia/{label}: out of credits (402)"
+            elif code == 404:
+                globals()["_LAST_CLOUD_ERROR"] = (
+                    f"nvidia/{label}: model not found (404)"
+                )
+            elif code >= 500:
+                globals()["_LAST_CLOUD_ERROR"] = f"nvidia/{label}: server error {code}"
             if code == 404:
                 # 2026-10-22: the function behind the slug was retired for THIS
                 # account ("/v1/models" still advertises it) — tombstone so the
@@ -6078,10 +6101,16 @@ def _ask_nvidia(messages: Any, model: Any, label: Any, timeout: int = 90) -> Any
                 continue
             if code == 429:
                 _cloud_trip(provider_key, "rate limit", 30)
+                globals()["_LAST_CLOUD_ERROR"] = (
+                    f"nvidia/{label}: rate limited (429), paused 30s"
+                )
             return None
         except Exception as e:
             log(f"NVIDIA_ERROR [{label}]: {e}")
             if _network_error(e):
+                globals()["_LAST_CLOUD_ERROR"] = (
+                    f"nvidia/{label}: timed out after {timeout}s"
+                )
                 _cloud_trip_network(e, 60)
             return None
     return None
@@ -7133,9 +7162,17 @@ def _ask_openrouter(messages: Any, model: Any, label: Any, timeout: int = 60) ->
         timeout = max(timeout, 120)
     provider_key = f"openrouter/{label}"
     if not _cloud_allowed(provider_key):
+        _why = _cloud_reason(provider_key) or "circuit open"
+        _wait = _cloud_remaining(provider_key)
+        globals()["_LAST_CLOUD_ERROR"] = (
+            f"openrouter/{label}: paused after an earlier {_why}, retrying in {_wait}s"
+        )
         return None
     key = KEYS.get("openrouter")
     if not key:
+        globals()["_LAST_CLOUD_ERROR"] = (
+            f"openrouter/{label}: no OPENROUTER_API_KEY found"
+        )
         return None
     messages = _inject_identity(messages)
     log(f"CLOUD [openrouter/{label}]")
@@ -7185,8 +7222,21 @@ def _ask_openrouter(messages: Any, model: Any, label: Any, timeout: int = 60) ->
             402: "OUT OF CREDITS",
         }.get(code, f"HTTP {code}")
         log(f"OPENROUTER_ERROR [{label}]: {diag}")
+        if code == 401:
+            globals()["_LAST_CLOUD_ERROR"] = f"openrouter/{label}: key rejected (401)"
+        elif code == 403:
+            globals()["_LAST_CLOUD_ERROR"] = (
+                f"openrouter/{label}: key not allowed (403)"
+            )
+        elif code == 402:
+            globals()["_LAST_CLOUD_ERROR"] = f"openrouter/{label}: out of credits (402)"
+        elif code >= 500:
+            globals()["_LAST_CLOUD_ERROR"] = f"openrouter/{label}: server error {code}"
         if code == 429:
             _cloud_trip(provider_key, "rate limit", 30)
+            globals()["_LAST_CLOUD_ERROR"] = (
+                f"openrouter/{label}: rate limited (429), paused 30s"
+            )
             # 2026-09-25: OpenRouter's free-tier limit is account-wide (20
             # req/min, 50/day per their own docs), not per-model -- every
             # ":free" slug draws from the same pool. Confirmed live: 8+
@@ -7202,10 +7252,16 @@ def _ask_openrouter(messages: Any, model: Any, label: Any, timeout: int = 60) ->
             _cloud_trip("openrouter-free-pool", "rate limit", 30)
         elif code == 404:
             _cloud_trip(provider_key, "model unavailable", 300)
+            globals()["_LAST_CLOUD_ERROR"] = (
+                f"openrouter/{label}: model unavailable (404), paused 300s"
+            )
         return None
     except Exception as e:
         log(f"OPENROUTER_ERROR [{label}]: {e}")
         if _network_error(e):
+            globals()["_LAST_CLOUD_ERROR"] = (
+                f"openrouter/{label}: timed out after {timeout}s"
+            )
             _cloud_trip_network(e, 60)
         return None
 
@@ -7670,10 +7726,19 @@ def _ask_ollama_cloud(messages: Any, model: str, label: Any, timeout: int = 120)
     slots (Moonshot kimi-k2.7-code, DeepSeek deepseek-v4-pro)."""
     provider_key = f"ollama-cloud/{label}"
     if not _cloud_allowed(provider_key):
+        _why = _cloud_reason(provider_key) or "circuit open"
+        _wait = _cloud_remaining(provider_key)
+        globals()["_LAST_CLOUD_ERROR"] = (
+            f"ollama-cloud/{label}: paused after an earlier {_why}, "
+            f"retrying in {_wait}s"
+        )
         return None
     key = _ollama_cloud_key()
     if not key:
         log("OLLAMA_CLOUD_ERROR: no OLLAMA_API_KEY")
+        globals()["_LAST_CLOUD_ERROR"] = (
+            f"ollama-cloud/{label}: no OLLAMA_API_KEY found"
+        )
         return None
     # 2026-09-10: kimi-k2.5:cloud was pinned in the menu but never existed on
     # the account — every call silently returned None and Sensei fell back to
@@ -7738,12 +7803,28 @@ def _ask_ollama_cloud(messages: Any, model: str, label: Any, timeout: int = 120)
             429: "RATE LIMIT hit",
         }.get(code, f"HTTP {code}")
         log(f"OLLAMA_CLOUD_ERROR [{label}]: {diag}")
+        if code == 401:
+            globals()["_LAST_CLOUD_ERROR"] = f"ollama-cloud/{label}: key rejected (401)"
+        elif code == 402:
+            globals()["_LAST_CLOUD_ERROR"] = (
+                f"ollama-cloud/{label}: out of credits (402)"
+            )
+        elif code >= 500:
+            globals()["_LAST_CLOUD_ERROR"] = (
+                f"ollama-cloud/{label}: server error {code}"
+            )
         if code == 429:
             _cloud_trip(provider_key, "rate limit", 30)
+            globals()["_LAST_CLOUD_ERROR"] = (
+                f"ollama-cloud/{label}: rate limited (429), paused 30s"
+            )
         return None
     except Exception as e:
         log(f"OLLAMA_CLOUD_ERROR [{label}]: {e}")
         if _network_error(e):
+            globals()["_LAST_CLOUD_ERROR"] = (
+                f"ollama-cloud/{label}: timed out after {timeout}s"
+            )
             _cloud_trip_network(e, 60)
         return None
 
