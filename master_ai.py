@@ -11101,6 +11101,14 @@ def _active_model_context_tokens() -> tuple:
     # "opencode" anywhere. The tag itself IS the provider identifier and
     # is a direct, exact key in the table; check it first.
     tag = model.split("::")[0].strip().lower() if "::" in model else ""
+    # 2026-12-16: providers missing from the table (meta, nvidia, groq,
+    # qwen...) fell to the 60k-char floor -- smaller than Sensei's own
+    # system prompt -- so muse-spark-1.3 (1M tokens) showed CTX:199% after
+    # four reads and kept compacting away live work. Look the model up in
+    # the models.dev catalog Hermes keeps on disk before the coarse table.
+    _md = _models_dev_context_tokens(probe, tag)
+    if _md:
+        return _md
     if tag:
         # Dispatch tags are hyphenated ("opencode-go::"); PROVIDER_CONTEXT_
         # TOKENS has at least one entry that wasn't ("opencode_go") — check
@@ -11114,6 +11122,52 @@ def _active_model_context_tokens() -> tuple:
         if prov in key or key in prov:
             return toks, f"table:{prov}"
     return None, "unknown"
+
+
+_MODELS_DEV_CACHE = Path.home() / ".hermes" / "models_dev_cache.json"
+_MODELS_DEV_INDEX: dict = {"mtime": None, "by_id": {}}
+
+
+def _models_dev_context_tokens(probe: Any, tag: Any = "") -> Any:
+    """(tokens, source) for a model from the local models.dev catalog, or
+    None. Offline: reads Hermes's cached copy, never the network. Matches
+    the exact id or an id ending in '/<name>'; when providers disagree, the
+    entry under the pinned provider's tag wins, else the most common value."""
+    name = str(probe or "").strip().lower()
+    if not name:
+        return None
+    try:
+        mtime = _MODELS_DEV_CACHE.stat().st_mtime
+    except OSError:
+        return None
+    if _MODELS_DEV_INDEX["mtime"] != mtime:
+        by_id: dict = {}
+        try:
+            data = json.loads(_MODELS_DEV_CACHE.read_text())
+            for prov, pdata in (data or {}).items():
+                for mid, m in ((pdata or {}).get("models") or {}).items():
+                    ctx = ((m or {}).get("limit") or {}).get("context")
+                    if isinstance(ctx, int) and ctx > 0:
+                        by_id.setdefault(str(mid).lower(), []).append(
+                            (str(prov).lower(), ctx)
+                        )
+        except Exception as e:
+            log(f"MODELS_DEV_CATALOG_ERROR: {e}")
+            return None
+        _MODELS_DEV_INDEX.update(mtime=mtime, by_id=by_id)
+    by_id = _MODELS_DEV_INDEX["by_id"]
+    hits = list(by_id.get(name, []))
+    if not hits:
+        for mid, entries in by_id.items():
+            if mid.endswith("/" + name):
+                hits.extend(entries)
+    if not hits:
+        return None
+    tag = str(tag or "").lower()
+    own = [c for p, c in hits if tag and (p == tag or p.startswith(tag))]
+    pool = own or [c for _p, c in hits]
+    best = max(set(pool), key=pool.count)
+    return best, f"models.dev:{name}"
 
 
 def _context_watermark() -> tuple:

@@ -441,6 +441,9 @@ PROVIDER_CONTEXT_TOKENS = {
     "cerebras": 131072,
     "openrouter": 128000,
     "deepseek": 65536,
+    # 2026-12-16: meta was missing, so muse-spark-1.3 (1,048,576 tokens per
+    # models.dev) was measured against the 60k-char floor.
+    "meta": 1048576,
 }
 
 BEHAVIOR_FILE = Path.home() / ".sensei_behavior.md"
