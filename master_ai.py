@@ -11286,7 +11286,11 @@ def _context_tokens_from_entry(entry: dict) -> int | None:
     limit = entry.get("limit")
     if isinstance(limit, dict):
         value = limit.get("context")
-        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+        if (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and value > 0
+        ):
             return int(value)
     return None
 
@@ -18368,7 +18372,7 @@ def draw_status_bar(history: Any | None = None) -> Any:
     if _r_badge != "auto":
         parts.append([("model_label", f"REASON:{_r_badge[:4].upper()}")])
     if ctx_pct is not None:
-        parts.append([("ctx", f"{_ctx_bar(ctx_pct)} {ctx_pct}%")])
+        parts.append([("ctx", _ctx_meter(ctx_pct))])
     if mem:
         parts.append([("mem", f"MEM:{mem}")])
     if tasks:

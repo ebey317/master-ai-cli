@@ -16,6 +16,18 @@ def pin(monkeypatch):
         monkeypatch.setattr(master_ai, "PINNED_MODEL", model, raising=False)
         monkeypatch.setattr(routing, "PINNED_MODEL", model)
 
+    # Isolate from this machine's real OpenRouter cache (it lists the paid
+    # nemotron-550b at 262k, which would beat the catalog fixture below) and
+    # never start a network refresh from a test.
+    monkeypatch.setattr(
+        master_ai,
+        "_OPENROUTER_MODELS_CACHE",
+        pytest.importorskip("pathlib").Path("/nonexistent/openrouter.json"),
+    )
+    monkeypatch.setattr(
+        master_ai, "_refresh_openrouter_catalog_in_background", lambda *a, **k: None
+    )
+
     # No local ollama in tests: the /api/show probe must just fail.
     import urllib.request
 
