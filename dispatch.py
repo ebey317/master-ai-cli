@@ -939,6 +939,14 @@ def _run_mcp_call_spec(spec: Any, history: list) -> None:
 
 # "Appending findings to HANDOFF.md now." -- a last sentence that opens on an
 # -ing verb, says "now", and reports no state. The verb is left open on purpose.
+# An all-caps directive word mid-line followed by something command- or
+# path-shaped: "... first. RUN find ~/x", "then READ /etc/x". Case-sensitive
+# so ordinary prose ("run the tests") never matches.
+_INLINE_DIRECTIVE_RE = re.compile(
+    r"(?<=[^\n])\b(RUN|RUNTERM|READ|SEARCH|EDIT|CREATE):?\s+"
+    r"(?=[~/]|\./|[a-z][\w.-]*\s+[-~/.])"
+)
+
 _NOW_ANNOUNCEMENT_RE = re.compile(
     r"^(?:now\s+)?(?!(?:every|any|some|no)thing\b)\w{3,}ing\b"
     r"(?=.*\bnow\b)"
@@ -1930,10 +1938,20 @@ def process_reply(
         and len(narrative) < 400
         and (_stall_pattern.search(narrative) or _announces_without_acting(narrative))
     )
-    if is_stall or is_malformed_directive:
+    # 2026-12-16: Muse wrote "Inventorying the vendor tree first. RUN find
+    # ~/x -type f # done." -- a real command buried mid-sentence, so nothing
+    # ran and the turn ended claiming done. Any length.
+    inline_directive = (
+        _INLINE_DIRECTIVE_RE.search(narrative)
+        if (not has_directives and narrative)
+        else None
+    )
+    if is_stall or is_malformed_directive or inline_directive:
         reason = (
             "malformed <tool_call> syntax"
             if is_malformed_directive
+            else "directive buried inside a sentence"
+            if inline_directive
             else "announced work, emitted no directive"
         )
         print(_ma()._pill("WARN", f"{D}model {reason} — forcing a retry{X}"))
@@ -1944,6 +1962,12 @@ def process_reply(
             "Directives are bare, one per line, at column 0: `RUN: <cmd>` (no "
             "XML tags, no wrapper). Emit the real directive now in that format."
             if is_malformed_directive
+            else "[Directive repair]\n"
+            f"You wrote `{inline_directive.group(1)}` inside a sentence, so it did not "
+            "run and nothing happened. A directive must start its own line: "
+            f"`{inline_directive.group(1)}: <argument>`, one per line. Emit it now "
+            "on its own line. Do not say done until its result comes back."
+            if inline_directive
             else "[Directive repair]\n"
             "You said you'd do that but emitted no RUN/READ/CREATE/EDIT/"
             "RUNTERM directive — nothing actually happened. Emit the real "

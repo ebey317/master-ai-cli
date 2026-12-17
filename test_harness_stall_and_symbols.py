@@ -173,3 +173,42 @@ def test_write_target_wordings_seen_live_are_not_read(tmp_path, template):
 )
 def test_only_a_bare_file_mention_stops_to_ask(text, bare):
     assert master_ai._is_bare_file_mention(text) is bare
+
+
+def _reply_repairs(reply, monkeypatch):
+    ran = []
+    monkeypatch.setattr(
+        master_ai,
+        "run_command",
+        lambda *a, **k: ran.append(a) or master_ai.run_command.__class__,
+    )
+    history = []
+    dispatch.process_reply(reply, history, streamed=True, continue_after_tools=True)
+    repair = [
+        m["content"]
+        for m in history
+        if "inside a sentence" in str(m.get("content", ""))
+    ]
+    return repair
+
+
+def test_command_buried_in_a_sentence_gets_a_repair(monkeypatch):
+    # Verbatim shape from Muse Spark 1.3 on 2026-12-16.
+    reply = (
+        "Inventorying the fork vendor tree first. RUN find "
+        "/home/elijah/master-ai-webui-fork/static/vendor -maxdepth 3 -type f | sort # done."
+    )
+    repair = _reply_repairs(reply, monkeypatch)
+    assert repair and "`RUN: <argument>`" in repair[0]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "I'll run the tests after you approve.",
+        "The RUN directive executes shell commands.",
+        "Done. READ results show the file is fine.",
+    ],
+)
+def test_prose_about_commands_is_not_a_buried_command(reply):
+    assert dispatch._INLINE_DIRECTIVE_RE.search(reply) is None
