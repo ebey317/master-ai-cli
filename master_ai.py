@@ -170,6 +170,7 @@ import shell_colors
 import thread_style
 import todo_view
 import tool_trail
+from cli_theme import CLI_THEMES, load_cli_theme, save_cli_theme
 from command_registry import COMMANDS as _REGISTRY_COMMANDS
 from sensei_tables import (  # noqa: F401
     _A_APPEAR,
@@ -882,6 +883,13 @@ def _ensure_sensei_app() -> Any:
         # a hardcoded "plan" style; repaint to match what was loaded from disk.
         try:
             _SENSEI_APP.set_mode(MODE)
+        except Exception:
+            pass
+        # ...and to the persisted skin. The TUI loads master-ai by default;
+        # this catches a saved charizard/poseidon/mono choice before the
+        # first paint.
+        try:
+            _SENSEI_APP.set_theme()
         except Exception:
             pass
     except Exception as _e:
@@ -13405,6 +13413,7 @@ def show_help() -> Any:
                 ("mode auto", "commands run without asking"),
                 ("mode local", "local-only routing"),
                 ("mode connected", "cloud-first routing"),
+                ("theme", "switch CLI skin: master-ai/charizard/poseidon/mono"),
                 ("go / cancel", "execute or discard a pending plan"),
                 ("mesh", "LAN mesh agents — ask / status"),
             ],
@@ -13816,6 +13825,7 @@ def show_commands() -> None:
         ("mode auto", "Work faster. Safe blocks still apply"),
         ("mode local", "Local-only routing"),
         ("mode connected", "Cloud-first routing"),
+        ("theme", "Switch CLI skin: master-ai/charizard/poseidon/mono"),
         ("reason: <question>", "Quick deep answer"),
         ("max: <question>", "Strongest local reasoning loop"),
         ("agent: <task>", "Plan, execute, critique, retry"),
@@ -21448,6 +21458,13 @@ def main() -> None:
             _handle_mode_connected()
             continue
 
+        # ── CLI skin (master-ai / charizard / poseidon / mono) ──────
+        # Persists to ~/.master_ai_theme and repaints the TUI immediately.
+        # `/theme` with no argument is a status read; a bad name is an error.
+        if lo == "theme" or lo.startswith("theme "):
+            _handle_theme(cmd, lo)
+            continue
+
         # ── Mode (execution safety: safe / plan / auto) ──────────────
         # All banner text lives in MODE_CONTRACTS (one source of truth).
         # show_mode_status() prints the full contract, so every mode
@@ -24562,6 +24579,36 @@ def _handle_mode_local() -> str:
         f"        {BC}reason:{X} <hard question> → DeepSeek-R1, else local deep reasoning loop"
     )
     print()
+
+
+def _handle_theme(cmd: str, lo: str) -> None:
+    """Switch or show the CLI skin. `/theme <name>` saves and repaints.
+
+    Mirrors /model: no argument prints the current skin and the valid names;
+    an unknown name is an error, not a silent fallback. The TUI repaints
+    immediately; a classic-REPL-only install still saves for the next TUI.
+    """
+    arg = lo.split(None, 1)[1].strip().lower() if " " in lo else ""
+    if arg in ("", "status", "show"):
+        theme = load_cli_theme()
+        print(f"\n  {C}CLI skin:{X} {W}{theme.label}{X} {D}({theme.name}){X}")
+        print(f"  {D}{theme.description}{X}")
+        print(f"  {D}Switch: /theme master-ai|charizard|poseidon|mono{X}")
+        return
+    if arg not in CLI_THEMES:
+        print(f"\n  {R}Unknown CLI skin: {arg}{X}")
+        print(f"  {D}Use one of: {', '.join(CLI_THEMES)}{X}")
+        return
+    if _SENSEI_APP is not None:
+        ok = _SENSEI_APP.set_theme(arg)
+    else:
+        ok = save_cli_theme(arg)
+    if ok:
+        print(f"\n  {C}CLI skin: {W}{CLI_THEMES[arg].label}{X} {D}({arg}){X}")
+        if _SENSEI_APP is None:
+            print(f"  {D}Saved for the next Sensei TUI launch.{X}")
+    else:
+        print(f"\n  {R}Could not switch CLI skin to {arg}.{X}")
 
 
 def _handle_model(cmd: str, lo: str) -> str:
