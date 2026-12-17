@@ -167,6 +167,7 @@ import runtime_host
 _PLAN_DECISION_QUEUE: queue.Queue[str] | None = None
 import secret_redact
 import shell_colors
+import subagent_status
 import thread_style
 import todo_view
 import tool_trail
@@ -18881,16 +18882,27 @@ def draw_status_bar(history: Any | None = None) -> Any:
     tag = content
 
     # In TUI mode, the status lives in the top-right overlay — not the scrollback.
+    # The sub-agent board is a separate row so it can list every running item
+    # without squeezing the normal MODE/MODEL/CTX fields into one line.
+    cols = _term_cols()
+    try:
+        sub_lines = subagent_status.render_status_lines(cols)
+    except Exception:
+        sub_lines = []
     if _SENSEI_APP is not None:
+        _SENSEI_APP.set_subagents(subagent_status.snapshot())
         _SENSEI_APP.set_status(parts)
         return
 
-    cols = _term_cols()
     display_len = len(tag) + 3  # ninja emoji = 2 cols + padding
     pad = max(0, cols - display_len)
     if display_len > cols:
         tag = tag[: cols - 1]
         pad = 0
+    if sub_lines:
+        print()
+        for line in sub_lines:
+            print(line)
     print(f"\n{' ' * pad}{BC}{tag}{X}")
 
 
@@ -23952,7 +23964,22 @@ def _handle_agents(cmd: str) -> str:
         args = (cmd[len("agents") :].strip()).split(None, 1)
         sub = (args[0] if args else "").lower()
         rest = args[1] if len(args) > 1 else ""
-        if sub in ("", "list"):
+        if sub in ("", "live", "expand"):
+            width = _term_cols()
+            print()
+            for line in subagent_status.render_expanded(width):
+                print("  " + line if not line.startswith("SUBAGENTS") else line)
+            agents = _sr.list_subagents()
+            print(f"\n  {C}Registered subagents ({len(agents)}):{X}")
+            for a in agents:
+                print(f"    {W}{a.name:<22}{X}  {a.description}")
+            print()
+        elif sub in ("compact", "status"):
+            print()
+            for line in subagent_status.render_status_lines(_term_cols()):
+                print("  " + line)
+            print()
+        elif sub == "list":
             agents = _sr.list_subagents()
             print(f"\n  {C}Registered subagents ({len(agents)}):{X}")
             for a in agents:
@@ -23978,7 +24005,9 @@ def _handle_agents(cmd: str) -> str:
 
                 print(f"\n  {C}{_json.dumps(result, indent=2, default=str)}{X}\n")
         else:
-            print(f"  {W}usage: agents [list|inspect <name>|run <name> <task>]{X}\n")
+            print(
+                f"  {W}usage: agents [live|compact|list|inspect <name>|run <name> <task>]{X}\n"
+            )
     except Exception as e:
         print(f"  {W}agents command error: {e}{X}\n")
 

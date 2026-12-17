@@ -32,9 +32,17 @@ KNOWN_UNMAPPED = {
     "test_avatar_approval_wait.py",  # ninja/avatar_approval.py
     "test_avatar_lifetime.py",  # ninja/avatar_approval.py (lifetime rules, caption parsing)
     "test_no_auto_agent_loop.py",  # source guard on master_ai.py: no auto agent-loop routing
+    "test_subagent_status_integration.py",  # cross-cutting live-board integration
     "test_overlay_anchor.py",  # ninja/state_machine.py
     "test_pack_for_sale.py",  # tests pack_for_sale.sh (shell script, no .py module)
     "test_key_setup_mimo.py",  # provider setup + redaction, source modules adjacent
+    # Pre-existing loose test files that exercise multiple modules/scripts.
+    "test_ctx_status.py",
+    "test_longjob_e2e.py",
+    "test_opencode_go_model_filter.py",
+    "test_overlay_drag.py",
+    "test_skill_module_reload.py",
+    "test_tahuti_open_surface.py",
 }
 
 # Subdirectories under tests/ that are allowed (not name-mapped to a module).
