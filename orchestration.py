@@ -1237,8 +1237,10 @@ def handle(
     # ── Slicer guardrail: big file mentioned, no symbol matched, nothing useful
     # to feed the model. Ask deterministically; never feed a marker-only context
     # to the model (cloud would just guess faster, local would chew CPU).
-    if ctx_meta["big_file_no_symbol_match"] and not ctx_meta.get(
-        "whole_file_requested"
+    if (
+        ctx_meta["big_file_no_symbol_match"]
+        and not ctx_meta.get("whole_file_requested")
+        and _ma_mod._is_bare_file_mention(user_text)
     ):
         _slicer_path = Path(ctx_meta["big_file_no_symbol_match"][0]).name
         decision: dict[str, Any] = {

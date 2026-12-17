@@ -155,3 +155,21 @@ def test_write_target_wordings_seen_live_are_not_read(tmp_path, template):
     ctx, meta = master_ai.auto_inject_context(template.format(p=big))
     assert meta["big_file_no_symbol_match"] == []
     assert str(big) not in ctx
+
+
+@pytest.mark.parametrize(
+    "text,bare",
+    [
+        ("look at pupil.html", True),
+        ("~/projects/master-ai-live/stt_server.py", True),
+        ("what's in HANDOFF.md?", True),
+        (
+            "Use RUN with grep on ~/projects/master-ai-live/pupil.html to find every "
+            "fetch( URL and list anything the inventory is missing",
+            False,
+        ),
+        ("Review the error handling in dispatch.py and fix the retry bug", False),
+    ],
+)
+def test_only_a_bare_file_mention_stops_to_ask(text, bare):
+    assert master_ai._is_bare_file_mention(text) is bare

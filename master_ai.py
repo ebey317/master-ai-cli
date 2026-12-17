@@ -9777,6 +9777,21 @@ def _is_whole_file_request(user_text_low: str) -> bool:
     return any(p in user_text_low for p in _WHOLE_FILE_PHRASES)
 
 
+_PATH_TOKEN_RE = re.compile(r"(?:~|/|\.{1,2}/)?[\w.\-/~]*\w\.\w{1,8}\b")
+
+
+def _is_bare_file_mention(user_text: str) -> bool:
+    """True when a message is little more than a file name ("look at pupil.html").
+
+    Only then is there nothing to do but ask which part to read. A message with
+    real instructions ("grep pupil.html for every fetch( URL and list ...") goes
+    to the model, which can grep and READ line ranges itself. The ask used to
+    fire on every long task that named a big file (seen live 2026-12-16).
+    """
+    words = _PATH_TOKEN_RE.sub(" ", user_text or "").split()
+    return len(words) <= 6
+
+
 def auto_inject_context(user_text: str, enabled: bool = True) -> tuple:
     """Scan message for file paths/names, inject relevant slices as [AUTO-CONTEXT].
 
@@ -9970,8 +9985,9 @@ def auto_inject_context(user_text: str, enabled: bool = True) -> tuple:
                 injected.append(f"--- {path} ({line_count} lines, PART 1) ---\n{chunk}")
             else:
                 injected.append(
-                    f"--- {path} ({line_count} lines) — name mentioned but no symbol matched. "
-                    f"Mention a symbol like 'CLOUD_SYSTEM' or 'orchestrate' to scope, or say 'whole file' to inject all. ---"
+                    f"--- {path} ({line_count} lines) — too big to attach whole and no symbol "
+                    f"named. Find what you need yourself: RUN: grep -n '<word>' {path}, "
+                    f"then READ: {path}:<start>-<end>. ---"
                 )
                 meta["big_file_no_symbol_match"].append(path)
 
