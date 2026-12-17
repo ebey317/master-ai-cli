@@ -5013,6 +5013,19 @@ def _check_cloud_send_allowed() -> tuple:
     global _TURN_PRIVATE_APPROVED
     if not _TURN_PRIVATE:
         return True, ""
+    # 2026-12-16 (operator): picking a cloud model IS the approval to send to
+    # the cloud, so a private turn on a pinned cloud model goes through with
+    # no y/N stop. Picking a local model means "stay local": block quietly
+    # (no prompt) so the turn stays on the machine. Auto routing (nothing
+    # pinned) keeps the approval card, since the router, not the operator,
+    # chose the cloud.
+    import routing as _routing_mod
+
+    _pin = getattr(_routing_mod, "PINNED_MODEL", None)
+    if _pin:
+        if _routing_mod._is_key_backed_model(_pin):
+            return True, "approved (cloud model selected)"
+        return False, "local model selected — staying local"
     if _PRIVACY_APPROVED_FOR_SESSION:
         return True, "approved (session)"
     if _TURN_PRIVATE_APPROVED:
