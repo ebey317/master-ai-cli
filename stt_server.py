@@ -7,6 +7,76 @@ from typing import Any
 
 _CLIENT_DISCONNECTS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
 
+# ── Tahuti run card: open-surface events ──────────────────────────────
+# The run card never sends commands. It listens on GET /events and reacts to
+# typed "open_surface" events; every approval stays bound to the turn/action
+# id that produced it. Events are queued in-process and consumed by each SSE
+# stream, so a card opened after the event still sees it.
+_SURFACE_EVENTS = []
+_SURFACE_EVENTS_LOCK = threading.Lock()
+_SURFACE_IDS = {"common-ai", "web-app", "browser", "approval", "video"}
+_SURFACE_URLS = {
+    "common-ai": os.getenv("TAHUTI_WEBUI_URL", "http://127.0.0.1:8787/").rstrip("/")
+    + "/?panel=common-ai"
+}
+
+# Voice-to-surface intent. Deterministic on purpose: the run card's mic posts
+# the recognised words to /chat, and a clear phrase opens the right surface.
+_SURFACE_INTENTS = (
+    (re.compile(r"\bshow\s+me\s+(?:the\s+)?common\s+ai\b", re.I), "common-ai"),
+)
+
+
+def emit_open_surface(surface, *, url=None, turn_id="", action_id="", session_id="", reason=""):
+    """Queue one open_surface event for every attached run card.
+
+    Returns the event dict. No command is executed here; the card decides
+    whether to open the pane. The key material of the session is never part
+    of the payload.
+    """
+    surface = str(surface or "").strip().lower()
+    if surface not in _SURFACE_IDS:
+        raise ValueError("unknown surface")
+    url = str(url or _SURFACE_URLS.get(surface, "")).strip()
+    if not url or not (url.startswith("/") or url.startswith("http://")
+                       or url.startswith("https://")):
+        raise ValueError("bad surface url")
+    if url.startswith("http") and url != _SURFACE_URLS.get(surface):
+        host = (urllib.parse.urlparse(url).hostname or "").lower()
+        if host not in {"127.0.0.1", "localhost"} and not host.endswith(".ts.net"):
+            raise ValueError("bad surface url: host not allowed")
+    event = {
+        "surface": surface,
+        "url": url,
+        "turn_id": str(turn_id or ""),
+        "action_id": str(action_id or ""),
+        "session_id": str(session_id or ""),
+        "reason": str(reason or "")[:200],
+        "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
+    }
+    with _SURFACE_EVENTS_LOCK:
+        _SURFACE_EVENTS.append(event)
+        if len(_SURFACE_EVENTS) > 64:  # bounded: a stale card must not grow the queue
+            del _SURFACE_EVENTS[:-64]
+    return event
+
+
+def _drain_open_surfaces():
+    with _SURFACE_EVENTS_LOCK:
+        events = list(_SURFACE_EVENTS)
+        _SURFACE_EVENTS.clear()
+    return events
+
+
+def _surface_intent_from_text(text):
+    """Return a surface id when the recognised speech asks to open one."""
+    text = str(text or "")
+    for pattern, surface in _SURFACE_INTENTS:
+        if pattern.search(text):
+            return surface
+    return None
+
+
 SCRIPTS    = os.path.expanduser("~/scripts")
 _DEFAULT_CHATS_DIR  = os.path.expanduser("~/.master_ai_chats")
 os.makedirs(_DEFAULT_CHATS_DIR, exist_ok=True)
@@ -4125,11 +4195,17 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
                     self.wfile.flush()
                 _write_event('hello', {'ts': datetime.now().astimezone().isoformat(timespec='seconds')})
                 # Bounded loop — exits on client disconnect (BrokenPipeError).
-                # 15s heartbeat; max 1 hour per connection so a stuck client doesn't pin a thread.
+                # Poll at 0.5s so a run card sees an open_surface promptly;
+                # keep the 15s heartbeat and the 1-hour cap for stuck clients.
                 end = _time.time() + 3600
+                _next_beat = _time.time() + 15
                 while _time.time() < end:
-                    _time.sleep(15)
-                    _write_event('heartbeat', {'ts': datetime.now().astimezone().isoformat(timespec='seconds')})
+                    for _event in _drain_open_surfaces():
+                        _write_event('open_surface', _event)
+                    if _time.time() >= _next_beat:
+                        _write_event('heartbeat', {'ts': datetime.now().astimezone().isoformat(timespec='seconds')})
+                        _next_beat = _time.time() + 15
+                    _time.sleep(0.5)
             except _CLIENT_DISCONNECTS:
                 pass
             except Exception:
@@ -5113,11 +5189,50 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
         # M0a: non-interactive master_ai.handle() wrapper. It preserves the
         # v1 response shape while returning proposed actions for extension-side
         # confirmation; the backend never enters the TUI confirm_run path here.
+        # POST /api/open-surface — Tahuti's one-way "open this surface" event.
+        # It never executes a command; it only queues an SSE event for the run
+        # card. Surfaces and URLs are allow-listed so a caller cannot turn the
+        # card into an arbitrary link launcher.
+        if self.path == '/api/open-surface':
+            if not self._require_extension_auth():
+                return
+            try:
+                payload = json.loads(data or b'{}')
+                event = emit_open_surface(
+                    payload.get('surface'),
+                    url=payload.get('url'),
+                    turn_id=payload.get('turn_id') or '',
+                    action_id=payload.get('action_id') or '',
+                    session_id=payload.get('session_id') or '',
+                    reason=payload.get('reason') or '',
+                )
+                self._json({'ok': True, 'event': event}); return
+            except ValueError as e:
+                self._json({'ok': False, 'error': str(e)}, 400); return
+            except Exception as e:
+                self._json({'ok': False, 'error': str(e)}, 500); return
+
         if self.path == '/chat':
             if not self._require_extension_auth():
                 return
             try:
                 payload = json.loads(data or b'{}')
+                # The run card's mic turns speech into text and posts it here.
+                # A clear "show me Common AI" opens that panel on the card;
+                # the chat itself is still processed normally.
+                _spoken = payload.get('prompt') or payload.get('text') or ''
+                _surface = _surface_intent_from_text(_spoken)
+                if _surface:
+                    try:
+                        emit_open_surface(
+                            _surface,
+                            turn_id=payload.get('turn_id') or '',
+                            action_id=payload.get('action_id') or '',
+                            session_id=payload.get('session_id') or '',
+                            reason='voice intent',
+                        )
+                    except ValueError:
+                        pass
                 self._json(api_handle(payload)); return
             except ApiHandleBusy as e:
                 # Wedge protection: lock acquire timed out. Surface fast so
