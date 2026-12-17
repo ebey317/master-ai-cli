@@ -16229,7 +16229,7 @@ def _confirm_delete(cmd: str, targets: list) -> Any:
     return run_command(cmd)
 
 
-def confirm_run(cmd: str) -> Any:
+def confirm_run(cmd: str, *, _externally_approved: bool = False) -> Any:
     cmd = _normalize_run_cmd(cmd)
     if _is_noop_cmd(cmd):
         print(_pill("EMPTY-CMD", f"{D}RUN payload was empty/no-op — refusing{X}"))
@@ -16328,6 +16328,22 @@ def confirm_run(cmd: str) -> Any:
             "run", cmd, "missing top-level command in Auto mode", "RUN-BLOCK-MISSING"
         )
         return None
+
+    if _externally_approved:
+        # A remote UI may supply the human's already-recorded approval, but
+        # it cannot bypass any preceding command, privacy, cleanup, sudo,
+        # delete-target, or hallucination checks. Only the interactive prompt
+        # is skipped; execution remains run_command() through the sandbox.
+        _audit("RUN-EXTERNAL-APPROVED", cmd)
+        if _fire_hook_or_block("pre_run", cmd):
+            _record_blocked_action(
+                "run",
+                cmd,
+                globals().get("_LAST_HOOK_BLOCK", {}).get("reason", "pre_run hook"),
+                "RUN-BLOCK-HOOK",
+            )
+            return None
+        return run_command(cmd)
 
     if is_approved(cmd, cwd=os.getcwd()):
         print(

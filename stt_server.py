@@ -234,7 +234,7 @@ _API_MAX_HISTORY_MESSAGES = 24
 # and feeds the extension-reported action_results back into the model. Round
 # budget caps runaway loops; user Stop button is the hard interrupt. The model
 # emitting an empty actions[] AND no DONE directive also terminates.
-_API_TURNS = {}  # {turn_id: {session_key, round_num, round_budget, created_at, parent_turn_id}}
+_API_TURNS: dict[str, dict[str, Any]] = {}  # {turn_id: {session_key, round_num, round_budget, created_at, parent_turn_id}}
 
 # 2026-10-15 (Eval v2): verify-before-DONE tracker. Session -> set of paths
 # mutated (EDIT/CREATE) without a following RUN/READ touching them. The M9
@@ -280,6 +280,70 @@ def _verify_pending_clear(session_key, needle, from_read=False) -> None:
     except Exception:
         pass
 _API_TURNS_LOCK = threading.Lock()
+
+# /agui/run exposes review-mode RUN proposals to the WebUI, but the
+# continuation endpoint historically accepted only a client-supplied result.
+# Keep the authoritative proposal server-side so an approval can name an
+# action_id without being able to substitute arbitrary shell text. Results
+# remain cached per (parent_turn_id, action_id) so HTTP retries cannot rerun it.
+_APPROVED_RUN_ACTIONS: dict[tuple[str, str], dict[str, Any]] = {}
+_APPROVED_RUN_ACTIONS_LOCK = threading.Lock()
+_APPROVED_RUN_ACTIONS_MAX = 512
+
+
+def _remember_pending_run_actions(turn_id, session_id, actions):
+    turn_id = str(turn_id or "").strip()
+    if not turn_id or not isinstance(actions, list):
+        return
+    with _API_TURNS_LOCK:
+        turn_meta = dict(_API_TURNS.get(turn_id, {}))
+    if not turn_meta or turn_meta.get("source") != "pupil" or turn_meta.get("done"):
+        return
+    now = time.time()
+    with _APPROVED_RUN_ACTIONS_LOCK:
+        for action in actions:
+            if not isinstance(action, dict):
+                continue
+            action_id = str(action.get("id") or "").strip()
+            kind = str(action.get("kind") or "").upper()
+            status = str(action.get("status") or "").lower()
+            if (
+                not action_id
+                or kind != "RUN"
+                or action.get("executed") is not False
+                or action.get("blocked")
+                or not (
+                    status in ("waiting_for_approval", "requires_confirm")
+                    or action.get("requires_confirm")
+                    or action.get("requires_confirmation")
+                )
+                or not str(action.get("target") or "").strip()
+            ):
+                continue
+            key = (turn_id, action_id)
+            _APPROVED_RUN_ACTIONS.setdefault(
+                key,
+                {
+                    "action": dict(action),
+                    "session_id": str(session_id or ""),
+                    "source": "pupil",
+                    "lane": str(turn_meta.get("lane") or "local"),
+                    "state": "pending",
+                    "created_at": now,
+                },
+            )
+        if len(_APPROVED_RUN_ACTIONS) > _APPROVED_RUN_ACTIONS_MAX:
+            oldest = sorted(
+                _APPROVED_RUN_ACTIONS.items(),
+                key=lambda item: item[1].get("created_at", 0),
+            )
+            for key, entry in oldest:
+                if len(_APPROVED_RUN_ACTIONS) <= _APPROVED_RUN_ACTIONS_MAX // 2:
+                    break
+                if entry.get("state") != "executing":
+                    _APPROVED_RUN_ACTIONS.pop(key, None)
+
+
 _API_DEFAULT_ROUND_BUDGET = 3
 _API_MAX_ROUND_BUDGET = 8  # Hard ceiling; extension can't ask for more.
 # Browser-automation turns (chrome_extension source with page_context)
@@ -3115,6 +3179,8 @@ def api_handle(payload):
             "parent_turn_id": parent_turn_id or None,
             "created_at": now_iso,
             "done": done,
+            "source": source,
+            "lane": lane,
         }
         # Bounded registry — drop oldest entries if it grows past 256.
         if len(_API_TURNS) > 256:
@@ -3218,6 +3284,109 @@ def api_handle(payload):
         "terminal_reason": terminal_reason,
         "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
     }
+
+def _execute_approved_run(parent_turn_id, action_id, session_id):
+    """Execute one reviewed RUN through the normal Sensei safety path.
+
+    The command is loaded only from the action captured for the original turn;
+    callers supply identifiers, never shell text. A cached outcome is returned
+    for duplicate requests, and an in-flight action is never started twice.
+    """
+    key = (str(parent_turn_id or "").strip(), str(action_id or "").strip())
+    if not all(key):
+        return {"ok": False, "error": "missing parent_turn_id or action_id"}, 400
+    with _APPROVED_RUN_ACTIONS_LOCK:
+        entry = _APPROVED_RUN_ACTIONS.get(key)
+        if not entry:
+            return {"ok": False, "error": "no pending RUN for this turn/action"}, 404
+        if entry.get("session_id") != str(session_id or ""):
+            return {"ok": False, "error": "session mismatch"}, 403
+        if entry.get("state") == "done":
+            replay = dict(entry["response"])
+            replay["replayed"] = True
+            return replay, 200
+        if entry.get("state") != "pending":
+            return {"ok": False, "error": "action execution already in progress"}, 409
+        action = dict(entry.get("action") or {})
+        if str(action.get("kind") or "").upper() != "RUN":
+            return {"ok": False, "error": "only RUN actions can use this executor"}, 400
+        command = str(action.get("target") or "").strip()
+        if not command or action.get("executed") is not False or action.get("blocked"):
+            return {"ok": False, "error": "action is not an executable pending RUN"}, 409
+        lane = str(entry.get("lane") or "local")
+        entry["state"] = "executing"
+
+    lane_lock = _API_HANDLE_LOCKS.get(lane, _API_HANDLE_LOCKS["local"])
+    if not lane_lock.acquire(timeout=_API_HANDLE_LOCK_TIMEOUT_S):
+        with _APPROVED_RUN_ACTIONS_LOCK:
+            current = _APPROVED_RUN_ACTIONS.get(key)
+            if current and current.get("state") == "executing":
+                current["state"] = "pending"
+        return {"ok": False, "error": "Sensei lane busy; no command was run"}, 503
+
+    try:
+        module = _get_api_master_ai_module(lane)
+        run_result = module.confirm_run(command, _externally_approved=True)
+        if run_result is None:
+            response = {
+                "ok": True,
+                "action_id": key[1],
+                "verdict": "approved",
+                "result": "blocked",
+                "final_state": {
+                    "status": "blocked",
+                    "executed": False,
+                    "observed_text": "Sensei's safety checks refused this command.",
+                },
+                "action": action,
+            }
+        else:
+            output = str(getattr(run_result, "stdout", run_result) or "")[:4000]
+            # Match dispatch.py's post-RUN privacy gate before the result can
+            # be forwarded by /chat/continue to another model round.
+            privacy_check = getattr(module, "_check_run_output_for_privacy", None)
+            if callable(privacy_check):
+                privacy_check("RUN", command, output)
+            succeeded = bool(getattr(run_result, "ok", True))
+            exit_code = getattr(run_result, "exit_code", None)
+            response = {
+                "ok": True,
+                "action_id": key[1],
+                "verdict": "approved",
+                "result": "success" if succeeded else "failure",
+                "final_state": {
+                    "status": "success" if succeeded else "failure",
+                    "executed": True,
+                    "observed_text": output,
+                    "exit_code": exit_code,
+                },
+                "action": action,
+            }
+    except Exception as exc:
+        # A raised executor error may follow partial execution; cache it so a
+        # transport retry can never repeat a possibly-started command.
+        response = {
+            "ok": True,
+            "action_id": key[1],
+            "verdict": "approved",
+            "result": "failure",
+            "final_state": {
+                "status": "failure",
+                "executed": True,
+                "observed_text": f"Sensei executor error: {type(exc).__name__}",
+            },
+            "action": action,
+        }
+    finally:
+        lane_lock.release()
+
+    with _APPROVED_RUN_ACTIONS_LOCK:
+        current = _APPROVED_RUN_ACTIONS.get(key)
+        if current:
+            current["state"] = "done"
+            current["response"] = dict(response)
+    return response, 200
+
 
 def safe_filename(name):
     name = re.sub(r'[^\w\s-]', '', name).strip()
@@ -4881,6 +5050,9 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
                 emit('RUN_STARTED', {'runId': run_id, 'ts': datetime.now().astimezone().isoformat(timespec='seconds')})
                 payload = json.loads(data or b'{}')
                 result = api_handle(payload)
+                _remember_pending_run_actions(
+                    result.get("turn_id"), payload.get("session_id"), result.get("actions")
+                )
                 for a in result.get('actions', []) or []:
                     tool_call_id = str(uuid.uuid4())
                     emit('TOOL_CALL_START', {'toolCallId': tool_call_id, 'toolCallName': a.get('kind', 'action')})
@@ -4912,6 +5084,33 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
                 emit('RUN_ERROR', {'runId': run_id, 'message': str(e)})
             return
 
+        # POST /chat/execute-approved — the WebUI has already received the
+        # user's explicit approval. Accept identifiers only; resolve the
+        # command from the pending /agui/run action and execute it through
+        # master_ai.confirm_run() -> run_command() -> sandbox.py. This is not
+        # /exec and is deliberately loopback-only with no browser Origin.
+        if self.path == '/chat/execute-approved':
+            if not self._require_extension_auth():
+                return
+            if not _client_is_loopback(self) or self.headers.get('Origin'):
+                self._json({'ok': False, 'error': 'loopback server request required'}, 403)
+                return
+            try:
+                payload = json.loads(data or b'{}')
+            except Exception:
+                self._json({'ok': False, 'error': 'bad json'}, 400)
+                return
+            if payload.get('verdict') != 'approved':
+                self._json({'ok': False, 'error': 'explicit approval required'}, 403)
+                return
+            result, status = _execute_approved_run(
+                payload.get('parent_turn_id'),
+                payload.get('action_id'),
+                payload.get('session_id'),
+            )
+            self._json(result, status)
+            return
+
         # POST /chat/continue — M9 Agentic Continuation Loop (2026-05-12).
         # The extension calls this AFTER dispatching the prior round's actions
         # and reporting their results to /extension/action_result. Body shape:
@@ -4930,7 +5129,14 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
                     payload["prompt"] = "continue"
                 if not payload.get("parent_turn_id"):
                     self._json({'error': 'missing parent_turn_id'}, 400); return
-                self._json(api_handle(payload)); return
+                continuation = api_handle(payload)
+                _remember_pending_run_actions(
+                    continuation.get("turn_id"),
+                    payload.get("session_id"),
+                    continuation.get("actions"),
+                )
+                self._json(continuation)
+                return
             except ApiHandleBusy as e:
                 self._json({
                     'error': 'system_busy',
