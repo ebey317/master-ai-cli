@@ -4897,6 +4897,7 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
                 emit('TEXT_MESSAGE_END', {'messageId': msg_id})
                 emit('RUN_FINISHED', {
                     'runId': run_id,
+                    'turn_id': result.get('turn_id'),
                     'route': result.get('route'),
                     'model': result.get('model'),
                     'latency_ms': result.get('latency_ms'),
