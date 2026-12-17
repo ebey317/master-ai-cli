@@ -93,6 +93,14 @@ def is_vlm(name: str) -> bool:
     return "vl" in n or "vision" in n or "llava" in n
 
 
+_NON_CHAT_RE = re.compile(r"embed|bert|rerank|minilm|bge-|e5-|gte-", re.I)
+
+
+def is_non_chat_model(name: str) -> bool:
+    """True for embedding / reranker tags that cannot hold a conversation."""
+    return bool(_NON_CHAT_RE.search(name or ""))
+
+
 def pick_local_model(log=None) -> str:
     """Choose the local default from hardware tier + what's actually pulled."""
     env = os.environ.get("MASTER_AI_LOCAL_MODEL", "").strip()
@@ -101,7 +109,11 @@ def pick_local_model(log=None) -> str:
 
     ram = system_ram_gb()
     max_b = tier_max_b(ram)
-    pulled = pulled_models()
+    # 2026-12-16: an embedding model was the only one pulled, so it became
+    # the local CHAT model and every local continuation timed out empty
+    # (LOCAL_CONTINUATION_EMPTY: model=nomic-embed-text:v1.5). Only models
+    # that can chat are candidates.
+    pulled = [n for n in pulled_models() if not is_non_chat_model(n)]
     if not pulled:
         return "qwen2.5vl:3b"  # nothing pulled; harmless placeholder
 
