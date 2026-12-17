@@ -73,6 +73,8 @@ from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import Box, Dialog, Frame, RadioList, TextArea
 from prompt_toolkit.widgets.base import Border
 
+import sensei_selection
+
 # Rounded corners on every frame and dialog: the one change that most separates
 # a polished terminal app from a boxy one.
 Border.TOP_LEFT, Border.TOP_RIGHT = "╭", "╮"
@@ -763,6 +765,13 @@ class SenseiApp:
         # scroll the conversation; when input is focused, Up/Down still walk
         # input history so users can recall/edit prior messages.
         self._chat_focused = False
+        # Mouse selection (drag / double-click word / triple-click line).
+        self._sel_anchor = None
+        self._sel_cursor = None
+        self._sel_dragging = False
+        self._sel_clicks = (0.0, None, 0)  # (time, position, count)
+        self._sel_notice = ("", 0.0)
+        self._output_render_text = ""
         self._output_control = SafeFormattedTextControl(
             text=self._render_output,
             focusable=True,
@@ -857,10 +866,7 @@ class SenseiApp:
         # _scroll_up/_scroll_down overrides above still fire. Returning
         # None here unconditionally was swallowing wheel events outright.
         def _chat_mouse_handler(mouse_event):
-            if mouse_event.event_type == MouseEventType.MOUSE_UP:
-                self._focus_chat()
-                return None
-            return NotImplemented
+            return self._chat_mouse(mouse_event)
 
         self._output_control.mouse_handler = _chat_mouse_handler
 
@@ -1135,6 +1141,19 @@ class SenseiApp:
         return rows >= 28 or self._thinking or self._handoff_active
 
     def _render_output(self):
+        """Chat output, with the mouse selection (if any) shown in reverse video."""
+        rendered = self._render_output_base()
+        a, b = self._sel_anchor, self._sel_cursor
+        if a is None or b is None or a == b:
+            return rendered
+        try:
+            from prompt_toolkit.formatted_text import to_formatted_text
+
+            return sensei_selection.highlight(to_formatted_text(rendered), a, b)
+        except Exception:
+            return rendered
+
+    def _render_output_base(self):
         """Return the FULL output as ANSI — scroll is handled by positioning
         an invisible cursor that Window tracks (see _get_output_cursor).
 
@@ -1154,6 +1173,7 @@ class SenseiApp:
 
         text = tool_trail.apply_folds(text, self._folds_open)
         rendered = ANSI(text)
+        self._output_render_text = text
         self._output_render_cache = rendered
         self._output_render_cache_version = version
         self._output_render_lines = max(0, text.count("\n"))
@@ -1366,6 +1386,9 @@ class SenseiApp:
         )
 
     def _render_legend(self):
+        note, until = self._sel_notice
+        if note and time.monotonic() < until:
+            return FormattedText([("class:legend.scrolled", note)])
         # Single slash-command namespace. The legend advertises the one
         # prefix that opens the command palette, plus a few core shortcuts.
         current_mode = getattr(self, "_mode", "plan").upper()
@@ -2095,6 +2118,84 @@ class SenseiApp:
             self._app.invalidate()
         except Exception:
             pass
+
+    def _sel_lines(self):
+        return sensei_selection.strip_ansi(self._output_render_text).split("\n")
+
+    def _sel_clear(self):
+        if self._sel_anchor is not None or self._sel_cursor is not None:
+            self._sel_anchor = self._sel_cursor = None
+            self._app.invalidate()
+
+    def _sel_copy(self):
+        """Copy the current selection; show a short notice in the legend."""
+        a, b = self._sel_anchor, self._sel_cursor
+        if a is None or b is None or a == b:
+            return False
+        text = sensei_selection.selected_text(self._sel_lines(), a, b)
+        if not text:
+            return False
+        ok = _copy_to_clipboard(text)
+        note = (
+            f" 📋 copied {len(text)} chars"
+            if ok
+            else " ⚠ no clipboard tool (install xclip)"
+        )
+        self._sel_notice = (note, time.monotonic() + 3.0)
+        self._app.invalidate()
+        timer = threading.Timer(3.1, self._app.invalidate)
+        timer.daemon = True
+        timer.start()
+        return ok
+
+    def _chat_mouse(self, mouse_event):
+        """Drag to select, release to copy. Double-click = word, triple = line.
+        Wheel scrolling still falls through to the Window's own handler."""
+        kind = mouse_event.event_type
+        pos = (mouse_event.position.y, mouse_event.position.x)
+        if kind == MouseEventType.MOUSE_DOWN:
+            now = time.monotonic()
+            last_t, last_pos, count = self._sel_clicks
+            count = count + 1 if (last_pos == pos and now - last_t < 0.45) else 1
+            self._sel_clicks = (now, pos, min(count, 3))
+            lines = self._sel_lines()
+            row = min(pos[0], len(lines) - 1) if lines else 0
+            if count == 2 and lines:
+                bounds = sensei_selection.word_bounds(lines[row], pos[1])
+                if bounds:
+                    self._sel_anchor, self._sel_cursor = (
+                        (row, bounds[0]),
+                        (row, bounds[1]),
+                    )
+                    self._sel_dragging = False
+                    self._sel_copy()
+                    return None
+            if count >= 3 and lines:
+                width = sum(
+                    sensei_selection.get_cwidth(ch) for ch in lines[row].rstrip()
+                )
+                self._sel_anchor, self._sel_cursor = (row, 0), (row, max(width - 1, 0))
+                self._sel_dragging = False
+                self._sel_copy()
+                return None
+            self._sel_anchor = self._sel_cursor = pos
+            self._sel_dragging = True
+            return None
+        if kind == MouseEventType.MOUSE_MOVE and self._sel_dragging:
+            if pos != self._sel_cursor:
+                self._sel_cursor = pos
+                self._app.invalidate()
+            return None
+        if kind == MouseEventType.MOUSE_UP:
+            was_dragging = self._sel_dragging
+            self._sel_dragging = False
+            if was_dragging and self._sel_anchor != self._sel_cursor:
+                self._sel_copy()
+            elif was_dragging:
+                self._sel_clear()
+                self._focus_chat()
+            return None
+        return NotImplemented
 
     def _focus_chat(self):
         """Move focus to the chat pane and switch Up/Down to scrolling."""
