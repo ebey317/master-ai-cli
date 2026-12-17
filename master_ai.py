@@ -2158,9 +2158,17 @@ _VISION_IMAGE_PATH_RE = re.compile(
     r"""(?:^|[\s'"(])((?:~|/)[^\s'"()]*\.(?:png|jpe?g|gif|webp|bmp))(?=$|[\s'")\].,!?])""",
     re.IGNORECASE,
 )
+# 2026-12-16: was verb + ANY 40 chars + "screen", so "read-only: the
+# first-run welcome screen of the new app" captured Lijah's desktop and sent
+# it to a cloud vision model. Now the screen must be the user's own: the
+# verb, then directly my/this/the (+ optional "whole"/"current") screen or
+# desktop -- no other nouns in between -- and not "the screen of/in/for X"
+# (which names some app's screen, not the user's display).
 _LOOK_AT_SCREEN_RE = re.compile(
-    r"\b(?:look(?:ing)?\s+at|see|read|check|what(?:'s| is)\s+on|describe|show\s+me)\b"
-    r"[^.?!]{0,40}\b(?:my\s+|the\s+)?(?:screen|desktop|screenshot)\b",
+    r"\b(?:look(?:ing)?\s+at|see|read|check|what(?:'s|\s+is)\s+on|describe|show\s+me)"
+    r"\s+(?:my|this|the)\s+(?:(?:whole|current|entire)\s+)?(?:screen|desktop|screenshot)\b"
+    r"(?!\s+(?:of|in|for|on)\b)"
+    r"|\btake\s+a\s+screenshot\b",
     re.IGNORECASE,
 )
 
