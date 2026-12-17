@@ -3285,6 +3285,84 @@ def api_handle(payload):
         "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
     }
 
+_COMMON_AI_SKILL = "common-use-ai"
+_COMMON_AI_SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,80}$")
+# Options the web panel may pass. `home` and `answers` are deliberately NOT here:
+# they are filesystem paths the skill would read, and a browser must not pick them.
+_COMMON_AI_PARAMS = ("mode", "accounts", "limit", "bucket", "company", "role", "url")
+
+
+def _common_ai_reply(state):
+    """The shape the Common AI panel expects, from a SkillState."""
+    artifact = None
+    arts = getattr(state, "artifacts", None) or {}
+    if arts:
+        artifact = list(arts.values())[-1]
+        if isinstance(artifact, dict) and isinstance(artifact.get("text"), str):
+            artifact = artifact["text"]
+        elif not isinstance(artifact, str):
+            artifact = json.dumps(artifact, indent=2, default=str)[:20000]
+    return {
+        "ok": True,
+        "session_id": state.session_id,
+        "current_step": state.current_step,
+        "done": bool(state.done),
+        "aborted": bool(state.aborted),
+        "interrupt_reason": state.interrupt_reason,
+        "artifact": artifact,
+    }
+
+
+def _common_ai_run(payload):
+    """POST /skills/common-use-ai/run -> (body, status)."""
+    _scripts_on_path()
+    import skill_runtime as sr
+    params = {k: payload[k] for k in _COMMON_AI_PARAMS if k in payload}
+    try:
+        state = sr.run_skill(_COMMON_AI_SKILL, params)
+    except sr.SkillError as e:
+        return {"ok": False, "error": str(e)}, 409
+    return _common_ai_reply(state), 200
+
+
+def _common_ai_decision(payload):
+    """POST /skills/common-use-ai/decision -> (body, status).
+
+    approve: release the step the session was waiting on, then keep running.
+    decline: end the session; nothing it was waiting to do ever runs.
+    """
+    _scripts_on_path()
+    import skill_runtime as sr
+    sid = str(payload.get("session_id") or "")
+    if not _COMMON_AI_SESSION_RE.match(sid):
+        return {"ok": False, "error": "bad session id"}, 400
+    decision = payload.get("decision")
+    if decision not in ("approve", "decline"):
+        return {"ok": False, "error": "decision must be approve or decline"}, 400
+    try:
+        state = sr.load_state(_COMMON_AI_SKILL, sid)
+    except sr.SkillNotFound:
+        return {"ok": False, "error": "no such session"}, 404
+    if state.done or state.aborted or state.current_step != sr.INTERRUPT:
+        return {"ok": False, "error": "this session is not waiting for a decision"}, 409
+    if decision == "decline":
+        state.aborted = True
+        state.interrupt_reason = "declined by operator"
+        sr.save_state(state)
+        return _common_ai_reply(state), 200
+    pending = (state.data or {}).get("_pending_step")
+    if not pending:
+        return {"ok": False, "error": "this session is not waiting for an approval"}, 409
+    state.current_step = pending
+    state.interrupt_reason = None
+    sr.save_state(state)
+    try:
+        state = sr.run_skill(_COMMON_AI_SKILL, None, session_id=sid, resume=True)
+    except sr.SkillError as e:
+        return {"ok": False, "error": str(e)}, 409
+    return _common_ai_reply(state), 200
+
+
 def _execute_approved_run(parent_turn_id, action_id, session_id):
     """Execute one reviewed RUN through the normal Sensei safety path.
 
@@ -3818,6 +3896,20 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
             except Exception:
                 pass
             self._json({'skills': skills, 'count': len(skills)})
+            return
+
+        # GET /skills/common-use-ai sessions list.
+        if self.path == '/skills/common-use-ai':
+            if self._origin_is_extension() or not _client_is_loopback(self):
+                self._json({'ok': False, 'error': 'forbidden: same-origin loopback only'}, 403)
+                return
+            try:
+                _scripts_on_path()
+                import skill_runtime as _sr
+                sessions = _sr.list_sessions('common-use-ai')
+                self._json({'ok': True, 'sessions': sessions})
+            except Exception as e:
+                self._json({'ok': False, 'error': str(e)}, 500)
             return
 
         # GET /deck-preview?path=<deck.pptx>&n=<slide> — the PNG deck_builder
@@ -5089,6 +5181,29 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
         # command from the pending /agui/run action and execute it through
         # master_ai.confirm_run() -> run_command() -> sandbox.py. This is not
         # /exec and is deliberately loopback-only with no browser Origin.
+        if self.path in ('/skills/common-use-ai/run', '/skills/common-use-ai/decision'):
+            if not self._require_extension_auth():
+                return
+            if not _client_is_loopback(self) or self.headers.get('Origin'):
+                self._json({'ok': False, 'error': 'loopback server request required'}, 403)
+                return
+            try:
+                payload = json.loads(data or b'{}')
+                if not isinstance(payload, dict):
+                    raise ValueError('not an object')
+            except Exception:
+                self._json({'ok': False, 'error': 'bad json'}, 400)
+                return
+            try:
+                if self.path.endswith('/run'):
+                    result, status = _common_ai_run(payload)
+                else:
+                    result, status = _common_ai_decision(payload)
+            except Exception as e:
+                result, status = {'ok': False, 'error': 'Common AI failed: %s' % type(e).__name__}, 500
+            self._json(result, status)
+            return
+
         if self.path == '/chat/execute-approved':
             if not self._require_extension_auth():
                 return
