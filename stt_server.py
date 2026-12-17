@@ -119,6 +119,31 @@ def _load_api_master_ai_module(lane):
     return module
 
 
+def _ctx_snapshot():
+    """Context-window facts for GET /status: {ctx_window, ctx_tokens}.
+
+    Both are None when unknown. Reads only lane modules that are ALREADY
+    loaded (never imports one just to answer a status poll) and never raises,
+    so /status stays cheap and always answers. ctx_window is the active
+    model's real window in tokens; ctx_tokens is the last real measurement,
+    and only if it was taken against the model that is active now.
+    """
+    window = tokens = None
+    with _API_MASTER_AI_MODULES_LOCK:
+        modules = list(_API_MASTER_AI_MODULES.values())
+    for module in modules:
+        try:
+            if window is None:
+                found, _source = module._active_model_context_tokens()
+                window = int(found) if found else None
+            if tokens is None:
+                found = module._real_ctx_tokens_for_active_model()
+                tokens = int(found) if found else None
+        except Exception:
+            continue
+    return {"ctx_window": window, "ctx_tokens": tokens}
+
+
 def _deck_preview_file(pptx, n):
     """The preview PNG for slide n of a deck_builder deck, or None.
 
@@ -3816,6 +3841,7 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
                     'queue_depth': 0,
                     'loaded_models': loaded,
                     'mem': mem,
+                    **_ctx_snapshot(),
                     'ts': datetime.now().astimezone().isoformat(timespec='seconds'),
                 })
             except Exception as e:
