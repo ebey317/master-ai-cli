@@ -202,6 +202,10 @@ def orchestrate(history: Any, user_text: Any, image_path: Any | None = None) -> 
     COMPLEX_WORDS = _ma_mod.COMPLEX_WORDS
     SURVIVAL_WORDS = _ma_mod.SURVIVAL_WORDS
     CONTEXT_FILL_RATIO = _ma_mod.CONTEXT_FILL_RATIO
+    COMPACT_AT_RATIO = _ma_mod.COMPACT_AT_RATIO
+    _compaction_due = _ma_mod._compaction_due
+    _compaction_limit_tokens = _ma_mod._compaction_limit_tokens
+    _compaction_limit_chars = _ma_mod._compaction_limit_chars
     BO = _ma_mod.BO
     C = _ma_mod.C
     G = _ma_mod.G
@@ -333,11 +337,11 @@ def orchestrate(history: Any, user_text: Any, image_path: Any | None = None) -> 
             )
         )
 
-    # 1. Context pressure — save & refresh before we blow context
+    # 1. Context pressure — compact before the window is full
     total_chars = sum(len(m.get("content", "") or "") for m in history)
-    # 2026-09-25: the budget is the ACTIVE model's real window at 95%,
-    # not one hardcoded constant. Cached per-session so a mid-turn model
-    # switch can't change the budget out from under an in-flight check.
+    # 2026-12-16: compaction starts at COMPACT_AT_RATIO (80% by default) of
+    # the ACTIVE model's real window, leaving room to write the summary.
+    # MASTER_AI_COMPACT_AT is the one override, owned by sensei_tables.py.
     _wm, _wm_tokens, _wm_src = _context_watermark()
     # 2026-09-26: _wm above is still a CHAR estimate (chars-per-token times
     # a fixed English-average constant) compared against total_chars, a
@@ -350,14 +354,17 @@ def orchestrate(history: Any, user_text: Any, image_path: Any | None = None) -> 
     # real measurement exists yet (first turn, or just switched models).
     _real_tokens = _real_ctx_tokens_for_active_model()
     if _real_tokens is not None and _wm_tokens:
-        _over_budget = _real_tokens >= int(_wm_tokens * CONTEXT_FILL_RATIO)
-        _pressure_desc = f"{_real_tokens:,} real tokens (limit {int(_wm_tokens * CONTEXT_FILL_RATIO):,} = 95% of {_wm_tokens:,} ctx, native count from {_wm_src})"
+        _over_budget = _compaction_due(_real_tokens, _wm_tokens)
+        _pressure_desc = f"{_real_tokens:,} real tokens (compact at {_compaction_limit_tokens(_wm_tokens):,} = {COMPACT_AT_RATIO:.0%} of {_wm_tokens:,} ctx, native count from {_wm_src})"
+    elif _wm_tokens:
+        _over_budget = _compaction_due(
+            None, _wm_tokens, chars_used=total_chars, watermark_chars=_wm
+        )
+        _pressure_desc = f"{total_chars:,} chars (compact at {_compaction_limit_chars(_wm):,} = {COMPACT_AT_RATIO:.0%} of {_wm_tokens:,} tokens, estimated)"
     else:
         _over_budget = total_chars >= _wm
         _pressure_desc = (
-            f"{total_chars:,} chars (limit {_wm:,} = 95% of {_wm_tokens:,} tokens, estimated)"
-            if _wm_tokens
-            else f"{total_chars:,} chars (limit {_wm:,}, safety floor — this model's window is unknown)"
+            f"{total_chars:,} chars (limit {_wm:,}, safety floor — this model's window is unknown)"
         )
     if _over_budget:
         # 2026-09-28: Elijah: "it needs to compact like all the other
@@ -1030,6 +1037,10 @@ def handle(
     CLOUD_MODEL_NAMES = _ma_mod.CLOUD_MODEL_NAMES
     MAX_CONTINUATION_TURNS = _ma_mod.MAX_CONTINUATION_TURNS
     CONTEXT_FILL_RATIO = _ma_mod.CONTEXT_FILL_RATIO
+    COMPACT_AT_RATIO = _ma_mod.COMPACT_AT_RATIO
+    _compaction_due = _ma_mod._compaction_due
+    _compaction_limit_tokens = _ma_mod._compaction_limit_tokens
+    _compaction_limit_chars = _ma_mod._compaction_limit_chars
     WEATHER_WORDS = _ma_mod.WEATHER_WORDS
     LOCAL_DIRECTIVE_HINT = _ma_mod.LOCAL_DIRECTIVE_HINT
     REPLY_SHAPES_SYSTEM_ADDITION = _ma_mod.REPLY_SHAPES_SYSTEM_ADDITION
@@ -3161,8 +3172,13 @@ def handle(
         # fresh real measurement (it's mid-conversation, not turn one).
         _mid_real_tok = _real_ctx_tokens_for_active_model()
         if _mid_real_tok is not None and _mid_wm_tok:
-            _mid_over = _mid_real_tok >= int(_mid_wm_tok * CONTEXT_FILL_RATIO)
-            _mid_desc = f"{_mid_real_tok:,}/{int(_mid_wm_tok * CONTEXT_FILL_RATIO):,} real tokens"
+            _mid_over = _compaction_due(_mid_real_tok, _mid_wm_tok)
+            _mid_desc = f"{_mid_real_tok:,}/{_compaction_limit_tokens(_mid_wm_tok):,} real tokens (compact at {COMPACT_AT_RATIO:.0%})"
+        elif _mid_wm_tok:
+            _mid_over = _compaction_due(
+                None, _mid_wm_tok, chars_used=_mid_loop_chars, watermark_chars=_mid_wm
+            )
+            _mid_desc = f"{_mid_loop_chars:,}/{_compaction_limit_chars(_mid_wm):,} chars (compact at {COMPACT_AT_RATIO:.0%})"
         else:
             _mid_over = _mid_loop_chars >= _mid_wm
             _mid_desc = f"{_mid_loop_chars:,}/{_mid_wm:,} chars"

@@ -376,6 +376,7 @@ from sensei_tables import (  # noqa: F401
     CLOUD_MODEL_KEYS,
     CLOUD_MODEL_NAMES,
     CODE_WORDS,
+    COMPACT_AT_RATIO,
     COMPLEX_WORDS,
     CONTEXT_FILL_RATIO,
     CONTEXT_WATERMARK_FLOOR,
@@ -11129,6 +11130,14 @@ def _active_model_context_tokens() -> tuple:
     for prov, toks in PROVIDER_CONTEXT_TOKENS.items():
         if prov in key or key in prov:
             return toks, f"table:{prov}"
+    # 2026-12-16: neither catalog nor table knows this pin. Use an answer a
+    # previous background probe cached, or start that one-shot probe now.
+    # Unknown models keep the safety floor until the key-owning provider
+    # answers; nothing here waits on the network.
+    cached = _provider_context_for(model)
+    if cached:
+        return cached["tokens"], cached["source"]
+    _refresh_provider_context_in_background(model, probe, tag)
     return None, "unknown"
 
 
@@ -11178,6 +11187,206 @@ def _models_dev_context_tokens(probe: Any, tag: Any = "") -> Any:
     return best, f"models.dev:{name}"
 
 
+# ── Provider /models context discovery ─────────────────────────────────
+# A pin unknown to both catalogs and the table can still be answered by the
+# provider whose key is already in the system. Ask ONCE per pin, off the
+# turn's critical path, and remember the answer on disk like the OpenRouter
+# catalog cache. No negative results are cached, so a key added later is
+# discovered on the next call.
+
+_PROVIDER_CONTEXT_CACHE = Path.home() / ".master_ai_provider_context_cache.json"
+_PROVIDER_CONTEXT_TIMEOUT_S = 3.0
+_PROVIDER_CONTEXT_ASKED: set = set()
+
+# tag -> (GET /models URL, key getter). Keys come only from Sensei's existing
+# key store; nothing new is asked of the operator.
+_PROVIDER_MODEL_ENDPOINTS = {
+    "openrouter": (
+        "https://openrouter.ai/api/v1/models",
+        lambda: KEYS.get("openrouter"),
+    ),
+    "groq": ("https://api.groq.com/openai/v1/models", lambda: KEYS.get("groq")),
+    "nvidia": (
+        "https://integrate.api.nvidia.com/v1/models",
+        lambda: KEYS.get("nvidia"),
+    ),
+    "cerebras": (
+        "https://api.cerebras.ai/v1/models",
+        lambda: KEYS.get("cerebras"),
+    ),
+    "meta": ("https://api.meta.ai/v1/models", lambda: _meta_key()),
+    "poolside": (
+        "https://inference.poolside.ai/v1/models",
+        lambda: KEYS.get("poolside"),
+    ),
+    "qwen": (
+        "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/models",
+        lambda: KEYS.get("qwen"),
+    ),
+    "ollama-cloud": ("https://ollama.com/v1/models", lambda: _ollama_cloud_key()),
+    "opencode-go": (
+        "https://opencode.ai/zen/go/v1/models",
+        lambda: _opencode_go_key(),
+    ),
+    "opencode": ("https://opencode.ai/zen/v1/models", lambda: KEYS.get("opencode_go")),
+}
+
+
+def _provider_context_targets(probe: Any, tag: Any = "") -> list:
+    """(name, url, key) targets for a pin. A named provider wins; otherwise
+    ask every configured provider once, since the pin carries no hint."""
+    named = str(tag or "").strip().lower().replace("-", "_")
+    bare = str(probe or "").strip().lower()
+    prefix = bare.split("/")[0].replace("-", "_") if bare else ""
+    for cand in (named, prefix):
+        if not cand:
+            continue
+        found = [
+            (name, url, getter())
+            for name, (url, getter) in _PROVIDER_MODEL_ENDPOINTS.items()
+            if name.replace("-", "_") == cand
+        ]
+        if found:
+            return found
+    return [
+        (name, url, key)
+        for name, (url, getter) in _PROVIDER_MODEL_ENDPOINTS.items()
+        for key in (getter(),)
+        if key
+    ]
+
+
+def _load_provider_context_cache() -> dict:
+    try:
+        rec = json.loads(_PROVIDER_CONTEXT_CACHE.read_text())
+        return rec if isinstance(rec, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_provider_context_cache(rec: dict) -> None:
+    try:
+        _PROVIDER_CONTEXT_CACHE.write_text(json.dumps(rec, sort_keys=True))
+    except Exception:
+        pass  # a cache miss is never a reason to fail a turn
+
+
+def _context_tokens_from_entry(entry: dict) -> int | None:
+    """Read the first usable context size from a /models entry."""
+    for field in ("context_length", "context_window", "max_model_len"):
+        value = entry.get(field)
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)) and value > 0:
+            return int(value)
+        if isinstance(value, str) and value.strip().isdigit():
+            number = int(value.strip())
+            if number > 0:
+                return number
+    limit = entry.get("limit")
+    if isinstance(limit, dict):
+        value = limit.get("context")
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            return int(value)
+    return None
+
+
+def _provider_model_id_matches(mid: Any, probe: Any) -> bool:
+    """Exact id (with or without ':free') or unique '/<name>' suffix."""
+    have = str(mid or "").strip().lower()
+    want = str(probe or "").strip().lower()
+    if not have or not want:
+        return False
+    for got in (have, have.rsplit(":free", 1)[0]):
+        for asked in (want, want.rsplit(":free", 1)[0]):
+            if got == asked or got.endswith("/" + asked):
+                return True
+    return False
+
+
+def _provider_context_for(model: Any) -> Any:
+    """Previously cached provider answer for this exact pin, if any."""
+    name = str(model or "").strip()
+    rec = _load_provider_context_cache().get(name) if name else None
+    return rec if isinstance(rec, dict) and rec.get("tokens") else None
+
+
+def _probe_provider_context(model: Any, probe: Any, tag: Any = "") -> Any:
+    """Bounded synchronous GET <base>/models with Sensei's existing key.
+
+    Runs on a daemon thread. Returns the cached record or None, never raises,
+    and never puts the key (or an exception body) into the log.
+    """
+    name = str(model or "").strip()
+    probe_s = str(probe or "").strip()
+    if not name:
+        return None
+    targets = _provider_context_targets(probe_s, tag)
+    if not targets:
+        # No key in the system yet — allow a retry after one is added.
+        _PROVIDER_CONTEXT_ASKED.discard(name)
+        return None
+    rec = _load_provider_context_cache()
+    hit = rec.get(name)
+    if isinstance(hit, dict) and hit.get("tokens"):
+        return hit
+    for pname, url, key in targets:
+        if not key:
+            continue
+        try:
+            req = urllib.request.Request(
+                url,
+                headers={
+                    "Authorization": f"Bearer {key}",
+                    "User-Agent": "master-ai/1.0",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=_PROVIDER_CONTEXT_TIMEOUT_S) as r:
+                data = json.loads(r.read().decode("utf-8", "replace"))
+        except Exception:
+            # Generic on purpose: exception text can carry request details.
+            log(f"PROVIDER_CONTEXT_LOOKUP_FAILED: provider={pname}")
+            continue
+        for entry in (data or {}).get("data", []) or []:
+            if not isinstance(entry, dict):
+                continue
+            mid = str(entry.get("id") or "")
+            if not _provider_model_id_matches(mid, probe_s):
+                continue
+            tokens = _context_tokens_from_entry(entry)
+            if not tokens:
+                continue
+            hit = {
+                "tokens": int(tokens),
+                "source": f"provider:{pname}:{mid}",
+                "ts": time.time(),
+            }
+            rec[name] = hit
+            _save_provider_context_cache(rec)
+            log(f"PROVIDER_CONTEXT_FOUND: {pname} {mid} -> {int(tokens)} tokens")
+            return hit
+    return None
+
+
+def _refresh_provider_context_in_background(
+    model: Any, probe: Any, tag: Any = ""
+) -> None:
+    """Ask the provider once per pin, never on the turn's critical path."""
+    name = str(model or "").strip()
+    if not name or name in _PROVIDER_CONTEXT_ASKED:
+        return
+    _PROVIDER_CONTEXT_ASKED.add(name)
+    try:
+        threading.Thread(
+            target=_probe_provider_context,
+            args=(name, probe, tag),
+            name="provider-context",
+            daemon=True,
+        ).start()
+    except Exception:
+        _PROVIDER_CONTEXT_ASKED.discard(name)
+
+
 def _context_watermark() -> tuple:
     """Char budget for the CURRENT model: 95% of its real context window.
 
@@ -11197,6 +11406,49 @@ def _context_watermark() -> tuple:
     if chars < CONTEXT_WATERMARK_FLOOR:
         return CONTEXT_WATERMARK_FLOOR, tokens, f"{source} (raised to floor)"
     return chars, tokens, source
+
+
+def _compaction_limit_tokens(window_tokens: Any) -> int:
+    """Compaction point in tokens: COMPACT_AT_RATIO of the model's real window.
+
+    2026-12-16: the old 95% budget left no room to write the summary, so
+    compaction fired when the window was already full. MASTER_AI_COMPACT_AT
+    overrides the fraction; one named constant owns it end to end.
+    """
+    try:
+        return int(int(window_tokens or 0) * COMPACT_AT_RATIO)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _compaction_limit_chars(watermark_chars: Any) -> int:
+    """Char-estimate counterpart. _context_watermark() converts tokens to
+    chars at CONTEXT_FILL_RATIO (0.95), so scale that char budget to the
+    compaction ratio to keep both paths in agreement."""
+    try:
+        return int(int(watermark_chars or 0) * (COMPACT_AT_RATIO / CONTEXT_FILL_RATIO))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _compaction_due(
+    real_tokens: Any,
+    window_tokens: Any,
+    *,
+    chars_used: int = 0,
+    watermark_chars: int = 0,
+) -> bool:
+    """True when context reached the compaction point, not the fill point.
+
+    Prefers native token counts; falls back to the char estimate scaled to the
+    same ratio. 80% on the CTX meter now means compaction, leaving the rest
+    of the window free for writing the summary into.
+    """
+    if real_tokens is not None and window_tokens:
+        limit = _compaction_limit_tokens(window_tokens)
+        return bool(limit and real_tokens >= limit)
+    limit_chars = _compaction_limit_chars(watermark_chars)
+    return bool(limit_chars and chars_used >= limit_chars)
 
 
 def _load_real_ctx_from_disk() -> Any:
@@ -17986,6 +18238,16 @@ def _show_tui_credit_roll(
 
 
 # ── STATUS BAR ───────────────────────────────────────────────
+def _ctx_meter(pct: Any, cells: int = 10) -> str:
+    """Hermes-style context meter: '[███░░░░░░░] 29%' of the real window."""
+    try:
+        value = int(pct)
+    except (TypeError, ValueError):
+        value = 0
+    filled = max(0, min(cells, round(cells * max(value, 0) / 100)))
+    return f"[{'█' * filled}{'░' * (cells - filled)}] {value}%"
+
+
 def draw_status_bar(history: Any | None = None) -> Any:
     """Active status — bold blue, right-aligned at TOP RIGHT. No bg color.
     Shows only what's currently ON/active (modes, TTS, memory, tasks, model).
@@ -18025,10 +18287,13 @@ def draw_status_bar(history: Any | None = None) -> Any:
             # active_model()'s docstring for why this matters.
             _real_tok = _real_ctx_tokens_for_active_model()
             if _real_tok is not None and _wm_tok:
-                ctx_pct = round(100 * _real_tok / (_wm_tok * CONTEXT_FILL_RATIO))
+                # Percent of the REAL window, so 80% on the meter is exactly
+                # the compaction point — not 80% of the old 95% fill budget.
+                ctx_pct = round(100 * _real_tok / _wm_tok)
             else:
                 total_chars = sum(len(m.get("content", "") or "") for m in history)
-                ctx_pct = round(100 * total_chars / _wm) if _wm else 0
+                _denom = _compaction_limit_chars(_wm) if _wm_tok else _wm
+                ctx_pct = round(100 * total_chars / _denom) if _denom else 0
         except Exception:
             ctx_pct = 0
 
@@ -18103,7 +18368,7 @@ def draw_status_bar(history: Any | None = None) -> Any:
     if _r_badge != "auto":
         parts.append([("model_label", f"REASON:{_r_badge[:4].upper()}")])
     if ctx_pct is not None:
-        parts.append([("ctx", f"CTX:{ctx_pct}%")])
+        parts.append([("ctx", f"{_ctx_bar(ctx_pct)} {ctx_pct}%")])
     if mem:
         parts.append([("mem", f"MEM:{mem}")])
     if tasks:
