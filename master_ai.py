@@ -14539,9 +14539,23 @@ def _reset_turn_verify_state() -> None:
     globals()["_TURN_READ_PATHS"] = set()
     globals()["_TURN_VERIFIED_SINCE_EDIT"] = True
     globals()["_VERIFY_STOP_ATTEMPTS"] = 0
+    globals()["_TURN_SUCCESSFUL_TOOLS"] = []
 
 
 _TURN_READ_PATHS: set = set()
+_TURN_SUCCESSFUL_TOOLS: list = []
+
+
+def _mark_turn_tool_success(kind: str, target: Any = "") -> None:
+    """Record a successful tool result from this turn (RUN / EDIT / CREATE).
+
+    Same lifecycle as _TURN_READ_PATHS / _TURN_EDITED_PATHS: reset once per
+    operator turn in orchestration.py, read by dispatch.process_reply when a
+    model claims completion. Never stores output text — only the kind and
+    the command/path, both already visible in the transcript/audit.
+    """
+    tools = globals().setdefault("_TURN_SUCCESSFUL_TOOLS", [])
+    tools.append({"kind": str(kind or "").upper(), "target": str(target or "")})
 
 
 def _mark_turn_path_read(filepath: Any) -> None:
@@ -14564,6 +14578,7 @@ def _mark_turn_path_mutated(filepath: Any) -> None:
         return
     globals()["_TURN_EDITED_PATHS"].add(filepath)
     globals()["_TURN_VERIFIED_SINCE_EDIT"] = False
+    _mark_turn_tool_success("EDIT_CREATE", filepath)
 
 
 def _mark_turn_verified(cmd: Any) -> None:
@@ -14778,6 +14793,8 @@ def run_command(cmd: Any) -> Any:
         )
         if chain_ok and result.returncode != 141:
             _print_run_success_summary(shell_cmd, output)
+        if chain_ok:
+            _mark_turn_tool_success("RUN", shell_cmd)
         if result.returncode == 0:
             _mark_turn_verified(shell_cmd)
         log(f"PC_CMD: {shell_cmd}")

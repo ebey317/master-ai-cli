@@ -851,6 +851,59 @@ def _reply_claims_unexecuted_action(reply_text: str) -> bool:
     return sentence_count <= 2 and len(text) < 200
 
 
+# 2026-12-16: a model ended a turn "done and proven" before committing, and
+# once wrote "RUN find ... # done." with no command ever executed. Both are
+# completion claims with no successful tool result in the turn. Keep this
+# narrow: only a bare past-tense completion word in the FINAL clause counts.
+_COMPLETION_WORD_RE = re.compile(
+    r"(?:^|[\s#•\-])(?:i\s+)?(?:have\s+|already\s+)?"
+    r"(done|committed|appended|written|fixed)\b(?!\s+with\b)",
+    re.IGNORECASE,
+)
+_TEST_CLAIM_RE = re.compile(
+    r"\b(?:all\s+)?tests?\s+(?:all\s+)?(?:pass|passed|passing)\b", re.IGNORECASE
+)
+
+
+def _final_completion_claim(reply: str) -> str | None:
+    """The final sentence if it claims completion, else None."""
+    text = (reply or "").strip()
+    if not text:
+        return None
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", text) if s.strip()]
+    if not sentences:
+        return None
+    last = sentences[-1]
+    if not last or len(last) > 240 or last.endswith("?"):
+        return None
+    low = last.lower()
+    if low.startswith(("if ", "when ", "once ", "should ")):
+        return None
+    if _COMPLETION_WORD_RE.search(low) or _TEST_CLAIM_RE.search(low):
+        return last
+    return None
+
+
+def _completion_claim_has_evidence(claim: str, tools: list) -> bool:
+    """Only successful tool results from THIS turn count as evidence."""
+    if not tools:
+        return False
+    low = (claim or "").lower()
+    runs = [str(t.get("target", "")) for t in tools if t.get("kind") == "RUN"]
+    if "commit" in low:
+        return any(re.search(r"\bgit\s+commit\b", cmd, re.IGNORECASE) for cmd in runs)
+    if "test" in low:
+        return any(
+            re.search(
+                r"\b(?:pytest|unittest|tests?|npm\s+test|cargo\s+test|go\s+test|test_)\b",
+                cmd,
+                re.IGNORECASE,
+            )
+            for cmd in runs
+        )
+    return any(t.get("kind") in ("RUN", "EDIT_CREATE") for t in tools)
+
+
 def _run_mcp_call_spec(spec: Any, history: list) -> None:
     """Invoke one `MCP_CALL: <server> <tool> {json}` and feed back the result.
 
@@ -3276,6 +3329,40 @@ def process_reply(
                         "SEARCH:, SUBAGENT:, TASK_ADD:, TASK_DONE:, SEND_EMAIL:, "
                         "SEND_TELEGRAM:, FBPOST:, REMEMBER:. For a code/file search use SEARCH: "
                         "<query> or RUN: grep ... Emit the real directive now."
+                    ),
+                }
+            )
+            return None
+
+    # Completion claims are evidence claims. A model that says "done",
+    # "committed", "appended", "written", "fixed" or "tests pass" as its
+    # final statement must have a successful tool result from THIS turn to
+    # back it up. Plain answers and claims already backed by a result pass
+    # through untouched.
+    _claim = _final_completion_claim(reply)
+    if _claim:
+        _tools = list(getattr(_ma(), "_TURN_SUCCESSFUL_TOOLS", []) or [])
+        if not _completion_claim_has_evidence(_claim, _tools):
+            print(
+                _ma()._pill(
+                    "REPAIR", f"{D}completion claim has no evidence — re-asking{X}"
+                )
+            )
+            _ma().log(
+                "CHAIN_UNPROVEN_COMPLETION_CLAIM: no successful tool result this turn"
+            )
+            history.append(
+                {
+                    "role": "user",
+                    "content": (
+                        "[Directive repair]\n"
+                        f"Your last line claimed completion: {_claim!r}\n"
+                        "No RUN, EDIT or CREATE succeeded in this turn, so that "
+                        "claim is not proven here. Show the evidence from a real "
+                        "result in this turn, or do the step now with a real "
+                        "RUN:/EDIT:/CREATE: directive. If it genuinely cannot be "
+                        "verified here, say plainly what is unverified instead of "
+                        "calling it done."
                     ),
                 }
             )
