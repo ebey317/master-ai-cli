@@ -1210,6 +1210,17 @@ def process_reply(
         # resolves the payload properly -- trailing noise, wrapped noise,
         # and the key/value pair shape all included.
         s = _strip_arg_xml_noise(s)
+        # Models sometimes write <READ>path></READ> (or </RUN> etc.) instead
+        # of "READ: path". The closing tag, and a stray ">" before it, were
+        # kept as part of the path ("not found: /real/file.py></READ>") so
+        # an existing file looked missing and the agent carried on from a
+        # false "not found". Cut the payload at the closing tag.
+        s = re.sub(
+            r"\s*>?\s*</\s*(?:READ|RUNTERM|RUN|CREATE|EDIT|THINK|DONE)\s*>.*$",
+            "",
+            s,
+            flags=re.IGNORECASE | re.DOTALL,
+        ).strip()
         think_tag = _THINK_TAG_RE.search(s)
         if think_tag:
             s = s[: think_tag.start()].rstrip()
