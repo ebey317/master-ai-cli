@@ -968,9 +968,16 @@ class SenseiApp:
         self._picker_visible = False
         self._picker_radio = None  # currently-shown RadioList
         self._picker_on_select = None  # callback(value) fired on Enter
+        # Float-over settings menus (settings_menu.SettingsMenu): rows you
+        # change with LEFT/RIGHT. Shares the picker's float container.
+        self._menu = None
+        self._menu_visible = False
+        self._menu_factories: dict[
+            str, Any
+        ] = {}  # name -> callable returning a SettingsMenu
         self._picker_container = ConditionalContainer(
             Window(width=0, height=0),
-            filter=Condition(lambda: self._picker_visible),
+            filter=Condition(lambda: self._picker_visible or self._menu_visible),
         )
 
         root = FloatContainer(
@@ -1525,6 +1532,12 @@ class SenseiApp:
         def _picker_cancel(event):
             self._close_picker()
 
+        for _k in ("up", "down", "left", "right", "enter", "escape", "c-c"):
+
+            @kb.add(_k, filter=Condition(lambda: self._menu_visible), eager=True)
+            def _menu_key(event, _k=_k):
+                self._menu_key("escape" if _k == "c-c" else _k)
+
         @kb.add("enter", filter=has_focus(self._input))
         def _submit(event):
             # /model (no trailing text) opens the arrow-key modal picker —
@@ -1547,6 +1560,11 @@ class SenseiApp:
             # -> model list -> Enter -> correct dispatch, and Escape
             # cancels cleanly.
             _bare = self._input.text.strip().lower()
+            if _bare.lstrip("/") in self._menu_factories:
+                self._record_history_entry(self._input.text)
+                self._input.text = ""
+                self.open_menu(_bare.lstrip("/"))
+                return
             if _bare in ("/model", "model"):
                 self._record_history_entry(self._input.text)
                 self._input.text = ""
@@ -2294,6 +2312,55 @@ class SenseiApp:
     def run_in_terminal(self, fn: Callable[[], object]):
         """Suspend the TUI, run a classic stdin/stdout block, then redraw."""
         return self._app.run_in_terminal(fn, in_executor=False)
+
+    def register_menu(self, name, factory):
+        """Make bare `/name` open a float-over settings menu from factory()."""
+        self._menu_factories[name] = factory
+
+    def open_menu(self, name):
+        factory = self._menu_factories.get(name)
+        if factory is None:
+            return
+        self._menu = factory()
+        self._menu_visible = True
+        self._draw_menu()
+
+    def _menu_key(self, key):
+        if self._menu is None:
+            return
+        self._menu.handle_key(key)
+        if self._menu.closed:
+            self._menu_visible = False
+            self._menu = None
+            self._picker_container.content = Window(width=0, height=0)
+            try:
+                self._app.layout.focus(self._input)
+            except Exception:
+                pass
+        else:
+            self._draw_menu()
+        try:
+            self._app.invalidate()
+        except Exception:
+            pass
+
+    def _draw_menu(self):
+        m = self._menu
+        control = FormattedTextControl(
+            lambda: FormattedText([(st, tx + "\n") for st, tx in m.render_lines()])
+        )
+        dialog = Dialog(
+            title=m.title,
+            body=Box(Window(control, height=len(m.rows) + 1), padding=0),
+            buttons=[],
+            width=Dimension(preferred=74),
+            with_background=True,
+        )
+        self._picker_container.content = to_container(dialog)
+        try:
+            self._app.invalidate()
+        except Exception:
+            pass
 
     def _close_picker(self):
         """Hide the modal /model picker and return focus/keys to the main input."""

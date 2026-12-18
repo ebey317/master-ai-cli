@@ -861,6 +861,14 @@ def _ensure_sensei_app() -> Any:
             ),
             on_interrupt=lambda: _INTERRUPT_EVENT.set(),
         )
+        import settings_menu as _settings_menu
+
+        _SENSEI_APP.register_menu(
+            "reasoning",
+            lambda: _settings_menu.reasoning_menu(
+                _reasoning_level, _set_reasoning_level
+            ),
+        )
         # Sync TUI chrome to the persisted mode — SenseiApp() constructs with
         # a hardcoded "plan" style; repaint to match what was loaded from disk.
         try:

@@ -1,0 +1,95 @@
+"""Float-over settings menu: rows of values you cycle with LEFT/RIGHT.
+
+Pure logic, no terminal code, so it can be tested directly. The TUI draws
+`render_lines()` and forwards keys to `handle_key()`.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+
+@dataclass
+class MenuRow:
+    key: str  # setting name passed to the apply callback
+    label: str  # what the row says
+    values: list[tuple[str, str]]  # (shown text, stored value)
+    index: int = 0  # currently highlighted value
+
+    @property
+    def value(self) -> str:
+        return self.values[self.index][1]
+
+    @classmethod
+    def with_current(cls, key, label, values, current):
+        idx = next((i for i, (_, v) in enumerate(values) if v == current), 0)
+        return cls(key, label, list(values), idx)
+
+
+@dataclass
+class SettingsMenu:
+    title: str
+    rows: list[MenuRow]
+    on_apply: Callable[[dict[str, str]], object]
+    row: int = 0
+    closed: bool = field(default=False, init=False)
+
+    def handle_key(self, key: str) -> None:
+        """Keys: up, down, left, right, enter, escape. Left/right wrap around."""
+        if self.closed or not self.rows:
+            return
+        r = self.rows[self.row]
+        if key == "down":
+            self.row = (self.row + 1) % len(self.rows)
+        elif key == "up":
+            self.row = (self.row - 1) % len(self.rows)
+        elif key == "right":
+            r.index = (r.index + 1) % len(r.values)
+        elif key == "left":
+            r.index = (r.index - 1) % len(r.values)
+        elif key == "enter":
+            self.on_apply({x.key: x.value for x in self.rows})
+            self.closed = True
+        elif key == "escape":
+            self.closed = True
+
+    def render_lines(self) -> list[tuple[str, str]]:
+        """(style, text) lines; the current row is marked, the current value is [bracketed]."""
+        out = []
+        for i, r in enumerate(self.rows):
+            cur = "> " if i == self.row else "  "
+            vals = "  ".join(
+                f"[{t}]" if j == r.index else f" {t} "
+                for j, (t, _) in enumerate(r.values)
+            )
+            out.append(
+                (
+                    "class:menu.row.sel" if i == self.row else "class:menu.row",
+                    f"{cur}{r.label:<12}{vals}",
+                )
+            )
+        out.append(
+            (
+                "class:menu.hint",
+                "  Up/Down row   Left/Right change   Enter apply   Esc cancel",
+            )
+        )
+        return out
+
+
+REASONING_VALUES = [
+    ("off", "off"),
+    ("low", "low"),
+    ("medium", "medium"),
+    ("high", "high"),
+    ("extra high", "max"),
+    ("auto", "auto"),
+]
+
+
+def reasoning_menu(
+    get_level: Callable[[], str], set_level: Callable[[str], str]
+) -> SettingsMenu:
+    row = MenuRow.with_current("reasoning", "Reasoning", REASONING_VALUES, get_level())
+    return SettingsMenu(" Reasoning ", [row], lambda vals: set_level(vals["reasoning"]))
