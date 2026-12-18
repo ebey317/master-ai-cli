@@ -363,9 +363,7 @@ def orchestrate(history: Any, user_text: Any, image_path: Any | None = None) -> 
         _pressure_desc = f"{total_chars:,} chars (compact at {_compaction_limit_chars(_wm):,} = {COMPACT_AT_RATIO:.0%} of {_wm_tokens:,} tokens, estimated)"
     else:
         _over_budget = total_chars >= _wm
-        _pressure_desc = (
-            f"{total_chars:,} chars (limit {_wm:,}, safety floor — this model's window is unknown)"
-        )
+        _pressure_desc = f"{total_chars:,} chars (limit {_wm:,}, safety floor — this model's window is unknown)"
     if _over_budget:
         # 2026-09-28: Elijah: "it needs to compact like all the other
         # frameworks compact. it doesn't need to restart, it just needs to
@@ -1088,6 +1086,7 @@ def handle(
     _try_ground_app_installed_intent = _ma_mod._try_ground_app_installed_intent
     _try_ground_download_install_intent = _ma_mod._try_ground_download_install_intent
     _try_desktop_open_intent = _ma_mod._try_desktop_open_intent
+    _try_provider_setup_intent = _ma_mod._try_provider_setup_intent
     _launch_desktop_argv = _ma_mod._launch_desktop_argv
     _action_ok = _ma_mod._action_ok
     _try_open_url_intent = _ma_mod._try_open_url_intent
@@ -1202,6 +1201,17 @@ def handle(
     # ── Ground "download/install X" in a real search before the model
     # answers — does not return early, just injects context ─────────────
     _try_ground_download_install_intent(user_text, history)
+    # ── "configure my key / add this provider / find my keys" — handled here,
+    # before any model sees the message, so a pasted key never reaches one ─
+    _provider_setup = _try_provider_setup_intent(user_text)
+    if _provider_setup is not None:
+        print(f"\n  {BC}[thinking: provider setup]{X}")
+        print(f"  {M}Sensei:{X} {_provider_setup}\n", flush=True)
+        history.append(
+            {"role": "user", "content": _ma_mod.secret_redact.redact_secrets(user_text)}
+        )
+        history.append({"role": "assistant", "content": _provider_setup})
+        return _provider_setup
     # ── Deterministic "open <desktop app/file>" catch — no terminal wrapper ─
     _desktop_open = _try_desktop_open_intent(user_text)
     if _desktop_open:

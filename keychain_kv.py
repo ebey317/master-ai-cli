@@ -40,6 +40,8 @@ _KV_KEY_MAP = {
     # wiring in — see the equivalent Hermes plugin at
     # ~/.hermes/hermes-agent/plugins/model-providers/poolside/.
     "POOLSIDE_API_KEY": "poolside",
+    "MIMO_API_KEY": "mimo",
+    "MIMO_TOKENPLAN_API_KEY": "mimo_plan",
     "TELEGRAM_BOT_TOKEN": "telegram",
     "TELEGRAM_CHAT_ID": "telegram_chat_id",
     # 2026-09-12: OpenCode Go ($10/mo subscription, https://opencode.ai/go)

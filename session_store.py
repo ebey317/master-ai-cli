@@ -32,6 +32,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+import secret_redact
+
 __all__ = [
     "_atomic_write_text",
     "save_session",
@@ -89,6 +91,14 @@ def save_session(
         msgs = [m for m in history if m.get("role") in ("user", "assistant")]
         if len(msgs) < 2:
             return
+        # Redact before anything is built or written: .chat, .summary and
+        # .state.json all derive from this list.
+        safe_msgs: list[dict[str, Any]] = []
+        for msg in msgs:
+            safe = dict(msg)
+            safe["content"] = secret_redact.redact_secrets(msg.get("content") or "")
+            safe_msgs.append(safe)
+        msgs = safe_msgs
         master_ai.CHATS_DIR.mkdir(exist_ok=True)
         ts = master_ai.SESSION_TS  # always same file — overwrites, never duplicates
         date_str = master_ai._fmt_ampm()
@@ -210,6 +220,7 @@ def save_session(
                 pending_plan_request=master_ai.__dict__.get("PENDING_PLAN_REQUEST"),
                 mode=master_ai.__dict__.get("MODE", ""),
             )
+            st = secret_redact.redact_mapping(st)
             runtime_state.write_state(
                 st, runtime_state.state_path_for(chat_path), _atomic_write_text
             )
@@ -249,6 +260,7 @@ def save_session(
         if title:
             summary_body += f"Title: {title}\n"
         summary_body += f"{summary}\n"
+        summary_body = secret_redact.redact_secrets(summary_body)
         with master_ai._SAVE_LOCK:
             _atomic_write_text(summary_path, summary_body)
         if not silent:

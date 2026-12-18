@@ -5652,10 +5652,27 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
             try:
                 payload   = json.loads(data)
                 keys_file = os.path.expanduser('~/.master_ai_keys')
+                keys_real = os.path.realpath(keys_file)
                 try:
-                    existing = json.load(open(keys_file)) if os.path.exists(keys_file) else {}
+                    existing_text = open(keys_real).read()
                 except Exception:
+                    existing_text = ""
+                is_json = existing_text.lstrip().startswith("{")
+                if is_json:
+                    try:
+                        existing = json.loads(existing_text or "{}")
+                    except Exception:
+                        existing = {}
+                    if not isinstance(existing, dict):
+                        existing = {}
+                else:
                     existing = {}
+                    for line in existing_text.splitlines():
+                        stripped = line.strip()
+                        if not stripped or stripped.startswith("#") or "=" not in stripped:
+                            continue
+                        name, _, value = stripped.partition("=")
+                        existing[name.strip()] = value.strip()
                 incoming = {}
                 if isinstance(payload.get('merge'), dict):
                     incoming.update(payload['merge'])
@@ -5666,9 +5683,17 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
                         existing[field + '_2'] = value   # backup slot
                     else:
                         existing[field] = value
-                with open(keys_file, 'w') as f:
-                    json.dump(existing, f, indent=2)
-                os.chmod(keys_file, 0o600)
+                mode = (os.stat(keys_real).st_mode & 0o777) if os.path.exists(keys_real) else 0o600
+                os.chmod(keys_real, 0o600)
+                try:
+                    if is_json:
+                        outgoing = json.dumps(existing, indent=2) + "\n"
+                    else:
+                        outgoing = "".join(f"{k}={v}\n" for k, v in existing.items())
+                    with open(keys_real, 'w') as f:
+                        f.write(outgoing)
+                finally:
+                    os.chmod(keys_real, mode)
                 self._json({'saved': list(incoming.keys()), 'count': len(existing)})
             except Exception as e:
                 self._json({'error': str(e)}, 500)

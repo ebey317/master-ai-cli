@@ -221,10 +221,19 @@ def _write_keys(keys: dict) -> None:
                 canonical = _CANONICAL_NAME.get(short)
                 if canonical:
                     lines.append(f"{canonical}={val}")
-            target.write_text("\n".join(lines) + "\n")
+            mode = (target.stat().st_mode & 0o777) if target.exists() else 0o600
+            os.chmod(target, 0o600)
+            try:
+                target.write_text("\n".join(lines) + "\n")
+            finally:
+                os.chmod(target, mode or 0o400)
         else:
-            target.write_text(json.dumps(keys, indent=2) + "\n")
-        os.chmod(target, 0o600)
+            mode = (target.stat().st_mode & 0o777) if target.exists() else 0o600
+            os.chmod(target, 0o600)
+            try:
+                target.write_text(json.dumps(keys, indent=2) + "\n")
+            finally:
+                os.chmod(target, mode or 0o400)
     except OSError as e:
         _print(f"{C['red']}✗ Could not save keys to {KEYS_FILE}: {e}{C['reset']}")
         _print(

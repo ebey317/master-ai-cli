@@ -381,6 +381,9 @@ CLOUD_MODEL_KEYS = {
     "glm-5.3-flash": "opencode_go",
     "poolside-s": "poolside",
     "poolside-xs": "poolside",
+    "mimo-flash": "mimo",
+    "mimo-pro": "mimo",
+    "mimo-ultraspeed": "mimo",
 }
 
 CLOUD_MODEL_NAMES = frozenset(CLOUD_MODEL_KEYS)
@@ -441,6 +444,7 @@ PROVIDER_CONTEXT_TOKENS = {
     "poolside": 262144,
     "poolside-s": 262144,
     "poolside-xs": 262144,
+    "mimo": 262144,
     "laguna": 262144,
     "laguna-s": 262144,
     "laguna-xs": 262144,
@@ -1581,6 +1585,9 @@ _VALID_FALLBACK_NAMES = {
     "openrouter",
     "poolside-s",
     "poolside-xs",
+    "mimo-flash",
+    "mimo-pro",
+    "mimo-ultraspeed",
 }
 
 ASK_CLOUD_BARE_PROVIDERS = frozenset(
@@ -1600,6 +1607,9 @@ ASK_CLOUD_BARE_PROVIDERS = frozenset(
         "openrouter",
         "poolside-s",
         "poolside-xs",
+        "mimo-flash",
+        "mimo-pro",
+        "mimo-ultraspeed",
     }
 )
 
@@ -1975,6 +1985,7 @@ _PROVIDER_PICKER_ORDER = (
     "cerebras",
     "groq",
     "qwen",
+    "mimo",
 )
 
 _POST_REPLY_GRACE = 10.0

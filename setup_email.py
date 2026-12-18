@@ -116,10 +116,48 @@ def read_keys():
 
 
 def write_keys(keys):
-    tmp = KEYS_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(keys, indent=2) + "\n")
-    os.chmod(tmp, 0o600)
-    tmp.replace(KEYS_FILE)
+    # Write through the real target in place. A temp-file + replace would
+    # replace ~/.master_ai_keys itself if it is a symlink, orphaning the
+    # canonical keychain and every other reader.
+    target = KEYS_FILE.resolve() if KEYS_FILE.is_symlink() else KEYS_FILE
+    existed = target.exists()
+    mode = (target.stat().st_mode & 0o777) if existed else 0o600
+    existing = target.read_text() if existed else ""
+    if existing.lstrip().startswith("{"):
+        try:
+            data = json.loads(existing or "{}")
+        except Exception:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        data.update(keys)
+        text = json.dumps(data, indent=2) + "\n"
+    else:
+        lines = existing.splitlines()
+        out = []
+        seen = set()
+        for line in lines:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#") or "=" not in stripped:
+                out.append(line)
+                continue
+            name = stripped.split("=", 1)[0].strip()
+            if name in keys:
+                out.append(f"{name}={keys[name]}")
+                seen.add(name)
+            else:
+                out.append(line)
+        for name, value in keys.items():
+            if name not in seen:
+                out.append(f"{name}={value}")
+        text = "\n".join(out).rstrip() + "\n"
+    os.chmod(target, 0o600)
+    try:
+        target.write_text(text)
+    finally:
+        os.chmod(target, mode)
+    if target.exists():
+        os.chmod(target, mode)
 
 
 def yes_no(prompt, default_no=True):

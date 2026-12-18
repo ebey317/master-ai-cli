@@ -160,7 +160,9 @@ import diff_view
 import glyphs
 import orchestration as _orchestration_mod  # noqa: E402 — after sensei_tables
 import perpetual_review
+import provider_registry
 import runtime_host
+import secret_redact
 import shell_colors
 import thread_style
 import todo_view
@@ -1116,6 +1118,12 @@ MODEL_MENU = [
     ("glm-5.3-flash", "☁ GO   · OpenCode Go — GLM-5.3 Flash (fast, cheap)"),
     ("poolside-s", "☁ KEY  · Poolside — Laguna S 2.1 · code-tuned · reasoning"),
     ("poolside-xs", "☁ KEY  · Poolside — Laguna XS 2.1 · fast + cheap"),
+    ("mimo-flash", "KEY - MiMo - Flash - cheap, fast, default"),
+    ("mimo-pro", "KEY - MiMo - Pro - planning and hard fixes"),
+    (
+        "mimo-ultraspeed",
+        "KEY - MiMo - UltraSpeed - Pro at 20x speed, ~10x cost, not on Token Plan",
+    ),
 ]
 
 MODEL_COMMAND_ALIASES = {
@@ -1146,6 +1154,9 @@ MODEL_COMMAND_ALIASES = {
     "gptoss": "gpt-oss-120b",
     "gpt-oss": "gpt-oss-120b",
     "qwen coder": "qwen3-coder",
+    "mimo-flash": "mimo-flash",
+    "mimo-pro": "mimo-pro",
+    "mimo-ultraspeed": "mimo-ultraspeed",
 }
 
 # ── PLAN DEBATE (brainstorm mode) ─────────────────────────────
@@ -7560,6 +7571,242 @@ def _ask_poolside(messages: Any, model: Any, label: Any, timeout: int = 90) -> A
     return text or None
 
 
+_MIMO_MODEL_IDS = {
+    "mimo-flash": "mimo-v2.6-flash",
+    "mimo-pro": "mimo-v2.6-pro",
+    "mimo-ultraspeed": "mimo-v2.6-pro-ultraspeed",
+}
+
+
+def _mark_mimo_no_balance() -> None:
+    """Record a 402 once so the picker says 'no balance' instead of failing
+    silently. Never retries, never logs the key."""
+    try:
+        import provider_registry
+
+        path = provider_registry.registry_path()
+        record = provider_registry.get_provider_record("mimo", path)
+        if not record:
+            return
+        if record.get("status") == "no_balance":
+            return
+        record["status"] = "no_balance"
+        providers = [
+            p
+            for p in _load_registry_file(path).get("providers", [])
+            if p.get("name") != "mimo"
+        ]
+        providers.append(record)
+        provider_registry.save_registry(
+            {
+                "version": 1,
+                "providers": sorted(providers, key=lambda p: p.get("name", "")),
+            },
+            path,
+        )
+    except Exception:
+        # A failed status write must not turn a 402 into a crash.
+        pass
+
+
+def _load_registry_file(path) -> dict:
+    try:
+        import json
+
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {"providers": []}
+    except Exception:
+        return {"providers": []}
+
+
+def _ask_mimo(
+    messages: Any,
+    model: Any,
+    label: Any,
+    timeout: int = 90,
+    key_name: str | None = None,
+    base_url: str | None = None,
+) -> Any:
+    """MiMo (Xiaomi) direct, OpenAI-compatible.
+
+    sk- keys use api.xiaomimimo.com/v1; tp- Token Plan keys use
+    token-plan-sgp.xiaomimimo.com/v1. A 402 means no credit, not a bad key:
+    it is recorded once and returned as a normal provider miss (no retry loop).
+    """
+    provider_key = f"mimo/{label}"
+    if not _cloud_allowed(provider_key):
+        return None
+    if key_name:
+        key = KEYS.get(key_name)
+    else:
+        key = KEYS.get("mimo_plan") or KEYS.get("mimo")
+    if not key:
+        return None
+    if base_url:
+        base = base_url.rstrip("/")
+    else:
+        base = (
+            "https://token-plan-sgp.xiaomimimo.com/v1"
+            if key.startswith("tp-")
+            else "https://api.xiaomimimo.com/v1"
+        )
+    messages = _inject_identity(messages)
+    log(f"CLOUD [{provider_key}]")
+    payload = {"model": model, "messages": messages, "max_tokens": 8192}
+    data = json.dumps(payload).encode()
+    req = urllib.request.Request(
+        base + "/chat/completions",
+        data=data,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {key}",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            result = json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        body = ""
+        try:
+            body = e.read().decode()[:300]
+        except Exception:
+            pass
+        if e.code == 402:
+            _mark_mimo_no_balance()
+            log(f"MIMO_NO_BALANCE [{label}]: {e.code} {body}")
+            return None
+        if e.code in (401, 403):
+            log(f"CLOUD_AUTH_FAIL [mimo]: {e.code} {body}")
+            return None
+        if e.code == 429:
+            _cloud_trip(provider_key, "rate limit", 30)
+            return None
+        if _network_error(e):
+            _cloud_trip_network(e, 60)
+            return None
+        log(f"MIMO_ERROR [{label}]: {e.code} {body}")
+        return None
+    except Exception as e:
+        if _network_error(e):
+            _cloud_trip_network(e, 60)
+            return None
+        log(f"MIMO_ERROR [{label}]: {e}")
+        return None
+    try:
+        choice = result["choices"][0]
+        message = choice["message"]
+    except (KeyError, IndexError, TypeError):
+        return None
+    globals()["_LAST_FINISH_REASON"] = choice.get("finish_reason", "")
+    _record_real_ctx_tokens(model, (result.get("usage") or {}).get("total_tokens"))
+    text = message.get("content") or ""
+    if not text and not message.get("tool_calls"):
+        text = message.get("reasoning_content") or message.get("reasoning") or ""
+        if text:
+            _set_reasoning_only(True)
+    return text or None
+
+
+def _ask_registry(
+    messages: Any, provider: str, model: Any, label: Any, timeout: int = 90
+) -> Any:
+    """Answer through any provider registered by the setup flow.
+
+    Reads the provider's base URL and key NAME from the registry and the key
+    value from the keychain, so a provider added by "configure my key" needs no
+    code. A 402 means no credit: it is recorded once and returned as a normal
+    provider miss (no retry loop).
+    """
+    record = provider_registry.get_provider_record(provider)
+    if not record:
+        return None
+    provider_key = f"{provider}/{label}"
+    if not _cloud_allowed(provider_key):
+        return None
+    key = provider_registry.key_value(str(record.get("key_name") or ""))
+    base = str(record.get("base_url") or "").rstrip("/")
+    if not key or not base:
+        return None
+    messages = _inject_identity(messages)
+    log(f"CLOUD [{provider_key}]")
+    req = urllib.request.Request(
+        base + "/chat/completions",
+        data=json.dumps(
+            {"model": model, "messages": messages, "max_tokens": 8192}
+        ).encode(),
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            result = json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        body = ""
+        try:
+            body = e.read().decode()[:300]
+        except Exception:
+            pass
+        if e.code == 402:
+            try:
+                provider_registry.mark_status(provider, "no_balance")
+            except Exception as exc:
+                log(f"REGISTRY_STATUS_ERROR [{provider}]: {exc}")
+            log(f"{provider.upper()}_NO_BALANCE [{label}]: {e.code}")
+            return None
+        if e.code in (401, 403):
+            log(f"CLOUD_AUTH_FAIL [{provider}]: {e.code}")
+            return None
+        if e.code == 429:
+            _cloud_trip(provider_key, "rate limit", 30)
+            return None
+        if _network_error(e):
+            _cloud_trip_network(e, 60)
+            return None
+        log(
+            f"{provider.upper()}_ERROR [{label}]: {e.code} {secret_redact.redact_secrets(body)}"
+        )
+        return None
+    except Exception as e:
+        if _network_error(e):
+            _cloud_trip_network(e, 60)
+            return None
+        log(f"{provider.upper()}_ERROR [{label}]: {type(e).__name__}")
+        return None
+    try:
+        choice = result["choices"][0]
+        message = choice["message"]
+    except (KeyError, IndexError, TypeError):
+        return None
+    globals()["_LAST_FINISH_REASON"] = choice.get("finish_reason", "")
+    _record_real_ctx_tokens(model, (result.get("usage") or {}).get("total_tokens"))
+    text = message.get("content") or ""
+    if not text and not message.get("tool_calls"):
+        text = message.get("reasoning_content") or message.get("reasoning") or ""
+        if text:
+            _set_reasoning_only(True)
+    return text or None
+
+
+def _try_provider_setup_intent(user_text: str) -> Any:
+    """Deterministic "configure my key / add this provider / find my keys".
+
+    Runs before the model so the key never has to pass through one. Returns the
+    plain-words reply, or None when the message is not a setup request. The
+    reply never contains a key value.
+    """
+    try:
+        if not provider_registry.looks_like_setup_request(user_text):
+            return None
+        result = configure_provider_from_text(user_text)
+    except Exception as e:
+        log(f"PROVIDER_SETUP_ERROR: {type(e).__name__}")
+        return "I tried to set that up and hit an error. Nothing was changed."
+    message = str(result.get("message") or "")
+    status = result.get("status")
+    if status in ("ok", "no_balance") and result.get("provider"):
+        return f"{message} Open /model to see them."
+    return secret_redact.redact_secrets(message) or "I could not set that up."
+
+
 def _ask_cerebras(messages: Any, model: Any, label: Any, timeout: int = 60) -> Any:
     """Generic Cerebras caller with token tracking."""
     provider_key = f"cerebras/{label}"
@@ -8748,6 +8995,15 @@ def ask_cloud(messages: Any, provider: str = "opencode") -> Any:
         "poolside-xs": lambda msgs: _ask_poolside(
             msgs, "poolside/laguna-xs-2.1", "laguna-xs-2.1"
         ),
+        "mimo-flash": lambda msgs: _ask_mimo(
+            msgs, _MIMO_MODEL_IDS["mimo-flash"], "mimo-flash"
+        ),
+        "mimo-pro": lambda msgs: _ask_mimo(
+            msgs, _MIMO_MODEL_IDS["mimo-pro"], "mimo-pro"
+        ),
+        "mimo-ultraspeed": lambda msgs: _ask_mimo(
+            msgs, _MIMO_MODEL_IDS["mimo-ultraspeed"], "mimo-ultraspeed"
+        ),
     }
     if set(fn_map) != ASK_CLOUD_BARE_PROVIDERS:
         # Log, don't crash: this is the primary cloud dispatch function,
@@ -8804,6 +9060,29 @@ def ask_cloud(messages: Any, provider: str = "opencode") -> Any:
     elif (provider or "").startswith("poolside::"):
         _m = provider[len("poolside::") :]
         _asker = lambda msgs, _m=_m: _ask_poolside(msgs, _m, _m)
+    elif (provider or "").startswith("mimo::"):
+        _m = provider[len("mimo::") :]
+        _asker = lambda msgs, _m=_m: _ask_mimo(
+            msgs,
+            _MIMO_MODEL_IDS.get(_m, _m),
+            _m,
+        )
+    elif (provider or "").startswith("mimo-paygo::"):
+        _m = provider[len("mimo-paygo::") :]
+        _asker = lambda msgs, _m=_m: _ask_mimo(
+            msgs,
+            _MIMO_MODEL_IDS.get(_m, _m),
+            _m,
+            key_name="mimo",
+            base_url="https://api.xiaomimimo.com/v1",
+        )
+    elif (provider or "").startswith("mimo-token-plan::"):
+        _m = provider[len("mimo-token-plan::") :]
+        _asker = lambda msgs, _m=_m: _ask_mimo(
+            msgs,
+            _MIMO_MODEL_IDS.get(_m, _m),
+            _m,
+        )
     elif (provider or "").startswith("opencode::"):
         _m = provider[len("opencode::") :]
         _asker = lambda msgs, _m=_m: _ask_opencode_zen(msgs, _m, _m)
@@ -8812,6 +9091,13 @@ def ask_cloud(messages: Any, provider: str = "opencode") -> Any:
         # not the keyless Zen free relay.
         _m = provider[len("opencode-go::") :]
         _asker = lambda msgs, _m=_m: _ask_opencode_go(msgs, _m, _m)
+    elif "::" in (provider or "") and provider_registry.get_provider_record(
+        (provider or "").split("::", 1)[0]
+    ):
+        # A provider added by the setup flow ("configure my Venice key"):
+        # base URL and key name come from the registry, no per-provider code.
+        _prov, _m = (provider or "").split("::", 1)
+        _asker = lambda msgs, _p=_prov, _m=_m: _ask_registry(msgs, _p, _m, _m)
     elif "/" in (provider or ""):
         # Arbitrary OpenRouter catalog id (e.g. "anthropic/claude-3.5-sonnet")
         # picked via `model or search ...` — not one of the curated named
@@ -10655,7 +10941,7 @@ def cache_lookup(text: Any) -> Any:
         k = cache_key(text)
         entry = cache.get(k)
         if entry and (time.time() - entry.get("ts", 0)) < 86400:
-            reply = entry["reply"]
+            reply = secret_redact.redact_secrets(entry["reply"])
             if _is_error_reply(reply):
                 del cache[k]
                 CACHE_FILE.write_text(json.dumps(cache))
@@ -10668,9 +10954,85 @@ def cache_lookup(text: Any) -> Any:
     return None
 
 
+def _reload_key_cache() -> None:
+    """Re-read ~/.master_ai_keys after a setup write so the picker sees it."""
+    try:
+        KEYS.clear()
+        KEYS.update(load_keys())
+    except Exception:
+        pass
+
+
+def configure_provider(
+    provider: str,
+    key: str | None = None,
+    key_source: str | Path | None = None,
+    keychain: str | Path | None = None,
+    registry: str | Path | None = None,
+    base_url: str | None = None,
+    timeout: float = 10.0,
+    env: dict[str, str] | None = None,
+    allow_overwrite: bool = False,
+) -> dict[str, Any]:
+    """Set up a provider from a key, then refresh the in-memory key cache."""
+    result = provider_registry.configure_provider(
+        provider,
+        key=key,
+        key_source=key_source,
+        keychain=keychain,
+        registry=registry,
+        base_url=base_url,
+        timeout=timeout,
+        env=env,
+        allow_overwrite=allow_overwrite,
+    )
+    _reload_key_cache()
+    return result
+
+
+def configure_provider_from_text(
+    text: str,
+    keychain: str | Path | None = None,
+    registry: str | Path | None = None,
+    timeout: float = 10.0,
+    env: dict[str, str] | None = None,
+    base_urls: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Natural-language entry point: 'configure my MiMo key' / 'go find it'."""
+    result = provider_registry.configure_from_text(
+        text,
+        keychain=keychain,
+        registry=registry,
+        timeout=timeout,
+        env=env,
+        base_urls=base_urls,
+    )
+    _reload_key_cache()
+    return result
+
+
+def refresh_provider(
+    provider: str,
+    keychain: str | Path | None = None,
+    registry: str | Path | None = None,
+    timeout: float = 10.0,
+    env: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Refresh one registered provider's model list."""
+    return provider_registry.refresh_provider(
+        provider,
+        keychain=keychain,
+        registry=registry,
+        timeout=timeout,
+        env=env,
+    )
+
+
 def cache_store(text: Any, reply: Any) -> None:
     if _is_error_reply(reply):
         return
+    if isinstance(reply, str):
+        reply = secret_redact.redact_secrets(reply)
     try:
         try:
             cache = json.loads(CACHE_FILE.read_text())
@@ -11222,6 +11584,14 @@ _PROVIDER_MODEL_ENDPOINTS = {
     "poolside": (
         "https://inference.poolside.ai/v1/models",
         lambda: KEYS.get("poolside"),
+    ),
+    "mimo": (
+        "https://token-plan-sgp.xiaomimimo.com/v1/models",
+        lambda: KEYS.get("mimo_plan") or KEYS.get("mimo"),
+    ),
+    "mimo-paygo": (
+        "https://api.xiaomimimo.com/v1/models",
+        lambda: KEYS.get("mimo"),
     ),
     "qwen": (
         "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/models",
@@ -12003,6 +12373,42 @@ def live_provider_completions(query: str = "", mode: Any | None = None) -> Any:
     # so it was selectable by typed command but invisible in the UI.
     if KEYS.get("poolside"):
         rows.append(("poolside", "Poolside", "paid — code + reasoning"))
+    # MiMo: show it even when the key has no credit, and say "no balance"
+    # plainly after a 402. The key is read by name from the keychain.
+    mimo_record = provider_registry.get_provider_record("mimo")
+    if mimo_record or KEYS.get("mimo_plan") or KEYS.get("mimo"):
+        if not (KEYS.get("mimo_plan") or KEYS.get("mimo")):
+            hint = "key missing"
+        elif mimo_record and mimo_record.get("status") == "no_balance":
+            hint = "paid — no balance"
+        elif mimo_record and mimo_record.get("status") == "check_failed":
+            hint = "paid — check failed"
+        else:
+            hint = "paid"
+        if mimo_record:
+            label = mimo_record.get("display_name") or "MiMo (Token Plan)"
+        elif KEYS.get("mimo_plan"):
+            label = "MiMo (Token Plan)"
+        elif KEYS.get("mimo"):
+            label = "MiMo (Pay-As-You-Go)"
+        else:
+            label = "MiMo (Xiaomi)"
+        rows.append(("mimo", label, hint))
+    # Any provider registered through the setup flow appears here too, so a
+    # new provider needs no source edit.
+    seen = {row[0] for row in rows}
+    for item in provider_registry.load_providers():
+        name = str(item.get("name") or "")
+        if not name or name in seen:
+            continue
+        status = item.get("status")
+        if status == "no_balance":
+            hint = "paid — no balance"
+        elif status == "check_failed":
+            hint = "paid — check failed"
+        else:
+            hint = "registered"
+        rows.append((name, item.get("display_name") or name, hint))
     # 2026-11-04: Meta Muse direct — same key Tahuti's voice already uses.
     if _meta_key():
         rows.append(("meta", "Meta Muse", "Muse Spark / Wonder"))
@@ -12036,6 +12442,21 @@ def live_model_completions(provider: Any) -> Any:
     Returns [(pin_value, display, hint), ...] for that one provider only.
     """
     provider = (provider or "").strip().lower()
+    # A provider configured through the setup flow reads its full model list
+    # from the registry, so every model the provider returned is selectable.
+    record = provider_registry.get_provider_record(provider)
+    if record:
+        rows = provider_registry.picker_models(provider, include_speech=False)
+        if rows:
+            return rows
+    if provider == "mimo":
+        # Not configured yet: show the known MiMo chat models so the key can
+        # be tested from the picker; the setup flow registers the full list.
+        return [
+            ("mimo-flash", "MiMo Flash — cheap and fast, default", "⚡ default"),
+            ("mimo-pro", "MiMo Pro — planning and hard fixes", "🧠"),
+            ("mimo-ultraspeed", "MiMo UltraSpeed — Pro at 20x speed, ~10x cost", "⚡"),
+        ]
     if provider == "local":
         return [(m, m, "") for m in _ollama_local_models()]
     if provider == "opencode":
@@ -12151,6 +12572,9 @@ def _resolve_model_choice(choice: Any) -> Any:
         or low.startswith("qwen::")
         or low.startswith("opencode-go::")
         or low.startswith("ollama-cloud::")
+        or low.startswith("mimo::")
+        or low.startswith("mimo-paygo::")
+        or low.startswith("mimo-token-plan::")
     ):
         return raw
     # Any locally-pulled Ollama model, not just the handful hardcoded into
@@ -17435,6 +17859,7 @@ def confirm_remember(fact: Any) -> bool:
         return False
     if len(fact) > 200:
         fact = fact[:200].rstrip() + "..."
+    fact = secret_redact.redact_secrets(fact)
     try:
         existing = MEMORY_FILE.read_text().splitlines() if MEMORY_FILE.exists() else []
     except Exception:
@@ -18914,8 +19339,11 @@ def handle(
     image_path: Any | None = None,
     context_policy: Any | None = None,
 ) -> Any:
-    """Delegates to orchestration module."""
-    return _orchestration_mod.handle(user_text, history, image_path, context_policy)
+    """Delegates to orchestration module, with secrets redacted before return."""
+    reply = _orchestration_mod.handle(user_text, history, image_path, context_policy)
+    if isinstance(reply, str):
+        reply = secret_redact.redact_secrets(reply)
+    return reply
 
 
 @runtime_host.bound(_sys.modules[__name__])
@@ -19025,6 +19453,9 @@ def _query_worker(history_ref: Any) -> None:
             stop_idle_tips()  # don't overlap with reply output
             reply = handle(user_text, history_ref, image_path=image_path)
             reply = sanitize(reply) if reply else reply
+            reply = (
+                secret_redact.redact_secrets(reply) if isinstance(reply, str) else reply
+            )
             cache_store(user_text, reply)
             if TTS_ENABLED:
                 threading.Thread(target=speak, args=(reply,), daemon=True).start()
@@ -21650,7 +22081,7 @@ def main() -> None:
             continue
 
         if lo.startswith("remember:"):
-            fact = cmd[9:].strip()
+            fact = secret_redact.redact_secrets(cmd[9:].strip())
             if fact:
                 with open(MEMORY_FILE, "a") as f:
                     f.write(fact + "\n")
