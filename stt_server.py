@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import sys, os, json, tempfile, re, gzip, urllib.request, urllib.error, urllib.parse, threading, time, uuid, importlib.util, subprocess
+import stt_chain  # MiMo -> Groq -> offline, with 60s skip
 import hmac
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from datetime import datetime
@@ -5572,20 +5573,44 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
             tmp = tempfile.NamedTemporaryFile(suffix='.webm', delete=False)
             tmp.write(data)
             tmp.close()
+            wav = None
             try:
+                wav = tmp.name[:-5] + '.wav'
+                subprocess.run(
+                    ['ffmpeg', '-y', '-loglevel', 'error', '-i', tmp.name,
+                     '-ar', '24000', '-ac', '1', wav],
+                    timeout=30, check=True,
+                )
+            except Exception:
+                wav = None  # MiMo only takes wav/mp3; Groq and offline take webm
+
+            def _local_stt(path):
                 import warnings
                 with warnings.catch_warnings():
                     warnings.simplefilter('ignore')
                     import whisper
                     model = whisper.load_model('base')
-                    result = model.transcribe(tmp.name)
-                text = result['text'].strip()
+                    result = model.transcribe(path)
+                return result['text'].strip()
+
+            providers = []
+            if wav:
+                providers.append(('mimo', stt_chain.mimo_transcribe))
+            providers.append(('groq', stt_chain.groq_transcribe))
+            providers.append(('offline', _local_stt))
+            try:
+                text, provider = stt_chain.transcribe_chain(wav or tmp.name, providers)
+                if not text:
+                    self._json({'error': 'speech recognition unavailable'}, 502)
+                    return
                 self._json({'text': text})
             except Exception as e:
                 self._json({'error': str(e)}, 500)
             finally:
-                try: os.unlink(tmp.name)
-                except Exception: pass
+                for path in (tmp.name, wav):
+                    if path:
+                        try: os.unlink(path)
+                        except Exception: pass
 
         elif self.path == '/sessions':
             try:
