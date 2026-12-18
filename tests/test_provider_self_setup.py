@@ -233,3 +233,14 @@ def test_chat_trigger_replies_in_plain_words_and_never_shows_a_key(home):
     for secret in (VENICE_KEY, PLAN_KEY, FAKE_KEY):
         assert secret not in reply
     assert ma._try_provider_setup_intent("how do I configure my venice key?") is None
+
+
+def test_find_my_keys_leaves_natively_handled_providers_alone(home, monkeypatch):
+    # OpenRouter, NVIDIA etc. have curated live pickers; a registry record would replace them.
+    tmp, link, target = home
+    os.chmod(target, 0o600)
+    target.write_text(target.read_text() + "OPENROUTER_API_KEY=" + "o" * 32 + "\n")
+    os.chmod(target, 0o400)
+    result = pr.configure_from_text("find my keys")
+    assert "openrouter" not in result["configured"]
+    assert pr.get_provider_record("openrouter") is None

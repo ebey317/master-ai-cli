@@ -990,6 +990,14 @@ def mark_status(provider: str, status: str, registry: str | Path | None = None) 
     )
 
 
+# Providers Sensei already answers natively with curated, live-refreshed pickers.
+# "find my keys" leaves them alone: a registry record would replace that list.
+# Name one explicitly ("configure my openrouter key") to register it anyway.
+NATIVE_PROVIDERS = frozenset(
+    {"openrouter", "nvidia", "cerebras", "qwen", "poolside", "meta", "opencode-go"}
+)
+
+
 def configure_discovered(
     keychain: str | Path | None = None,
     registry: str | Path | None = None,
@@ -1001,8 +1009,8 @@ def configure_discovered(
     registry_file = Path(registry or registry_path() or "")
     done: list[dict[str, Any]] = []
     for name, entry in PROVIDER_TABLE.items():
-        if name == "mimo-paygo":
-            continue  # shares the MiMo record; configured through "mimo"
+        if name == "mimo-paygo" or name in NATIVE_PROVIDERS:
+            continue  # paygo shares the MiMo record; native ones keep their own picker
         names = [entry.get("key_env")] + (["MIMO_API_KEY"] if name == "mimo" else [])
         if not any(n and _keychain_key(n, key_path) for n in names):
             continue
