@@ -160,8 +160,11 @@ import diff_view
 import glyphs
 import orchestration as _orchestration_mod  # noqa: E402 — after sensei_tables
 import perpetual_review
+import plan_letter
 import provider_registry
 import runtime_host
+
+_PLAN_DECISION_QUEUE: queue.Queue[str] | None = None
 import secret_redact
 import shell_colors
 import thread_style
@@ -867,6 +870,12 @@ def _ensure_sensei_app() -> Any:
             "reasoning",
             lambda: _settings_menu.reasoning_menu(
                 _reasoning_level, _set_reasoning_level
+            ),
+        )
+        _SENSEI_APP.register_menu(
+            "plan_decision",
+            lambda: plan_letter.choice_menu(
+                (_PLAN_DECISION_QUEUE or queue.Queue()).put
             ),
         )
         # Sync TUI chrome to the persisted mode — SenseiApp() constructs with
@@ -23584,6 +23593,74 @@ def _handle_skill_cmd(cmd: str, history: list) -> str:
         print(f"  {W}skill command error: {e}{X}\n")
 
 
+def _plan_choice(plan_text: str, request: str) -> tuple[str, str]:
+    """Show the letter and get one choice. Returns (choice, edit_text).
+
+    choice is go / edit / stop / details. The letter is a view of the real
+    plan; details reopens the full technical text, and edit rewrites the
+    letter with Lijah's note before asking again.
+    """
+    global _PLAN_DECISION_QUEUE
+
+    if _SENSEI_APP is not None:
+        letter, _steps, ok = plan_letter.build_letter(plan_text, request)
+        print(
+            f"\n{C}  ── PLAN LETTER "
+            f"{'(verified)' if ok else '(fallback)'} "
+            f"{'─' * 36}{X}"
+        )
+        print(letter)
+        q = queue.Queue()
+        _PLAN_DECISION_QUEUE = q
+        _SENSEI_APP.open_menu("plan_decision")
+        try:
+            choice = q.get(timeout=3600)
+        except Exception:
+            return "stop", ""
+        if choice == "details":
+            print(plan_text)
+            return "details", ""
+        if choice == "edit":
+            try:
+                change = _SENSEI_APP.run_in_terminal(
+                    lambda: input("What should change? (Enter = keep plan) ")
+                ).strip()
+            except Exception:
+                change = ""
+            return "edit", change
+        return choice, ""
+
+    # Classic mode: a small loop so Edit rewrites and re-asks, and Details
+    # shows the real plan once without losing the letter.
+    while True:
+        letter, _steps, ok = plan_letter.build_letter(plan_text, request)
+        print(
+            f"\n{C}  ── PLAN LETTER "
+            f"{'(verified)' if ok else '(fallback)'} "
+            f"{'─' * 36}{X}"
+        )
+        print(letter)
+        print("\n  Go ahead / Edit / Stop / Details")
+        try:
+            ans = input("> ").strip().lower()
+        except EOFError:
+            return "stop", ""
+        if ans in ("go", "yes", "y", "go ahead", "proceed", "execute"):
+            return "go", ""
+        if ans in ("edit", "change", "e"):
+            try:
+                change = input("What should change? (Enter = keep) ").strip()
+            except EOFError:
+                return "stop", ""
+            return "edit", change
+        if ans in ("stop", "no", "n", "s"):
+            return "stop", ""
+        if ans in ("details", "d", "show"):
+            print(plan_text)
+            continue
+        print("  Please type go ahead, edit, stop, or details.")
+
+
 def _handle_plan(history: list, user_text: str) -> str:
     """Extracted from `main()` REPL dispatch.
 
@@ -23664,7 +23741,7 @@ def _handle_plan(history: list, user_text: str) -> str:
             _drain_stale_tui_input("plan_debate_interrupted")
             while len(history) > _hist_len_before:
                 history.pop()
-            return
+            return None
 
         # ── Jev end-gate (Elijah's design, 2026-09-24) ──────────
         # The debate models vote on their own homework; Jev
@@ -23697,7 +23774,7 @@ def _handle_plan(history: list, user_text: str) -> str:
                     f"  {R}Fix the cause above and re-run planning; nothing was approved.{X}"
                 )
                 log("FAIL-CLOSED JEV_GATE_BLOCKED: planning halted, judge unavailable")
-                return
+                return None
         except Exception as _jev_err:
             # 2026-10-05 fail-closed: a gate that crashes or cannot even
             # run produced NO verdict, so the plan must not flow to
@@ -23712,14 +23789,14 @@ def _handle_plan(history: list, user_text: str) -> str:
                 f"nothing was approved.{X}"
             )
             log(f"FAIL-CLOSED JEV_GATE_UNAVAILABLE: planning halted - {_jev_err}")
-            return
+            return None
         # ── end Jev end-gate ─────────────────────────────────────
     except KeyboardInterrupt:
         print(f"\n  {Y}plan debate interrupted{X}")
-        return
+        return None
     except Exception as e:
         print(f"  {R}plan debate error: {e}{X}")
-        return
+        return None
     # Drop the planning turn from history so the real execution
     # turn starts with clean context.
     while len(history) > _hist_len_before:
@@ -23735,21 +23812,54 @@ def _handle_plan(history: list, user_text: str) -> str:
     if plan_text.strip():
         globals()["PENDING_PLAN_TEXT"] = plan_text
         globals()["PENDING_PLAN_REQUEST"] = user_text
-        # Show the FULL plan in the thread so Elijah can read it and
-        # edit before approving — not just the 1/2/3/4 buttons. He
-        # explicitly wants to see the entire plan, not a "go" prompt.
-        print(f"\n{C}  ── PLAN ──────────────────────────────{X}")
-        print(f"{W}{plan_text}{X}")
-        print(f"{C}  ────────────────────────────────────────{X}")
-        print(
-            f"\n  {BTN_G} 1){X} Review step-by-step  ·  {BTN_Y} 2){X} edit  ·  "
-            f"{BTN_R} 3){X} no  ·  {BTN_C} 4){X} keep talking  ·  "
-            f"{BTN_G} A){X} finish in Auto"
-        )
-        threading.Thread(target=speak, args=("Plan ready.",), daemon=True).start()
+        # Show the plain-words letter first, never the raw plan. The letter
+        # is a view of the same step list; "Show details" reveals the real
+        # plan, and Go ahead executes the original structured plan unchanged.
+        plan_request = user_text
+        while True:
+            choice, edit = _plan_choice(plan_text, plan_request)
+            if choice == "details":
+                continue
+            if choice == "edit":
+                if edit:
+                    plan_request = plan_request + "\n\nCHANGE: " + edit
+                    continue
+                print("  No change; plan unchanged.")
+                continue
+            if choice == "stop":
+                globals()["PENDING_PLAN_TEXT"] = ""
+                globals()["PENDING_PLAN_REQUEST"] = ""
+                print(glyphs.tag("✅", f"{Y}plan discarded.{X}"))
+                return ""
+            if choice == "go":
+                globals()["MODE"] = "review"
+                save_mode("review")
+                if _SENSEI_APP is not None:
+                    try:
+                        _SENSEI_APP.set_mode("review")
+                    except Exception:
+                        pass
+                print(
+                    "\n"
+                    + glyphs.tag(
+                        "▶", f"{C}handoff: Plan → Review — executing plan...{X}"
+                    )
+                )
+                reply = execute_approved_plan(
+                    PENDING_PLAN_REQUEST, PENDING_PLAN_TEXT, history
+                )
+                globals()["PENDING_PLAN_TEXT"] = ""
+                globals()["PENDING_PLAN_REQUEST"] = ""
+                if TTS_ENABLED and reply:
+                    threading.Thread(target=speak, args=(reply,), daemon=True).start()
+                print(f"\n  {D}(still in Review mode — type 'mode plan' to go back){X}")
+                return reply or ""
+            # Unknown choice: show the letter again rather than guess.
+            continue
     else:
         # Debate produced nothing usable — keep history for context.
         history.append({"role": "user", "content": user_text})
+    return ""
 
 
 def _handle_use_skill(cmd: str, lo: str) -> str:

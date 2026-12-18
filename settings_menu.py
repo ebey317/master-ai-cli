@@ -78,6 +78,56 @@ class SettingsMenu:
         return out
 
 
+@dataclass
+class ChoiceMenu:
+    """A row-choice menu: Left/Right or Up/Down move, Enter selects, Esc stops."""
+
+    title: str
+    options: list[tuple[str, str]]  # (shown label, stored value)
+    on_choice: Callable[[str], None]
+    index: int = 0
+    closed: bool = field(default=False, init=False)
+
+    @property
+    def rows(self) -> list[MenuRow]:
+        return [
+            MenuRow(str(i), label, [(label, label)])
+            for i, (label, _) in enumerate(self.options)
+        ]
+
+    def handle_key(self, key: str) -> None:
+        if self.closed or not self.options:
+            return
+        if key in ("up", "left"):
+            self.index = (self.index - 1) % len(self.options)
+        elif key in ("down", "right"):
+            self.index = (self.index + 1) % len(self.options)
+        elif key == "enter":
+            self.on_choice(self.options[self.index][1])
+            self.closed = True
+        elif key == "escape":
+            self.on_choice("stop")
+            self.closed = True
+
+    def render_lines(self) -> list[tuple[str, str]]:
+        out = []
+        for i, (label, _) in enumerate(self.options):
+            cur = "> " if i == self.index else "  "
+            out.append(
+                (
+                    "class:menu.row.sel" if i == self.index else "class:menu.row",
+                    f"{cur}{label}",
+                )
+            )
+        out.append(
+            (
+                "class:menu.hint",
+                "  Left/Right choose   Enter select   Esc stop",
+            )
+        )
+        return out
+
+
 REASONING_VALUES = [
     ("off", "off"),
     ("low", "low"),
