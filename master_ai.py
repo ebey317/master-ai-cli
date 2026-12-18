@@ -9488,11 +9488,15 @@ def _build_task_list_context() -> Any:
         return ""
     pending = [t.get("text", "") for t in live_tasks if not t.get("done")]
     done = sum(1 for t in live_tasks if t.get("done"))
+    if not pending:
+        # 2026-12-18: a finished list used to be re-sent as "All tasks done."
+        # on every turn, anchoring the model on a stale list so it never
+        # started a new one. Nothing pending means nothing to inject.
+        return ""
     return (
         f"\n\n[Current task list — {done}/{len(live_tasks)} done, "
         f"read fresh from disk, this is the real state, not your memory of "
-        f"an earlier turn]\n"
-        + ("\n".join(f"- {p}" for p in pending[:15]) if pending else "All tasks done.")
+        f"an earlier turn]\n" + "\n".join(f"- {p}" for p in pending[:15])
     )
 
 
