@@ -3,6 +3,7 @@ import sys, os, json, tempfile, re, gzip, urllib.request, urllib.error, urllib.p
 import hmac
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 _CLIENT_DISCONNECTS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
@@ -65,6 +66,86 @@ def _drain_open_surfaces():
     with _SURFACE_EVENTS_LOCK:
         events = list(_SURFACE_EVENTS)
         _SURFACE_EVENTS.clear()
+    return events
+
+
+# ── Tahuti voice state on /events ──────────────────────────────────────
+# The web app's voice chip mirrors these four states. The voice bridge writes
+# its current state to ~/.tahuti/voice_state; the SSE loop notices changes and
+# publishes a voice_state event. Agents can also POST /api/voice-state.
+_VOICE_STATES = {"idle", "listening", "thinking", "speaking"}
+_VOICE_EVENT_NAMES = {"voice_state", "speech_start", "speech_end"}
+_VOICE_STATE_FILE = Path.home() / ".tahuti" / "voice_state"
+_VOICE_EVENTS = []
+_VOICE_EVENTS_LOCK = threading.Lock()
+_last_voice_state = ""
+
+
+def _normalize_voice_state(state) -> str:
+    value = str(state or "").strip().lower()
+    return value if value in _VOICE_STATES else ""
+
+
+def _read_voice_state_file(path=None) -> str:
+    try:
+        return _normalize_voice_state(
+            Path(path or _VOICE_STATE_FILE).read_text(encoding="utf-8")
+        )
+    except OSError:
+        return ""
+
+
+def set_voice_state(state, path=None) -> str:
+    """Persist and publish one voice state. Invalid states are refused."""
+    value = _normalize_voice_state(state)
+    if not value:
+        raise ValueError("unknown voice state")
+    target = Path(path or _VOICE_STATE_FILE)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(value, encoding="utf-8")
+    _publish_voice_state(value)
+    return value
+
+
+def _queue_voice_event(name: str, payload: dict) -> dict:
+    published: dict = dict(payload)
+    published["ts"] = datetime.now().astimezone().isoformat(timespec="seconds")
+    event: dict = {"name": name, "payload": published}
+    with _VOICE_EVENTS_LOCK:
+        _VOICE_EVENTS.append(event)
+        if len(_VOICE_EVENTS) > 32:
+            del _VOICE_EVENTS[:-32]
+    return published
+
+
+def publish_voice_event(name, data=None) -> dict:
+    """Publish one typed voice event to every attached /events stream."""
+    name = str(name or "").strip()
+    if name not in _VOICE_EVENT_NAMES:
+        raise ValueError("unknown voice event")
+    payload = data if isinstance(data, dict) else {}
+    return _queue_voice_event(name, payload)
+
+
+def _publish_voice_state(value: str) -> None:
+    global _last_voice_state
+    if value == _last_voice_state:
+        return
+    _last_voice_state = value
+    _queue_voice_event("voice_state", {"state": value})
+
+
+def poll_voice_state(path=None) -> None:
+    """Pick up a state written by another process (the voice bridge)."""
+    value = _read_voice_state_file(path)
+    if value:
+        _publish_voice_state(value)
+
+
+def _drain_voice_events() -> list:
+    with _VOICE_EVENTS_LOCK:
+        events = list(_VOICE_EVENTS)
+        _VOICE_EVENTS.clear()
     return events
 
 
@@ -4174,8 +4255,11 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
                 end = _time.time() + 3600
                 _next_beat = _time.time() + 15
                 while _time.time() < end:
+                    poll_voice_state()
                     for _event in _drain_open_surfaces():
                         _write_event('open_surface', _event)
+                    for _event in _drain_voice_events():
+                        _write_event(_event["name"], _event["payload"])
                     if _time.time() >= _next_beat:
                         _write_event('heartbeat', {'ts': datetime.now().astimezone().isoformat(timespec='seconds')})
                         _next_beat = _time.time() + 15
@@ -5163,6 +5247,34 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
         # M0a: non-interactive master_ai.handle() wrapper. It preserves the
         # v1 response shape while returning proposed actions for extension-side
         # confirmation; the backend never enters the TUI confirm_run path here.
+        # POST /api/voice-state — publish the Tahuti voice state read by the
+        # web app's small status chip. No command is executed.
+        if self.path == '/api/voice-state':
+            if not self._require_local_or_token():
+                return
+            try:
+                payload = json.loads(data or b'{}')
+                value = set_voice_state(payload.get('state'))
+                self._json({'ok': True, 'state': value}); return
+            except ValueError as e:
+                self._json({'ok': False, 'error': str(e)}, 400); return
+            except Exception as e:
+                self._json({'ok': False, 'error': str(e)}, 500); return
+
+        # POST /api/voice-event — publish a typed SSE event for the voice chip.
+        # Local process or shared token only; the event itself is inert text.
+        if self.path == '/api/voice-event':
+            if not self._require_local_or_token():
+                return
+            try:
+                payload = json.loads(data or b'{}')
+                event = publish_voice_event(payload.get('event'), payload.get('data'))
+                self._json({'ok': True, 'event': event}); return
+            except ValueError as e:
+                self._json({'ok': False, 'error': str(e)}, 400); return
+            except Exception as e:
+                self._json({'ok': False, 'error': str(e)}, 500); return
+
         # POST /api/open-surface — Tahuti's one-way "open this surface" event.
         # It never executes a command; it only queues an SSE event for the run
         # card. Surfaces and URLs are allow-listed so a caller cannot turn the
