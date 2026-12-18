@@ -317,6 +317,32 @@ def _skill_state_reply(state: Any, history: Any) -> Any:
     return f"Skill {getattr(state, 'skill_name', 'unknown')} paused: {reason}"
 
 
+def _installed_skill_names() -> list:
+    """Skill folders that can actually run (they have a recipe.py)."""
+    names = []
+    try:
+        base = Path.home() / ".master_ai_skills"
+        for entry in sorted(base.iterdir()):
+            if entry.is_dir() and (entry / "recipe.py").is_file():
+                names.append(entry.name)
+    except Exception:
+        pass
+    return names
+
+
+def _plain_skill_error(name: Any, exc: Exception) -> str:
+    """A skill failure in plain words, with no Python class names."""
+    label = str(name or "that skill")
+    if "no recipe.py" in str(exc):
+        have = _installed_skill_names()
+        listing = (" Installed skills: " + ", ".join(have) + ".") if have else ""
+        return (
+            f"The skill '{label}' is not installed on this computer.{listing} "
+            "Use one of those, or do the job another way."
+        )
+    return f"The skill '{label}' could not run: {exc}"
+
+
 def _run_skill_reply_from_reply(reply: Any, history: Any) -> Any:
     specs = _run_skill_specs_from_reply(reply)
     if not specs:
@@ -339,7 +365,7 @@ def _run_skill_reply_from_reply(reply: Any, history: Any) -> Any:
         return _skill_state_reply(state, history)
     except Exception as e:
         _ma().log(f"RUN_SKILL_ERROR: {type(e).__name__}: {e}")
-        return f"Skill dispatch failed: {type(e).__name__}: {e}"
+        return _plain_skill_error(spec.get("name"), e)
 
 
 def _resume_skill_reply_from_turn(user_text: Any, history: Any) -> Any:
