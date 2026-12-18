@@ -74,6 +74,7 @@ from prompt_toolkit.widgets import Box, Dialog, Frame, RadioList, TextArea
 from prompt_toolkit.widgets.base import Border
 
 import sensei_selection
+import subagent_status
 
 # Rounded corners on every frame and dialog: the one change that most separates
 # a polished terminal app from a boxy one.
