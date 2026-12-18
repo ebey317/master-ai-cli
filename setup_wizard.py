@@ -1,17 +1,18 @@
 """setup_wizard.py — interactive first-run setup for Master AI.
 
 On a fresh GitHub clone the user has no ~/.master_ai_keys, no local models, and
-no brand.sh splash. This wizard:
+no brand.sh splash. The first-run flow is plain and terminal-only:
 
   1. Shows a built-in ASCII splash / login header.
-  2. Offers a temporary GitHub Models assistant to talk them through config.
-  3. Collects local/cloud provider preferences and API keys.
-  4. Writes ~/.master_ai_keys (chmod 600).
-  5. Declares "GitHub AI disconnected" and exits setup.
+  2. Asks for a provider, then a hidden key (Enter skips it).
+  3. Picks a default model (local, an explicit cloud lane, or smart routing)
+     and writes ~/.master_ai_active_model.
+  4. Prints a three-line /help, /theme, /agents tour.
+  5. Writes ~/.master_ai_keys (chmod 600) and ~/.master_ai_setup_done.
 
-After setup, normal Master AI startup continues (permissions wizard, banner,
-interactive loop). The GitHub token used here is NOT retained for chat; it is
-only used during this one setup session.
+`master-ai --setup` keeps the optional GitHub Models assistant for users who
+want help talking through config. The GitHub token used there is NOT retained
+for chat; it is only used during that setup session.
 
 Env override:
     MCLI_SKIP_SETUP=1   — bypass the wizard entirely (useful for tests/CI).
@@ -31,6 +32,7 @@ from pathlib import Path
 KEYS_FILE = Path.home() / ".master_ai_keys"
 PERMS_FILE = Path.home() / ".master_ai_permissions_done"
 SETUP_DONE_FILE = Path.home() / ".master_ai_setup_done"
+MODEL_FILE = Path.home() / ".master_ai_active_model"
 
 GITHUB_MODELS_ENDPOINT = "https://models.inference.ai.azure.com/chat/completions"
 GITHUB_MODELS_DEFAULT_MODEL = "gpt-4o"
@@ -135,6 +137,8 @@ PROVIDERS = {
         "url": "https://build.nvidia.com",
     },
 }
+
+PROVIDER_ORDER = tuple(PROVIDERS)
 
 
 def _detect_provider(key: str) -> str | None:
@@ -259,17 +263,191 @@ def _ollama_present() -> bool:
     return shutil.which("ollama") is not None
 
 
-def _ollama_has_models() -> bool:
+def _ollama_models() -> list[str]:
+    """Return the model names Ollama reports locally, or [] if unavailable."""
     if not _ollama_present():
-        return False
+        return []
     try:
         import urllib.request
 
         with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=2) as r:
             data = json.loads(r.read())
-            return len(data.get("models", [])) > 0
+            return [
+                m.get("name", "")
+                for m in data.get("models", [])
+                if isinstance(m, dict) and m.get("name")
+            ]
     except Exception:
-        return False
+        return []
+
+
+def _ollama_has_models() -> bool:
+    return bool(_ollama_models())
+
+
+def _clear_screen() -> None:
+    """Clear the terminal on Windows and POSIX without shell-specific surprises."""
+    os.system("cls" if os.name == "nt" else "clear")
+
+
+def _read_secret(prompt: str) -> str:
+    """Read a hidden value. Never echoes it; callers must not print the result."""
+    return getpass.getpass(prompt).strip()
+
+
+def _choose_provider(keys: dict) -> str | None:
+    """Ask which provider the next pasted key belongs to. None means skip."""
+    _print(f"\n{C['bold']}Pick a provider{C['reset']} — the key you paste goes here.\n")
+    for i, pid in enumerate(PROVIDERS, 1):
+        label = PROVIDERS[pid]["label"]
+        print(f"  {i}. {pid:<12} {label}")
+    print("  0. Skip — I'll add a key later")
+    while True:
+        try:
+            raw = _input("Provider [1]: ").strip()
+        except (KeyboardInterrupt, EOFError):
+            return None
+        if not raw:
+            return PROVIDER_ORDER[0]
+        if raw.lower() in ("0", "skip", "s"):
+            return None
+        if raw.lower() in PROVIDERS:
+            return raw.lower()
+        if raw.isdigit() and 1 <= int(raw) <= len(PROVIDERS):
+            return PROVIDER_ORDER[int(raw) - 1]
+        _print(f"  ? Enter a number 1-{len(PROVIDERS)} or 0 to skip.")
+
+
+def _setup_provider_key(keys: dict, provider: str) -> dict:
+    """Prompt for one provider's key, hidden. A blank answer skips it."""
+    spec = PROVIDERS.get(provider)
+    if spec is None:
+        return keys
+    _print(f"\n{C['bold']}{spec['label']}{C['reset']}")
+    _print(f"{C['dim']}Get a key: {spec['url']}{C['reset']}")
+    _print(
+        f"{C['dim']}Paste it now — it stays hidden. Enter to skip this provider.{C['reset']}"
+    )
+    try:
+        key = _read_secret(f"  {provider} key (hidden, Enter to skip): ")
+    except (KeyboardInterrupt, EOFError):
+        _print(f"\n  {C['yellow']}Stopped setup.{C['reset']}")
+        return keys
+    if key:
+        keys[provider] = key
+        _print(f"  {C['green']}✓ Saved {provider} key (hidden){C['reset']}")
+    else:
+        _print(
+            f"  {C['dim']}Skipped {provider}; add it later with: master-ai --setup{C['reset']}"
+        )
+    return keys
+
+
+def _model_choices(keys: dict) -> list[tuple[str, str]]:
+    """Build a short, honest model menu from what is actually configured."""
+    choices: list[tuple[str, str]] = []
+    local_models = _ollama_models()
+    if local_models:
+        choices.append(
+            (local_models[0], f"LOCAL   · {local_models[0]} (on this machine)")
+        )
+
+    if keys.get("openrouter"):
+        choices.extend(
+            [
+                ("openrouter", "CLOUD  · OpenRouter free auto (tries 120B, then 550B)"),
+                ("nemotron", "CLOUD  · OpenRouter free · Nemotron 3 Super 120B"),
+                ("hermes-405b", "CLOUD  · OpenRouter free · Nemotron 3 Ultra 550B"),
+            ]
+        )
+    if keys.get("groq"):
+        choices.append(
+            ("groq::llama-3.3-70b-versatile", "CLOUD  · Groq free · Llama 3.3 70B")
+        )
+    if keys.get("nvidia"):
+        choices.append(("nvidia", "CLOUD  · NVIDIA NIM · Nemotron 3 Super 120B"))
+    if keys.get("opencode_go"):
+        choices.append(("opencode-go", "CLOUD  · OpenCode Go · kimi-k3"))
+
+    choices.append(("auto", "SMART  · Auto route — let Sensei pick the best lane"))
+    seen: set[str] = set()
+    unique: list[tuple[str, str]] = []
+    for value, label in choices:
+        if value not in seen:
+            seen.add(value)
+            unique.append((value, label))
+    return unique
+
+
+def _choose_model(keys: dict) -> str:
+    """Ask for the default model. Returns 'auto' for smart routing."""
+    choices = _model_choices(keys)
+    _print("\nPick a default model:")
+    for i, (_value, label) in enumerate(choices, 1):
+        print(f"  {i}. {label}")
+    print("  0. Auto route — let Sensei choose the best lane")
+    while True:
+        try:
+            raw = _input("Model [1]: ").strip()
+        except (KeyboardInterrupt, EOFError):
+            return "auto"
+        if raw.lower() in ("0", "auto", "smart"):
+            return "auto"
+        if raw.isdigit() and 1 <= int(raw) <= len(choices):
+            return choices[int(raw) - 1][0]
+        _print(f"  ? Enter a number 1-{len(choices)} or 0 for auto.")
+
+
+def _write_model(model: str) -> None:
+    """Persist the default model. Empty means smart routing, matching master_ai."""
+    value = (
+        "" if model.strip().lower() in ("auto", "smart", "default") else model.strip()
+    )
+    try:
+        MODEL_FILE.write_text(value + ("\n" if value else ""))
+        os.chmod(MODEL_FILE, 0o600)
+    except OSError as e:
+        _print(
+            f"  {C['red']}✗ Could not save default model to {MODEL_FILE}: {e}{C['reset']}"
+        )
+        raise
+
+
+def _show_tour() -> None:
+    """The three first commands a new user should try after setup."""
+    _print(f"\n{C['bold']}Three lines to try:{C['reset']}")
+    _print("  /help    — overview, shortcuts, and every command")
+    _print("  /theme   — change the look")
+    _print("  /agents  — see what sub-agents are doing")
+
+
+def _run_plain_setup() -> dict:
+    """Plain terminal setup: provider -> hidden key -> default model -> tour."""
+    _print(f"\n{C['bold']}Plain first-run setup{C['reset']}")
+    _print("Pick a provider, paste or skip a key, choose a default model.")
+    keys = _load_keys()
+
+    provider = _choose_provider(keys)
+    if provider is not None:
+        keys = _setup_provider_key(keys, provider)
+
+    if not bool(keys) and not _ollama_has_models():
+        _print(
+            f"\n{C['yellow']}No model lane yet. You can add one later with: "
+            f"master-ai --setup{C['reset']}"
+        )
+        return keys
+
+    model = _choose_model(keys)
+    _write_model(model)
+    _write_keys(keys)
+    _print(
+        f"  {C['green']}✓ Default model: {C['bold']}"
+        f"{'smart routing' if model.lower() in ('auto', 'smart') else model}{C['reset']}"
+    )
+    _show_tour()
+    SETUP_DONE_FILE.touch()
+    return keys
 
 
 def _github_models_chat(messages: list[dict], token: str) -> str | None:
@@ -544,73 +722,43 @@ def _run_manual_setup() -> dict:
 
 
 def first_run_needed() -> bool:
-    """True when neither setup nor permissions have run and no keys exist."""
+    """True until both keys and a default model exist.
+
+    A missing model file means the user never picked a default; a missing
+    keys file means there is no lane. Either one is enough to run setup.
+    """
     if os.environ.get("MCLI_SKIP_SETUP") in ("1", "true", "yes"):
         return False
-    if SETUP_DONE_FILE.exists() or PERMS_FILE.exists():
-        return False
-    if KEYS_FILE.exists():
-        return False
-    return True
+    return not (KEYS_FILE.exists() and MODEL_FILE.exists())
 
 
 def run_setup_if_first_run() -> None:
-    """Entry point called by master_ai.py main()."""
+    """Entry point called by the startup gate before the lane check."""
     if not first_run_needed():
         return
 
-    os.system("clear")
+    _clear_screen()
     _print(SPLASH)
     _print(
-        f"{C['bold']}Welcome. This appears to be your first run from a fresh clone.{C['reset']}\n"
+        f"{C['bold']}Welcome. Let's get you configured in under two minutes.{C['reset']}\n"
     )
 
-    if not _yes_no("Run interactive setup? (Recommended)", default_no=False):
-        _print(
-            f"{C['yellow']}Skipping setup. You can run it later with: master-ai --setup{C['reset']}\n"
-        )
-        SETUP_DONE_FILE.touch()
-        return
-
-    token = os.environ.get("GITHUB_TOKEN", "").strip()
-    if not token:
-        _print(
-            f"\n{C['bold']}GitHub Models setup assistant uses a GitHub token.{C['reset']}"
-        )
-        _print(
-            f"{C['dim']}Create one at https://github.com/settings/tokens with 'read:packages' and models access.{C['reset']}"
-        )
-        _print(
-            f"{C['dim']}The token is hidden when typed and is only used during this setup session.{C['reset']}"
-        )
-        try:
-            token = getpass.getpass("Paste GitHub token (hidden): ").strip()
-        except (KeyboardInterrupt, EOFError):
-            _print(
-                f"\n{C['yellow']}Skipped GitHub token. Switching to manual setup.{C['reset']}"
-            )
-            token = ""
-
-    if token:
-        keys = _interactive_github_setup(token)
-    else:
-        _print(
-            f"{C['yellow']}No GitHub token provided. Switching to manual setup.{C['reset']}"
-        )
-        keys = _run_manual_setup()
+    keys = _run_plain_setup()
 
     # Reload globals in master_ai if it has already imported
     try:
         import master_ai
 
-        master_ai.KEYS = keys
+        master_ai.KEYS = _load_keys()
+        # Pick up the model we just wrote; master_ai reads that file at import.
+        master_ai._load_active_from_gate()
     except Exception:
         pass
 
 
 def run_setup_explicit() -> None:
     """Entry point for `master-ai --setup`."""
-    os.system("clear")
+    _clear_screen()
     _print(SPLASH)
     _print(f"{C['bold']}  Re-running setup wizard.{C['reset']}\n")
 
@@ -647,8 +795,10 @@ def _print_usage() -> None:
     """Usage text for direct script invocation."""
     print("setup_wizard.py — interactive first-run setup for Master AI.")
     print("Normally launched with:  master-ai --setup")
-    print("Collects API keys, optional Telegram bot token, and operator profile.")
-    print("Writes ~/.master_ai_keys (mode 0600) and ~/.master_ai_profile.json.")
+    print("First run picks a provider, a hidden key, and a default model, then")
+    print("shows the /help, /theme, and /agents tour.")
+    print("Collects hidden API keys, an optional Telegram token, and operator profile.")
+    print("Writes ~/.master_ai_keys (mode 0600) and ~/.master_ai_active_model.")
     print("Env override: MCLI_SKIP_SETUP=1 bypasses the wizard entirely.")
 
 

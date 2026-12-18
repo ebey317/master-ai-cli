@@ -132,20 +132,52 @@ def _run_bash_prompt() -> bool:
         return False
 
 
+def _run_setup_wizard() -> bool:
+    """Run the plain first-run flow when there is no usable lane.
+
+    Returns True when the wizard ran (even if it ended with no lane), False
+    when it could not be imported or crashed. The gate only falls back to the
+    old bash key prompt when setup never ran.
+    """
+    try:
+        import setup_wizard
+    except Exception as e:
+        print(f"  setup wizard unavailable: {e}")
+        return False
+    try:
+        setup_wizard.run_setup_if_first_run()
+        return True
+    except Exception as e:
+        print(f"  setup wizard error: {e}")
+        return False
+
+
+def _first_run_pending() -> bool:
+    """True when keys or a default model are missing, even if a lane is up."""
+    try:
+        import setup_wizard
+    except Exception:
+        return False
+    try:
+        return setup_wizard.first_run_needed()
+    except Exception:
+        return False
+
+
 def ensure_ready() -> None:
     """Block until a usable lane exists; exit(1) otherwise.
 
-    Flow: check -> if not ready, show banner + run bash prompt -> re-check
-    once. If the user walks away without entering anything, exit with
-    instructions instead of starting a dead session.
+    Flow: check -> if a lane exists but setup is incomplete, run the plain
+    first-run wizard to pick a model -> re-check. If setup never ran, fall
+    back to the old bash key prompt. If setup completed but still has no
+    lane, exit with instructions instead of starting a dead session.
     """
     state = check_ready()
-    if state["ready"]:
+    pending = _first_run_pending() if state["ready"] else True
+    if state["ready"] and not pending:
         return
 
-    _print_banner(state)
-    _run_bash_prompt()
-
+    ran_wizard = _run_setup_wizard() if pending else False
     state = check_ready()
     if state["ready"]:
         print(
@@ -153,6 +185,17 @@ def ensure_ready() -> None:
             + ", ".join(k for k, v in state["lanes"].items() if v)
         )
         return
+
+    if not ran_wizard:
+        _print_banner(state)
+        _run_bash_prompt()
+        state = check_ready()
+        if state["ready"]:
+            print(
+                "\n  \033[32m✓ Ready.\033[0m Lanes detected: "
+                + ", ".join(k for k, v in state["lanes"].items() if v)
+            )
+            return
 
     print(
         "\n  \033[31m✗ Master AI cannot start without an API key or local Ollama.\033[0m"
