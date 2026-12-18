@@ -5821,9 +5821,20 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
     def log_message(self, fmt, *args):
         pass
 
+def _bind_host(env=None):
+    """Address the server listens on: this machine only, unless told otherwise.
+
+    The web app fork is the one front door; this port is its private backend, so
+    nothing on the network (Tailscale included) should be able to reach it.
+    MASTER_AI_BIND=0.0.0.0 restores the old open behaviour on purpose.
+    """
+    env = os.environ if env is None else env
+    return (env.get('MASTER_AI_BIND') or '127.0.0.1').strip() or '127.0.0.1'
+
+
 if __name__ == '__main__':
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8080
     _prof = _active_profile()
     _prof_tag = f"  |  Profile: {_prof}" if _prof else ""
     print(f"🚀 Master AI server on :{port}  |  STT: Whisper  |  Sessions: {_chats_dir()}{_prof_tag}")
-    ThreadingHTTPServer(('0.0.0.0', port), Handler).serve_forever()
+    ThreadingHTTPServer((_bind_host(), port), Handler).serve_forever()
