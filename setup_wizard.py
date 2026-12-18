@@ -202,6 +202,9 @@ def _write_keys(keys: dict) -> None:
     would orphan it from every other consumer (CLAF, keychain.sh)."""
     try:
         target = KEYS_FILE.resolve() if KEYS_FILE.is_symlink() else KEYS_FILE
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists():
+            target.write_text("")
         existing_text = target.read_text() if target.exists() else ""
         is_kv = bool(existing_text.strip()) and not existing_text.lstrip().startswith(
             "{"

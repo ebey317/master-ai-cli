@@ -2,8 +2,27 @@
 
 from __future__ import annotations
 
+import importlib.util
+import sys
+from pathlib import Path
+
 import cli_theme
 from cli_theme import CLI_THEMES, load_cli_theme, save_cli_theme
+
+
+def _load_root(name: str, filename: str):
+    """Load a repo-root module by path so ~/scripts can't shadow it."""
+    path = Path(__file__).resolve().parent / filename
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _load_sensei_tui():
+    return _load_root("_sensei_tui_under_test", "sensei_tui.py").SenseiApp
 
 
 def test_web_skin_palettes_match_the_web_app():
@@ -43,19 +62,19 @@ def test_theme_roundtrip_and_fallback(tmp_path, monkeypatch):
 
 
 def test_theme_is_registered():
-    from command_registry import COMMANDS
+    registry = _load_root("_command_registry_under_test", "command_registry.py")
 
     assert (
         "theme",
         "switch CLI skin: master-ai/charizard/poseidon/mono",
         False,
         "settings",
-    ) in COMMANDS
+    ) in registry.COMMANDS
 
 
 def test_sensei_app_set_theme_repaints_with_skin(tmp_path, monkeypatch):
     monkeypatch.setattr(cli_theme, "THEME_FILE", tmp_path / "theme")
-    from sensei_tui import SenseiApp
+    SenseiApp = _load_sensei_tui()
 
     app = SenseiApp()
     assert app.set_theme("charizard") is True
@@ -74,7 +93,7 @@ def test_sensei_app_set_theme_repaints_with_skin(tmp_path, monkeypatch):
 
 def test_theme_command_persists_and_repaints(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli_theme, "THEME_FILE", tmp_path / "theme")
-    import master_ai
+    master_ai = _load_root("_master_ai_under_test", "master_ai.py")
 
     class FakeApp:
         def __init__(self) -> None:

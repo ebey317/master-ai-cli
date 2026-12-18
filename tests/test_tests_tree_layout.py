@@ -43,6 +43,12 @@ KNOWN_UNMAPPED = {
     "test_overlay_drag.py",
     "test_skill_module_reload.py",
     "test_tahuti_open_surface.py",
+    # Loose multi-module test files from before the mapper existed.
+    "test_sensei_mouse_select.py",  # UI selection module plus helper tests
+    "test_stt_bind_host.py",  # bind-host helper tests
+    "test_task_list_context.py",  # task-list helper tests
+    "test_provider_self_setup.py",  # provider setup helpers
+    "test_plain_skill_errors.py",  # plain-skill error helpers
 }
 
 # Subdirectories under tests/ that are allowed (not name-mapped to a module).

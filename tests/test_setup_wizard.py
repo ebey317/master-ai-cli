@@ -1,5 +1,6 @@
 """Tests for setup/uninstall/install CLI help paths."""
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -8,13 +9,34 @@ from pathlib import Path
 
 import pytest
 
-import gate
-import setup_wizard as sw
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load_root(name: str, filename: str):
+    """Load a repo-root module by path so ~/scripts can't shadow it."""
+    path = REPO_ROOT / filename
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+gate = _load_root("gate", "gate.py")
+
+# Import the repo-root wizard by path. `~/scripts/setup_wizard.py` is a
+# symlink to the CLI checkout and must not shadow this module.
+_SPEC = importlib.util.spec_from_file_location(
+    "setup_wizard", REPO_ROOT / "setup_wizard.py"
+)
+sw = importlib.util.module_from_spec(_SPEC)
+sys.modules["setup_wizard"] = sw
+_SPEC.loader.exec_module(sw)
 
 # Built from two parts so the repo secret scanner does not flag a fake key.
 FAKE_DEEPSEEK_KEY = "sk-" + "abcdefghijklmnopqrstuvwxyz1234567890"
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
 SETUP_WIZARD = REPO_ROOT / "setup_wizard.py"
 UNINSTALL_WIZARD = REPO_ROOT / "uninstall_wizard.py"
 INSTALL_SH = REPO_ROOT / "install.sh"
