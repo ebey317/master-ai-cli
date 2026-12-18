@@ -8,6 +8,9 @@ from pathlib import Path
 
 import pytest
 
+import gate
+import setup_wizard as sw
+
 # Built from two parts so the repo secret scanner does not flag a fake key.
 FAKE_DEEPSEEK_KEY = "sk-" + "abcdefghijklmnopqrstuvwxyz1234567890"
 
@@ -131,6 +134,246 @@ def test_install_sh_key_helper_detects_provider_from_prefix(tmp_path):
     assert data["cerebras"] == "csk-abcdefghijklmnopqrstuvwxyz1234567890"
     assert data["fireworks"] == "fw_abcdefghijklmnopqrstuvwxyz1234567890"
     assert data["deepseek"] == FAKE_DEEPSEEK_KEY
+
+
+def test_first_run_flow_writes_hidden_key_model_and_tour(tmp_path, monkeypatch, capsys):
+    """Plain setup writes a hidden key, a default model, and the three-line tour."""
+    monkeypatch.setattr(sw, "KEYS_FILE", tmp_path / ".master_ai_keys")
+    monkeypatch.setattr(sw, "MODEL_FILE", tmp_path / ".master_ai_active_model")
+    monkeypatch.setattr(sw, "SETUP_DONE_FILE", tmp_path / ".master_ai_setup_done")
+    key = "test-openrouter-key"
+    monkeypatch.setattr(sw, "_choose_provider", lambda keys: "openrouter")
+    monkeypatch.setattr(sw, "_read_secret", lambda prompt: key)
+    monkeypatch.setattr(sw, "_ollama_models", lambda: [])
+    monkeypatch.setattr(sw, "_choose_model", lambda keys: "openrouter")
+
+    saved = sw._run_plain_setup()
+
+    assert saved["openrouter"] == key
+    assert json.loads(sw.KEYS_FILE.read_text())["openrouter"] == key
+    assert sw.MODEL_FILE.read_text().strip() == "openrouter"
+    assert sw.SETUP_DONE_FILE.exists()
+
+    out = capsys.readouterr().out
+    assert "/help" in out
+    assert "/theme" in out
+    assert "/agents" in out
+    assert key not in out
+
+
+def test_plain_setup_without_lane_does_not_mark_done(tmp_path, monkeypatch, capsys):
+    """No key and no local model means setup is not marked complete."""
+    monkeypatch.setattr(sw, "KEYS_FILE", tmp_path / ".master_ai_keys")
+    monkeypatch.setattr(sw, "MODEL_FILE", tmp_path / ".master_ai_active_model")
+    monkeypatch.setattr(sw, "SETUP_DONE_FILE", tmp_path / ".master_ai_setup_done")
+    monkeypatch.setattr(sw, "_choose_provider", lambda keys: None)
+    monkeypatch.setattr(sw, "_ollama_models", lambda: [])
+
+    saved = sw._run_plain_setup()
+
+    assert saved == {}
+    assert not sw.KEYS_FILE.exists()
+    assert not sw.MODEL_FILE.exists()
+    assert not sw.SETUP_DONE_FILE.exists()
+    assert "No model lane" in capsys.readouterr().out
+
+
+def test_first_run_needed_until_keys_and_model_exist(tmp_path, monkeypatch):
+    """Setup runs when either keys or the default model is missing."""
+    monkeypatch.setattr(sw, "KEYS_FILE", tmp_path / ".master_ai_keys")
+    monkeypatch.setattr(sw, "MODEL_FILE", tmp_path / ".master_ai_active_model")
+    monkeypatch.setattr(sw, "SETUP_DONE_FILE", tmp_path / ".master_ai_setup_done")
+    assert sw.first_run_needed() is True
+
+    sw.KEYS_FILE.write_text("{}\n")
+    assert sw.first_run_needed() is True
+
+    sw.MODEL_FILE.write_text("openrouter\n")
+    assert sw.first_run_needed() is False
+
+    sw.MODEL_FILE.unlink()
+    assert sw.first_run_needed() is True
+
+    monkeypatch.setenv("MCLI_SKIP_SETUP", "1")
+    assert sw.first_run_needed() is False
+
+
+def test_clear_screen_uses_cls_on_windows_and_clear_elsewhere(monkeypatch):
+    """The clear command must not assume a POSIX shell."""
+    calls = []
+    monkeypatch.setattr(sw.os, "system", lambda cmd: calls.append(cmd) or 0)
+
+    monkeypatch.setattr(sw.os, "name", "nt")
+    sw._clear_screen()
+    assert calls[-1] == "cls"
+
+    monkeypatch.setattr(sw.os, "name", "posix")
+    sw._clear_screen()
+    assert calls[-1] == "clear"
+
+
+def test_read_secret_uses_getpass_not_echoing_input(monkeypatch):
+    """Key entry goes through getpass, not ordinary input."""
+    prompts = []
+
+    def fake_getpass(prompt):
+        prompts.append(prompt)
+        return "hidden-value"
+
+    monkeypatch.setattr(sw.getpass, "getpass", fake_getpass)
+    assert sw._read_secret("Paste key: ") == "hidden-value"
+    assert prompts == ["Paste key: "]
+
+
+def test_gate_runs_setup_wizard_before_bash_prompt(monkeypatch):
+    """The gate reaches the wizard first and skips bash when it fixes the lane."""
+    calls = {"wizard": 0, "bash": 0}
+    ready = {"value": False}
+
+    def check_ready():
+        if calls["wizard"]:
+            ready["value"] = True
+        return {
+            "ready": ready["value"],
+            "lanes": {"openrouter": ready["value"]},
+            "problems": [],
+            "keys_file": "keys",
+        }
+
+    monkeypatch.setattr(gate, "check_ready", check_ready)
+    monkeypatch.setattr(
+        gate,
+        "_run_setup_wizard",
+        lambda: calls.__setitem__("wizard", calls["wizard"] + 1) or True,
+    )
+    monkeypatch.setattr(
+        gate,
+        "_run_bash_prompt",
+        lambda: calls.__setitem__("bash", calls["bash"] + 1) or False,
+    )
+    monkeypatch.setattr(gate, "_print_banner", lambda state: None)
+
+    gate.ensure_ready()
+
+    assert calls["wizard"] == 1
+    assert calls["bash"] == 0
+
+
+def test_gate_exits_when_setup_leaves_no_lane(monkeypatch):
+    """A completed-but-lane-less setup exits instead of starting dead."""
+    monkeypatch.setattr(
+        gate,
+        "check_ready",
+        lambda: {
+            "ready": False,
+            "lanes": {},
+            "problems": ["none"],
+            "keys_file": "keys",
+        },
+    )
+    monkeypatch.setattr(gate, "_run_setup_wizard", lambda: True)
+    monkeypatch.setattr(gate, "_run_bash_prompt", lambda: False)
+    monkeypatch.setattr(gate, "_print_banner", lambda state: None)
+
+    with pytest.raises(SystemExit) as exc:
+        gate.ensure_ready()
+    assert exc.value.code == 1
+
+
+def test_gate_falls_back_to_bash_when_wizard_missing(monkeypatch):
+    """Without a wizard the old bash key prompt remains the fallback."""
+    calls = {"wizard": 0, "bash": 0}
+    ready = {"value": False}
+
+    def check_ready():
+        if calls["bash"]:
+            ready["value"] = True
+        return {
+            "ready": ready["value"],
+            "lanes": {"openrouter": ready["value"]},
+            "problems": [],
+            "keys_file": "keys",
+        }
+
+    monkeypatch.setattr(gate, "check_ready", check_ready)
+    monkeypatch.setattr(
+        gate,
+        "_run_setup_wizard",
+        lambda: calls.__setitem__("wizard", calls["wizard"] + 1) or False,
+    )
+    monkeypatch.setattr(
+        gate,
+        "_run_bash_prompt",
+        lambda: calls.__setitem__("bash", calls["bash"] + 1) or True,
+    )
+    monkeypatch.setattr(gate, "_print_banner", lambda state: None)
+
+    gate.ensure_ready()
+
+    assert calls["wizard"] == 1
+    assert calls["bash"] == 1
+
+
+def test_gate_picks_model_when_ready_but_setup_pending(monkeypatch):
+    """A lane alone is not enough when keys or the default model are missing."""
+    calls = {"wizard": 0, "bash": 0}
+
+    def check_ready():
+        return {
+            "ready": True,
+            "lanes": {"openrouter": True},
+            "problems": [],
+            "keys_file": "keys",
+        }
+
+    monkeypatch.setattr(gate, "check_ready", check_ready)
+    monkeypatch.setattr(gate, "_first_run_pending", lambda: True)
+    monkeypatch.setattr(
+        gate,
+        "_run_setup_wizard",
+        lambda: calls.__setitem__("wizard", calls["wizard"] + 1) or True,
+    )
+    monkeypatch.setattr(
+        gate,
+        "_run_bash_prompt",
+        lambda: calls.__setitem__("bash", calls["bash"] + 1) or False,
+    )
+
+    gate.ensure_ready()
+
+    assert calls["wizard"] == 1
+    assert calls["bash"] == 0
+
+
+def test_gate_skips_wizard_when_ready_and_complete(monkeypatch):
+    """Complete setup must not nag on every startup."""
+    calls = {"wizard": 0, "bash": 0}
+    monkeypatch.setattr(
+        gate,
+        "check_ready",
+        lambda: {
+            "ready": True,
+            "lanes": {"openrouter": True},
+            "problems": [],
+            "keys_file": "keys",
+        },
+    )
+    monkeypatch.setattr(gate, "_first_run_pending", lambda: False)
+    monkeypatch.setattr(
+        gate,
+        "_run_setup_wizard",
+        lambda: calls.__setitem__("wizard", calls["wizard"] + 1) or True,
+    )
+    monkeypatch.setattr(
+        gate,
+        "_run_bash_prompt",
+        lambda: calls.__setitem__("bash", calls["bash"] + 1) or False,
+    )
+
+    gate.ensure_ready()
+
+    assert calls["wizard"] == 0
+    assert calls["bash"] == 0
 
 
 if __name__ == "__main__":
