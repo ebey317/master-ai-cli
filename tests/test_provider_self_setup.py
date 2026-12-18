@@ -244,3 +244,43 @@ def test_find_my_keys_leaves_natively_handled_providers_alone(home, monkeypatch)
     result = pr.configure_from_text("find my keys")
     assert "openrouter" not in result["configured"]
     assert pr.get_provider_record("openrouter") is None
+
+
+def test_find_my_keys_registers_the_paygo_lane_when_both_keys_exist(home):
+    tmp, link, target = home
+    os.chmod(target, 0o600)
+    target.write_text(
+        target.read_text() + "MIMO_API_KEY=" + FAKE_KEY + "\n", encoding="utf-8"
+    )
+    os.chmod(target, 0o400)
+    result = pr.configure_from_text("go find my keys")
+    assert "mimo" in result["configured"]
+    assert "mimo-paygo" in result["configured"]
+    assert pr.get_provider_record("mimo")["key_name"] == "MIMO_TOKENPLAN_API_KEY"
+    assert pr.get_provider_record("mimo-paygo")["key_name"] == "MIMO_API_KEY"
+
+
+def test_token_plan_setup_mentions_coding_tools_only(home):
+    result = pr.configure_from_text("configure my MiMo key")
+    assert "Token Plan keys are for coding tools only" in result["message"]
+
+
+def test_refresh_all_is_detected_and_refreshes_registered_providers(home):
+    tmp, link, target = home
+    pr.configure_from_text("configure my MiMo key")
+    assert pr.looks_like_refresh_request("refresh providers")
+    assert not pr.looks_like_setup_request("refresh providers")
+    result = pr.refresh_all_providers()
+    assert result["status"] == "ok"
+    assert "mimo" in result["providers"]
+    assert pr.get_provider_record("mimo")["status"] == "ok"
+
+
+def test_refresh_reply_never_shows_a_key(home):
+    import master_ai as ma
+
+    pr.configure_from_text("configure my MiMo key")
+    reply = ma._try_provider_refresh("refresh providers")
+    assert reply
+    for secret in (PLAN_KEY, VENICE_KEY, FAKE_KEY):
+        assert secret not in reply

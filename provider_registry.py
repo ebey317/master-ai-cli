@@ -761,6 +761,8 @@ def configure_provider(
         message += "."
     elif status == "no_balance":
         message = f"{record['display_name']}: key saved. " + message
+    if key_name.startswith("MIMO_TOKENPLAN_API_KEY"):
+        message += " Token Plan keys are for coding tools only."
     return {
         "status": status,
         "provider": canonical,
@@ -875,6 +877,64 @@ def refresh_provider(
             "message": f"Registry write failed: {type(e).__name__}",
         }
     return {"status": record["status"], "provider": canonical, "message": message}
+
+
+_REFRESH_RE = re.compile(
+    r"(?i)\b(refresh|update)\b.{0,60}\b(providers?|model\s+list|models?)\b"
+)
+
+
+def looks_like_refresh_request(text: str) -> bool:
+    """True when the person asks to refresh registered provider/model lists."""
+    return bool(_REFRESH_RE.search(text or ""))
+
+
+def refresh_all_providers(
+    keychain: str | Path | None = None,
+    registry: str | Path | None = None,
+    timeout: float = 10.0,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Refresh every registered provider's model list and return a summary."""
+    path = Path(registry or registry_path() or "")
+    records = load_providers(path)
+    if not records:
+        return {
+            "status": "nothing_new",
+            "message": "No providers are registered yet. Say 'configure my "
+            "<provider> key' and I'll add one.",
+        }
+    results = [
+        refresh_provider(
+            str(record.get("name") or ""),
+            keychain=keychain,
+            registry=path,
+            timeout=timeout,
+            env=env,
+        )
+        for record in records
+        if record.get("name")
+    ]
+    failed = [r for r in results if r.get("status") not in ("ok", "no_balance")]
+    if not failed:
+        status = "ok"
+        message = (
+            "Refreshed "
+            + str(len(results))
+            + " provider(s): "
+            + "; ".join(f"{r.get('provider')}: {r.get('message')}" for r in results)
+            + "."
+        )
+    else:
+        status = "partial"
+        message = "Refresh finished with problems: " + "; ".join(
+            f"{r.get('provider')}: {r.get('message')}" for r in failed
+        )
+    return {
+        "status": status,
+        "providers": [r.get("provider") for r in results],
+        "message": message,
+    }
 
 
 def picker_models(
@@ -1008,10 +1068,22 @@ def configure_discovered(
     key_path = _read_keychain_real(Path(keychain or keychain_path() or ""))
     registry_file = Path(registry or registry_path() or "")
     done: list[dict[str, Any]] = []
+    plan_key = _keychain_key("MIMO_TOKENPLAN_API_KEY", key_path)
+    paygo_key = _keychain_key("MIMO_API_KEY", key_path)
     for name, entry in PROVIDER_TABLE.items():
-        if name == "mimo-paygo" or name in NATIVE_PROVIDERS:
-            continue  # paygo shares the MiMo record; native ones keep their own picker
-        names = [entry.get("key_env")] + (["MIMO_API_KEY"] if name == "mimo" else [])
+        if name in NATIVE_PROVIDERS:
+            continue
+        if name == "mimo-paygo":
+            # Register the pay-as-you-go lane as its own provider when both
+            # MiMo keys are present. With only the pay-as-you-go key, the
+            # "mimo" record below uses that key and covers the single lane.
+            if not (paygo_key and plan_key):
+                continue
+            names = [entry.get("key_env")]
+        else:
+            names = [entry.get("key_env")] + (
+                ["MIMO_API_KEY"] if name == "mimo" else []
+            )
         if not any(n and _keychain_key(n, key_path) for n in names):
             continue
         if get_provider_record(name, registry_file):

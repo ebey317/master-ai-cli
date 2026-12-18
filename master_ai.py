@@ -7794,6 +7794,9 @@ def _try_provider_setup_intent(user_text: str) -> Any:
     reply never contains a key value.
     """
     try:
+        refresh_reply = _try_provider_refresh(user_text)
+        if refresh_reply is not None:
+            return refresh_reply
         if not provider_registry.looks_like_setup_request(user_text):
             return None
         result = configure_provider_from_text(user_text)
@@ -10961,6 +10964,43 @@ def _reload_key_cache() -> None:
         KEYS.update(load_keys())
     except Exception:
         pass
+
+
+def _try_provider_refresh(user_text: str) -> str | None:
+    """Handle 'refresh providers' before the model, so it never sends a key."""
+    if not provider_registry.looks_like_refresh_request(user_text):
+        return None
+    try:
+        result = provider_registry.refresh_all_providers()
+    except Exception as e:
+        log(f"PROVIDER_REFRESH_ERROR: {type(e).__name__}")
+        return "I couldn't refresh the provider lists. Nothing was changed."
+    return secret_redact.redact_secrets(
+        result.get("message") or "I refreshed the provider lists."
+    )
+
+
+_PROVIDER_REFRESH_LOOP: threading.Thread | None = None
+
+
+def _start_provider_refresh_loop() -> None:
+    """Refresh registered model lists every 30 minutes in the background."""
+    global _PROVIDER_REFRESH_LOOP
+    if _PROVIDER_REFRESH_LOOP is not None:
+        return
+
+    def _loop() -> None:
+        while True:
+            time.sleep(1800)
+            try:
+                provider_registry.refresh_all_providers()
+            except Exception as e:
+                log(f"PROVIDER_REFRESH_LOOP_ERROR: {type(e).__name__}")
+
+    _PROVIDER_REFRESH_LOOP = threading.Thread(
+        target=_loop, name="provider-refresh", daemon=True
+    )
+    _PROVIDER_REFRESH_LOOP.start()
 
 
 def configure_provider(
@@ -20484,6 +20524,12 @@ def main() -> None:
         raise
     except Exception as e:
         log(f"STARTUP_GATE_ERROR: {e}")
+
+    # Refresh registered provider/model lists on a timer in interactive mode;
+    # headless runs leave it off so a test or bench run never makes background
+    # provider calls.
+    if "--headless" not in sys.argv:
+        _start_provider_refresh_loop()
 
     # First-run setup wizard — only if no keys, no setup done, no permissions done
     try:
