@@ -152,6 +152,7 @@ COMMANDS = [
     ("tf search", "web search via TinyFish", True, "tools"),
     ("tf status", "TinyFish lane status — key, quotas", False, "tools"),
     ("tinyfish", "TinyFish web tools", False, "tools"),
+    ("theme", "switch CLI skin: master-ai/charizard/poseidon/mono", False, "settings"),
     ("tips", "show practical command tips", False, "general"),
     ("top", "jump to oldest chat", False, "nav"),
     ("tour", "open walkthrough", False, "general"),

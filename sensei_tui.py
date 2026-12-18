@@ -3,7 +3,7 @@
 Stationary bottom "input station":
   ┌─ ✏ label ──────────────────────────────┐
   │ 🥷  cursor lives here, text wraps      │
-  │ /help · /model · /mode plan · /chats   │  (blue legend)
+  │ /help · /model · /mode plan · /theme   │  (blue legend)
   │ 💭 rotating tip while idle             │
   └─────────────────────────────────────────┘
 
@@ -73,8 +73,7 @@ from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import Box, Dialog, Frame, RadioList, TextArea
 from prompt_toolkit.widgets.base import Border
 
-import sensei_selection
-import subagent_status
+from cli_theme import CLI_THEMES, load_cli_theme, save_cli_theme
 
 # Rounded corners on every frame and dialog: the one change that most separates
 # a polished terminal app from a boxy one.
@@ -307,6 +306,7 @@ LEGEND_WORDS = [
     "/help",
     "/model",
     "/mode plan",
+    "/theme",
     "/chats",
     "/tts",
     "/slash",
@@ -335,6 +335,7 @@ _IDLE_TIPS_RAW = [
     "'/refresh' soft-reloads the engine; '/kick' forces a supervisor respawn",
     "'/e' edits this thread's label",
     "'/model' switches the active AI model",
+    "'/theme charizard' switches the CLI skin — master-ai/charizard/poseidon/mono",
     "'/tts on' speaks replies out loud (Piper voice)",
     "'/remember: <fact>' saves a fact across all sessions",
     "'/' alone opens the slash palette — one prefix for everything",
@@ -766,13 +767,6 @@ class SenseiApp:
         # scroll the conversation; when input is focused, Up/Down still walk
         # input history so users can recall/edit prior messages.
         self._chat_focused = False
-        # Mouse selection (drag / double-click word / triple-click line).
-        self._sel_anchor = None
-        self._sel_cursor = None
-        self._sel_dragging = False
-        self._sel_clicks = (0.0, None, 0)  # (time, position, count)
-        self._sel_notice = ("", 0.0)
-        self._output_render_text = ""
         self._output_control = SafeFormattedTextControl(
             text=self._render_output,
             focusable=True,
@@ -867,7 +861,10 @@ class SenseiApp:
         # _scroll_up/_scroll_down overrides above still fire. Returning
         # None here unconditionally was swallowing wheel events outright.
         def _chat_mouse_handler(mouse_event):
-            return self._chat_mouse(mouse_event)
+            if mouse_event.event_type == MouseEventType.MOUSE_UP:
+                self._focus_chat()
+                return None
+            return NotImplemented
 
         self._output_control.mouse_handler = _chat_mouse_handler
 
@@ -969,16 +966,9 @@ class SenseiApp:
         self._picker_visible = False
         self._picker_radio = None  # currently-shown RadioList
         self._picker_on_select = None  # callback(value) fired on Enter
-        # Float-over settings menus (settings_menu.SettingsMenu): rows you
-        # change with LEFT/RIGHT. Shares the picker's float container.
-        self._menu = None
-        self._menu_visible = False
-        self._menu_factories: dict[
-            str, Any
-        ] = {}  # name -> callable returning a SettingsMenu
         self._picker_container = ConditionalContainer(
             Window(width=0, height=0),
-            filter=Condition(lambda: self._picker_visible or self._menu_visible),
+            filter=Condition(lambda: self._picker_visible),
         )
 
         root = FloatContainer(
@@ -1006,6 +996,7 @@ class SenseiApp:
         # all visually signal the current mode at a glance. Default
         # 'plan' at startup — chat-only brainstorm mode, no execution.
         self._mode = "plan"
+        self._theme = load_cli_theme()
         self._app = Application(
             layout=Layout(root, focused_element=self._input),
             key_bindings=self._build_keys(),
@@ -1050,16 +1041,22 @@ class SenseiApp:
     }
 
     def _build_style(self, mode: str) -> Style:
-        accent = self._MODE_ACCENT.get(mode, "#2266cc")
-        # Chrome follows the mode accent — frame borders, header, and
-        # label all shift color when the mode changes. Plan=muted red,
-        # Review=amber, Auto=green. The stoplight signal spans the full
-        # chrome so the mode is visible at a glance, not just in status.
+        theme = self._theme
+        accent = theme.accent
+        mode_accent = self._MODE_ACCENT.get(mode, "#2266cc")
+        # The skin owns the chrome (frame, header, dialogs, scrollbar); the
+        # mode stoplight still owns the one bit that means "what am I doing":
+        # the MODE chip and the scroll thumb. That keeps the full-background
+        # skin change from erasing the plan/review/auto signal.
+        ink = theme.text
+        muted = theme.muted
+        faint = theme.faint
+        surface = theme.surface
         return Style.from_dict(
             {
-                "status": f"{MUTED}",
-                "status.sep": f"{FAINT}",
-                "status.mode": f"{accent} bold",
+                "status": f"{muted}",
+                "status.sep": f"{faint}",
+                "status.mode": f"{mode_accent} bold",
                 "status.tts": "#4dd0e1 bold",
                 "status.model_label": "#f48fb1 bold",
                 "status.model_pinned": "#81c784 bold",
@@ -1069,63 +1066,45 @@ class SenseiApp:
                 "status.tasks": "#fdd835 bold",
                 "status.proj": "#7aa2f7 bold",
                 "status.task": "#ffab91 bold",
-                "header.brand": f"{BRAND} bold",
-                "header.dim": f"{FAINT}",
-                "frame.chat": f"{FAINT}",
-                "frame.chat frame.border": f"{FAINT}",
-                "frame.chat frame.label": f"{FAINT}",
-                "legend.mode": f"{accent} bold",
+                "header.brand": f"{muted} bold",
+                "header.dim": f"{faint}",
+                "frame.chat": f"{faint}",
+                "frame.chat frame.border": f"{faint}",
+                "frame.chat frame.label": f"{faint}",
+                "legend.mode": f"{mode_accent} bold",
                 "frame": f"{accent} bold",
                 "frame.label": f"{accent} bold",
-                "legend": f"{MUTED}",
+                "legend": f"{muted}",
                 "legend.key": "#4dd0e1 bold",
                 "legend.cmd": "#81c784 bold",
                 "legend.model": "#ce93d8 bold",
-                "sep": f"{FAINT}",
-                "tip": f"{MUTED} italic",
-                "thinking": f"{BRAND} bold",
-                "textinput": f"{INK} noinherit",
-                "header": f"{BRAND} bold",
-                # Chat content — noinherit so the Frame's mode color doesn't
+                "sep": f"{faint}",
+                "tip": f"{muted} italic",
+                "thinking": f"{accent} bold",
+                "textinput": f"{ink} noinherit",
+                "header": f"{muted} bold",
+                # Chat content — noinherit so the Frame's skin color doesn't
                 # bleed onto text. Semantic ANSI codes from _paint_line render
                 # true (blue=file/info, yellow=plan, green=voice, red=warning).
                 "chat": "noinherit",
-                # Scrollbar (2026-05-11) — was unset, falling to prompt_toolkit
-                # defaults which render as reverse-video against the frame
-                # (effectively invisible, ungrabbable). Thumb gets the mode
-                # accent so the scrollbar reads as chrome and follows the
-                # stoplight — Plan red / Review amber / Auto green. Track stays
-                # neutral gray so the thumb has contrast. Mouse drag works when
-                # SENSEI_MOUSE=1 (Elijah's remote/phone profile).
-                "scrollbar": f"{FAINT} noinherit",
-                "scrollbar.background": "bg:#1e2128 noinherit",
-                "legend.scrolled": f"{BRAND} bold",
-                "scrollbar.button": "bg:#8a5a47 #8a5a47 noinherit",
-                "scrollbar.arrow": f"{accent} bold noinherit",
+                # Scrollbar — track is the skin surface, thumb is the accent,
+                # arrow follows the mode stoplight.
+                "scrollbar": f"{faint} noinherit",
+                "scrollbar.background": f"bg:{surface} noinherit",
+                "legend.scrolled": f"{accent} bold",
+                "scrollbar.button": f"bg:{accent} {theme.accent_text} noinherit",
+                "scrollbar.arrow": f"{mode_accent} bold noinherit",
                 # /model picker (Dialog+RadioList, _show_picker) — 2026-09-14,
                 # Elijah: "solid blue screen is dull, doesn't match the brand."
-                # Unstyled, this falls through to prompt_toolkit's own built-in
-                # defaults: dialog=bg:#4444ff (flat blue box), dialog.body=
-                # bg:#ffffff (white body), dialog frame.label=#ff0000 bold
-                # (hardcoded red title that ignores mode) — none of it follows
-                # the stoplight accent the rest of this app's chrome uses.
-                # First pass used bare "bg:default" with no foreground, which
-                # went the other way (Elijah live: "too dark, I can barely see
-                # it") — "bg:default" alone leaves the foreground unset, so it
-                # fell through to whatever dim default the terminal profile
-                # uses instead of a color this app actually chose. Every rule
-                # below now sets both an explicit dark panel fill (distinct
-                # from pure terminal-default black so the dialog reads as a
-                # surfaced card, not a transparent hole) and an explicit
-                # light foreground, so contrast doesn't depend on the
-                # terminal's own default colors.
-                "dialog": "bg:#1c1c1c",
-                "dialog.body": "bg:#1c1c1c #dddddd",
+                # Every rule below is skin-aware now: panel fill follows
+                # surface, text follows text, selected row follows accent.
+                "dialog": f"bg:{surface}",
+                "dialog.body": f"bg:{surface} {ink}",
                 "dialog frame.label": f"{accent} bold",
-                "radio": "bg:#1c1c1c #dddddd",
-                "radio-selected": f"bg:{accent} #ffffff bold",
+                "radio": f"bg:{surface} {ink}",
+                "radio-selected": f"bg:{accent} {theme.accent_text} bold",
                 "radio-checked": f"{accent} bold",
-                "radio-number": "#888888 bg:#1c1c1c",
+                "radio-number": f"{faint} bg:{surface}",
             }
         )
 
@@ -1141,6 +1120,32 @@ class SenseiApp:
         except Exception:
             pass
 
+    def set_theme(self, name: str | None = None) -> bool:
+        """Switch the CLI skin and repaint the TUI.
+
+        With no name, reload the persisted skin. With a name, validate it,
+        persist it, and repaint. Returns False for an unknown name so the
+        caller can print a real error instead of silently keeping the old
+        skin. `master_ai.py` calls this on `/theme`; `_ensure_sensei_app`
+        calls it once at startup so a saved skin always wins.
+        """
+        if name is None:
+            theme = load_cli_theme()
+        else:
+            key = name.strip().lower()
+            theme = CLI_THEMES.get(key)
+            if theme is None:
+                return False
+            if not save_cli_theme(key):
+                return False
+        self._theme = theme
+        try:
+            self._app.style = self._build_style(self._mode)
+            self._app.invalidate()
+        except Exception:
+            pass
+        return True
+
     # ── rendering callbacks ────────────────────────────────────
 
     def _show_tip_row(self):
@@ -1149,19 +1154,6 @@ class SenseiApp:
         return rows >= 28 or self._thinking or self._handoff_active
 
     def _render_output(self):
-        """Chat output, with the mouse selection (if any) shown in reverse video."""
-        rendered = self._render_output_base()
-        a, b = self._sel_anchor, self._sel_cursor
-        if a is None or b is None or a == b:
-            return rendered
-        try:
-            from prompt_toolkit.formatted_text import to_formatted_text
-
-            return sensei_selection.highlight(to_formatted_text(rendered), a, b)
-        except Exception:
-            return rendered
-
-    def _render_output_base(self):
         """Return the FULL output as ANSI — scroll is handled by positioning
         an invisible cursor that Window tracks (see _get_output_cursor).
 
@@ -1181,7 +1173,6 @@ class SenseiApp:
 
         text = tool_trail.apply_folds(text, self._folds_open)
         rendered = ANSI(text)
-        self._output_render_text = text
         self._output_render_cache = rendered
         self._output_render_cache_version = version
         self._output_render_lines = max(0, text.count("\n"))
@@ -1394,9 +1385,6 @@ class SenseiApp:
         )
 
     def _render_legend(self):
-        note, until = self._sel_notice
-        if note and time.monotonic() < until:
-            return FormattedText([("class:legend.scrolled", note)])
         # Single slash-command namespace. The legend advertises the one
         # prefix that opens the command palette, plus a few core shortcuts.
         current_mode = getattr(self, "_mode", "plan").upper()
@@ -1533,12 +1521,6 @@ class SenseiApp:
         def _picker_cancel(event):
             self._close_picker()
 
-        for _k in ("up", "down", "left", "right", "enter", "escape", "c-c"):
-
-            @kb.add(_k, filter=Condition(lambda: self._menu_visible), eager=True)
-            def _menu_key(event, _k=_k):
-                self._menu_key("escape" if _k == "c-c" else _k)
-
         @kb.add("enter", filter=has_focus(self._input))
         def _submit(event):
             # /model (no trailing text) opens the arrow-key modal picker —
@@ -1561,11 +1543,6 @@ class SenseiApp:
             # -> model list -> Enter -> correct dispatch, and Escape
             # cancels cleanly.
             _bare = self._input.text.strip().lower()
-            if _bare.lstrip("/") in self._menu_factories:
-                self._record_history_entry(self._input.text)
-                self._input.text = ""
-                self.open_menu(_bare.lstrip("/"))
-                return
             if _bare in ("/model", "model"):
                 self._record_history_entry(self._input.text)
                 self._input.text = ""
@@ -2138,84 +2115,6 @@ class SenseiApp:
         except Exception:
             pass
 
-    def _sel_lines(self):
-        return sensei_selection.strip_ansi(self._output_render_text).split("\n")
-
-    def _sel_clear(self):
-        if self._sel_anchor is not None or self._sel_cursor is not None:
-            self._sel_anchor = self._sel_cursor = None
-            self._app.invalidate()
-
-    def _sel_copy(self):
-        """Copy the current selection; show a short notice in the legend."""
-        a, b = self._sel_anchor, self._sel_cursor
-        if a is None or b is None or a == b:
-            return False
-        text = sensei_selection.selected_text(self._sel_lines(), a, b)
-        if not text:
-            return False
-        ok = _copy_to_clipboard(text)
-        note = (
-            f" 📋 copied {len(text)} chars"
-            if ok
-            else " ⚠ no clipboard tool (install xclip)"
-        )
-        self._sel_notice = (note, time.monotonic() + 3.0)
-        self._app.invalidate()
-        timer = threading.Timer(3.1, self._app.invalidate)
-        timer.daemon = True
-        timer.start()
-        return ok
-
-    def _chat_mouse(self, mouse_event):
-        """Drag to select, release to copy. Double-click = word, triple = line.
-        Wheel scrolling still falls through to the Window's own handler."""
-        kind = mouse_event.event_type
-        pos = (mouse_event.position.y, mouse_event.position.x)
-        if kind == MouseEventType.MOUSE_DOWN:
-            now = time.monotonic()
-            last_t, last_pos, count = self._sel_clicks
-            count = count + 1 if (last_pos == pos and now - last_t < 0.45) else 1
-            self._sel_clicks = (now, pos, min(count, 3))
-            lines = self._sel_lines()
-            row = min(pos[0], len(lines) - 1) if lines else 0
-            if count == 2 and lines:
-                bounds = sensei_selection.word_bounds(lines[row], pos[1])
-                if bounds:
-                    self._sel_anchor, self._sel_cursor = (
-                        (row, bounds[0]),
-                        (row, bounds[1]),
-                    )
-                    self._sel_dragging = False
-                    self._sel_copy()
-                    return None
-            if count >= 3 and lines:
-                width = sum(
-                    sensei_selection.get_cwidth(ch) for ch in lines[row].rstrip()
-                )
-                self._sel_anchor, self._sel_cursor = (row, 0), (row, max(width - 1, 0))
-                self._sel_dragging = False
-                self._sel_copy()
-                return None
-            self._sel_anchor = self._sel_cursor = pos
-            self._sel_dragging = True
-            return None
-        if kind == MouseEventType.MOUSE_MOVE and self._sel_dragging:
-            if pos != self._sel_cursor:
-                self._sel_cursor = pos
-                self._app.invalidate()
-            return None
-        if kind == MouseEventType.MOUSE_UP:
-            was_dragging = self._sel_dragging
-            self._sel_dragging = False
-            if was_dragging and self._sel_anchor != self._sel_cursor:
-                self._sel_copy()
-            elif was_dragging:
-                self._sel_clear()
-                self._focus_chat()
-            return None
-        return NotImplemented
-
     def _focus_chat(self):
         """Move focus to the chat pane and switch Up/Down to scrolling."""
         self._chat_focused = True
@@ -2313,55 +2212,6 @@ class SenseiApp:
     def run_in_terminal(self, fn: Callable[[], object]):
         """Suspend the TUI, run a classic stdin/stdout block, then redraw."""
         return self._app.run_in_terminal(fn, in_executor=False)
-
-    def register_menu(self, name, factory):
-        """Make bare `/name` open a float-over settings menu from factory()."""
-        self._menu_factories[name] = factory
-
-    def open_menu(self, name):
-        factory = self._menu_factories.get(name)
-        if factory is None:
-            return
-        self._menu = factory()
-        self._menu_visible = True
-        self._draw_menu()
-
-    def _menu_key(self, key):
-        if self._menu is None:
-            return
-        self._menu.handle_key(key)
-        if self._menu.closed:
-            self._menu_visible = False
-            self._menu = None
-            self._picker_container.content = Window(width=0, height=0)
-            try:
-                self._app.layout.focus(self._input)
-            except Exception:
-                pass
-        else:
-            self._draw_menu()
-        try:
-            self._app.invalidate()
-        except Exception:
-            pass
-
-    def _draw_menu(self):
-        m = self._menu
-        control = FormattedTextControl(
-            lambda: FormattedText([(st, tx + "\n") for st, tx in m.render_lines()])
-        )
-        dialog = Dialog(
-            title=m.title,
-            body=Box(Window(control, height=len(m.rows) + 1), padding=0),
-            buttons=[],
-            width=Dimension(preferred=74),
-            with_background=True,
-        )
-        self._picker_container.content = to_container(dialog)
-        try:
-            self._app.invalidate()
-        except Exception:
-            pass
 
     def _close_picker(self):
         """Hide the modal /model picker and return focus/keys to the main input."""
