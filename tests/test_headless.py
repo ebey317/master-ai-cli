@@ -189,3 +189,32 @@ def test_xml_shell_executor_alias_becomes_run():
         "<parameter=command>ls -la</parameter></function></tool_call>",
     )
     assert [(a.kind, a.target) for a in actions] == [("RUN", "ls -la")]
+
+
+def test_create_body_in_unnamed_content_parameter(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    xml = (
+        "<tool_call><function=CREATE>"
+        "<parameter=path>inventory_report.py</parameter>"
+        "<parameter=<<<CONTENT\n"
+        "from inventory import Inventory\n"
+        "\n"
+        "\n"
+        "def summarize(inventory: Inventory) -> str:\n"
+        '    return ", ".join(f"{name}:{qty}" for name, qty in sorted(inventory.items.items()))\n'
+        "\n"
+        "\n"
+        "def bulk_add_report(inventory: Inventory, items: dict) -> dict:\n"
+        "    before = dict(inventory.items)\n"
+        "    inventory.bulk_add(items)\n"
+        "    after = inventory.items\n"
+        "    return {name: after.get(name, 0) - before.get(name, 0) for name in items}\n"
+        "CONTENT</parameter></function></tool_call>"
+    )
+    actions = headless_runner.HeadlessRunner._parse_actions(None, xml)
+    assert len(actions) == 1
+    assert actions[0].kind == "CREATE"
+    assert actions[0].target == "inventory_report.py"
+    assert "def bulk_add_report" in actions[0].create_content
+    assert "Created" in headless_runner._execute_action(actions[0])
+    assert "def bulk_add_report" in (tmp_path / "inventory_report.py").read_text()

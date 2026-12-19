@@ -302,6 +302,38 @@ class HeadlessRunner:
         # the model's work is never executed.
         text = reply
 
+        def _fix_create_body_parameter(value: str) -> str:
+            """MiMo sometimes puts a CREATE body in a parameter whose name
+            starts with <<<CONTENT. Translate that to the plain CREATE
+            directive so the body is not dropped or treated as a path."""
+            pattern = re.compile(r"<function=CREATE>(.*?)</function>", re.I | re.S)
+
+            def convert(match: re.Match[str]) -> str:
+                block = match.group(1)
+                path_match = re.search(
+                    r"<parameter\s*=\s*path\s*>(.*?)</parameter\s*>",
+                    block,
+                    re.I | re.S,
+                )
+                body_match = re.search(
+                    r"<parameter\s*=\s*<<<CONTENT(.*?)CONTENT</parameter\s*>",
+                    block,
+                    re.I | re.S,
+                )
+                if not path_match or not body_match:
+                    return match.group(0)
+                path = path_match.group(1).strip()
+                body = body_match.group(1).strip("\n")
+                return f"CREATE: {path}\n<<<CONTENT\n{body}\nCONTENT"
+
+            return pattern.sub(convert, value)
+
+        if "<function=create>" in text.lower():
+            try:
+                text = _fix_create_body_parameter(text)
+            except Exception:
+                pass
+
         def _fix_unnamed_parameter(value: str) -> str:
             """Turn `<parameter=ls ...>cmd</parameter>` into a named parameter.
 
