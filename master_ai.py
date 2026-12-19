@@ -9680,6 +9680,26 @@ def ask_cloud(messages: Any, provider: str = "opencode") -> Any:
     return None
 
 
+# Every "<provider>::<model>" pin that ask_cloud() routes. ONE list shared by
+# the model router and the model-choice resolver: separate copies drifted and
+# the router lost mimo::, so a pinned MiMo model was sent to local Ollama and
+# every headless turn came back empty (2026-12-19).
+CLOUD_PROVIDER_PREFIXES = (
+    "nvidia::",
+    "cerebras::",
+    "groq::",
+    "meta::",
+    "qwen::",
+    "ollama-cloud::",
+    "opencode::",
+    "opencode-go::",
+    "poolside::",
+    "mimo::",
+    "mimo-paygo::",
+    "mimo-token-plan::",
+)
+
+
 def ask_model_router(
     messages: Any, model: Any | None = None, max_tokens: Any | None = None
 ) -> tuple:
@@ -9702,18 +9722,7 @@ def ask_model_router(
     if (
         mlow in CLOUD_MODEL_NAMES
         or "/" in (model or "")
-        or mlow.startswith(
-            (
-                "nvidia::",
-                "cerebras::",
-                "groq::",
-                "meta::",
-                "qwen::",
-                "ollama-cloud::",
-                "opencode::",
-                "opencode-go::",
-            )
-        )
+        or mlow.startswith(CLOUD_PROVIDER_PREFIXES)
     ):
         text = ask_cloud(messages, provider=model)
         if not text:
@@ -12912,18 +12921,7 @@ def _resolve_model_choice(choice: Any) -> Any:
     # Explicit direct-API pick from the live picker (live_model_completions)
     # — "nvidia::"/"cerebras::" is the authoritative signal here, not "/"
     # (Cerebras model ids like "gpt-oss-120b" don't contain one at all).
-    if (
-        low.startswith("nvidia::")
-        or low.startswith("cerebras::")
-        or low.startswith("groq::")
-        or low.startswith("meta::")
-        or low.startswith("qwen::")
-        or low.startswith("opencode-go::")
-        or low.startswith("ollama-cloud::")
-        or low.startswith("mimo::")
-        or low.startswith("mimo-paygo::")
-        or low.startswith("mimo-token-plan::")
-    ):
+    if low.startswith(CLOUD_PROVIDER_PREFIXES):
         return raw
     # Any locally-pulled Ollama model, not just the handful hardcoded into
     # MODEL_MENU — picked via the live picker, which lists `ollama list`
