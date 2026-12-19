@@ -308,7 +308,7 @@ __all__ = [
     "_XML_PARAM_RE",
 ]
 
-_STALL_TIMEOUT_S = float(os.environ.get("MASTER_AI_STALL_TIMEOUT_S", "90"))
+_STALL_TIMEOUT_S = float(os.environ.get("MASTER_AI_STALL_TIMEOUT_S", "240"))
 
 _TURN_DEPTH = 0  # >0 while a turn is actively running; nests for handle_loop_task
 

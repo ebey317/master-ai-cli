@@ -79,6 +79,26 @@ _ARG_EMPTY_ELEMENT_RE = re.compile(
 )
 
 
+_PARAM_TAG_RE = re.compile(
+    r"</?\s*(?:parameter|function|tool_call|invoke)\b[^>]*>", re.IGNORECASE
+)
+_PARAM_WRAPPED_RE = re.compile(
+    r"^\s*<\s*parameter\s*=[^>]*>(.*?)(?:</\s*parameter\s*>|$)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _strip_param_markup(payload: str) -> str:
+    wrapped = _PARAM_WRAPPED_RE.match(payload)
+    if wrapped:  # <parameter=command>the command</parameter>
+        inner = _PARAM_TAG_RE.split(wrapped.group(1))[0]
+        return inner.strip()
+    tag = _PARAM_TAG_RE.search(payload)
+    if tag is None:
+        return payload
+    return payload[: tag.start()].rstrip()
+
+
 def strip_arg_xml_noise(payload: str) -> str:
     """Return the real directive payload with leaked arg XML removed.
 
@@ -86,6 +106,15 @@ def strip_arg_xml_noise(payload: str) -> str:
     content the directive should actually act on -- or ``""`` when the
     payload was nothing but tags.
     """
+    if not payload:
+        return payload
+
+    # -1. Qwen/MiMo-style tool markup (<parameter=name>bash, </parameter>,
+    #     <function=...>, <tool_call>). The model glues it to the end of
+    #     the real command (`node --check x.js<parameter=name>bash`), and
+    #     the directive then ran a command that does not exist or never
+    #     ran at all, so the agent stalled. Keep the real payload.
+    payload = _strip_param_markup(payload)
     if not payload:
         return payload
 

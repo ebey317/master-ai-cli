@@ -14753,6 +14753,27 @@ def _is_informational_cmd(cmd: str, exit_code: Any | None = None) -> bool:
     # correct answer to 'stop X' when X isn't running (e.g. `tts off` ->
     # `pkill -f piper` when TTS already isn't using piper), not a failure.
     # Exit 2 (syntax error) and 3 (fatal error) still fall through and block.
+    # Exit 1 from a search or comparison tool anywhere in the command is an
+    # answer ("no matches", "files differ", "test is false"), not a failure.
+    # A grep in the MIDDLE of a pipeline (`cat f | grep x | head`) used to
+    # abort the whole turn as BLOCKED.
+    if exit_code in (1, "1"):
+        import re as _re
+
+        for _stage in _re.split(r"\||&&|;|\|\|", s):
+            _words = _stage.strip().split(None, 1)
+            if _words and _words[0] in (
+                "grep",
+                "egrep",
+                "fgrep",
+                "rg",
+                "ag",
+                "diff",
+                "cmp",
+                "test",
+                "[",
+            ):
+                return True
     if exit_code in (1, "1") and (
         s == "pkill"
         or s.startswith("pkill ")
