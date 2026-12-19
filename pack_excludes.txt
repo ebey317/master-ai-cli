@@ -1,0 +1,37 @@
+# Paths left out of the buyer package (rsync --exclude-from syntax).
+# Read by pack_for_sale.sh; tested by tests/test_pack_excludes.py.
+# Secrets/operator files first, then developer caches: the cache folders
+# made a 2026-12-19 build 115 MB and filled the disk mid-pack.
+.git
+.gitignore
+*.log
+*.pyc
+__pycache__
+.master_ai_keys
+*.key
+*.pem
+client_secret*.json
+*token*.json
+*.env
+.env
+sessions/
+.cache
+harvest.cache
+dist/
+master-ai-v*.tar.gz
+image_engine/models/
+image_engine/stable-diffusion.cpp/
+image_engine/out/
+memory/
+.claude/
+*.egg-info/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+.coverage.*
+.hypothesis/
+.tox/
+.venv/
+node_modules/

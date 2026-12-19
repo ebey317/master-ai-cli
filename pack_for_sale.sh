@@ -31,27 +31,7 @@ mkdir -p "$DIST_DIR/stage"
 
 # 1. Copy repo into staging (exclude known operator/secret/runtime files)
 rsync -a \
-  --exclude=".git" \
-  --exclude=".gitignore" \
-  --exclude="*.log" \
-  --exclude="*.pyc" \
-  --exclude="__pycache__" \
-  --exclude=".master_ai_keys" \
-  --exclude="*.key" --exclude="*.pem" \
-  --exclude="client_secret*.json" \
-  --exclude="*token*.json" \
-  --exclude="*.env" --exclude=".env" \
-  --exclude="sessions/" \
-  --exclude=".cache" \
-  --exclude="harvest.cache" \
-  --exclude="dist/" \
-  --exclude="master-ai-v*.tar.gz" \
-  --exclude="image_engine/models/" \
-  --exclude="image_engine/stable-diffusion.cpp/" \
-  --exclude="image_engine/out/" \
-  --exclude="memory/" \
-  --exclude=".claude/" \
-  --exclude="*.egg-info/" \
+  --exclude-from="$SCRIPT_DIR/pack_excludes.txt" \
   "$SCRIPT_DIR/" "$STAGE_DIR/"
 
 # 2. Strip all lines containing literal secrets / API keys patterns
