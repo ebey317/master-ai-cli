@@ -124,3 +124,25 @@ def test_no_fence_flag_turns_it_off(dirs, monkeypatch):
     hr.main(["--headless", "--task", "x", "--no-fence"])
     act("create", target=str(outside / "free.txt"), content="f")
     assert (outside / "free.txt").read_text() == "f"
+
+
+def test_a_command_waiting_for_input_does_not_hang_the_run(dirs, monkeypatch):
+    monkeypatch.setenv("MASTER_AI_CMD_TIMEOUT", "3")
+    import time
+
+    t0 = time.time()
+    out = act("run", command="read answer; echo got:$answer")
+    assert time.time() - t0 < 10
+    assert "got:" in out  # stdin is closed, so read returns at once
+
+
+def test_a_command_that_never_exits_is_stopped_and_reported(dirs, monkeypatch):
+    monkeypatch.setenv("MASTER_AI_CMD_TIMEOUT", "2")
+    import time
+
+    t0 = time.time()
+    # a backgrounded child keeps the output pipe open: the classic hang
+    out = act("run", command="(sleep 300 &) ; echo started; sleep 300")
+    assert time.time() - t0 < 15
+    assert "started" in out
+    assert "timed out after 2s" in out

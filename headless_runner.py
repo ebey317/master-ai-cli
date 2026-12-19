@@ -139,6 +139,45 @@ def _write_blocked(target: str) -> str | None:
     )
 
 
+def _command_timeout() -> float:
+    """Seconds one RUN/RUNTERM command may take (MASTER_AI_CMD_TIMEOUT)."""
+    try:
+        return max(1.0, float(os.environ.get("MASTER_AI_CMD_TIMEOUT", "120")))
+    except ValueError:
+        return 120.0
+
+
+def _run_limited(argv: list[str], limit: float) -> tuple[str, bool]:
+    """Run argv with no stdin, stdout+stderr combined, killed after *limit*
+    seconds. The command gets its own process group and the whole group is
+    killed on timeout -- subprocess.run(timeout=) kills only bash, and a
+    backgrounded child holding the pipe open would hang the read forever."""
+    import signal
+
+    proc = subprocess.Popen(
+        argv,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
+        start_new_session=True,
+    )
+    try:
+        out, _ = proc.communicate(timeout=limit)
+        return out or "", False
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            out, _ = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            out = ""
+        return out or "", True
+
+
 _SANDBOX_OK: bool | None = None
 
 
@@ -253,11 +292,22 @@ def _run_shell(command: str, *, allow_destructive: bool = False) -> str:
                 "rerun with --no-fence to allow writes anywhere."
             )
         argv = prefix + argv
+    # A command that waits for input or never exits (a server, `python3
+    # app.py` asking a question) used to hang the whole run until an outer
+    # timeout killed it: two 600 s benchmark timeouts on 2026-12-19. Commands
+    # get no stdin and a time limit; the model is told when one is hit.
+    limit = _command_timeout()
     try:
-        proc = subprocess.run(
-            argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        out, timed_out = _run_limited(argv, limit)
+    except Exception as e:
+        return f"Error running `{command}`: {e}"
+    if timed_out:
+        return (
+            f"Output of `{command}`:\n{out}\n[timed out after {limit:g}s and "
+            "was stopped. Commands cannot read input; run servers in the "
+            "background or check them with a short command.]"
         )
-        out = proc.stdout
+    try:
         if _fence_on() and "Read-only file system" in out:
             # Without this the model blamed the disk and told the user to
             # remount it read-write (2026-12-19).
