@@ -26,7 +26,7 @@ COMMANDS = [
     ("clear approved", "clear approved commands", False, "general"),
     ("clear cache", "clear answer cache", False, "general"),
     ("clear chats", "clear saved chats", False, "general"),
-    ("clear history", "clear input history", False, "general"),
+    ("clear history", "wipe conversation context (keeps memory)", False, "general"),
     ("commands", "print the full alphabetical command list", False, "general"),
     (
         "browser",
@@ -134,7 +134,12 @@ COMMANDS = [
     ),
     ("refresh", "soft reload", False, "general"),
     ("remember:", "type your text after the colon", True, "tools"),
-    ("restart", "restart Sensei", False, "general"),
+    (
+        "restart",
+        "new topic / reset conversation context (not engine restart)",
+        False,
+        "general",
+    ),
     ("router", "show what the router picks for the next ask, and why", True, "tools"),
     ("router stats", "routing stats per model — hits, misses, latency", False, "tools"),
     ("save session", "save current chat", False, "general"),

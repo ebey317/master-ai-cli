@@ -12486,7 +12486,10 @@ def show_help() -> Any:
                 ("tour", "open the feature walkthrough"),
                 ("new", "full session reset + engine restart"),
                 ("clear", "full session reset (synonym for new)"),
-                ("restart", "restart Sensei"),
+                (
+                    "restart",
+                    "new topic / reset conversation context (not engine restart)",
+                ),
             ],
         ),
         (
@@ -21792,15 +21795,8 @@ def main() -> None:
         # fell through to the LLM (which just talked about it instead of doing
         # it), and "clear history" was advertised in the help menu/completions
         # but had no dispatch at all.
-        if _ut_lower in (
-            "new topic",
-            "newtopic",
-            "reset context",
-            "resetcontext",
-            "restart",
-            "restart session",
-            "clear history",
-        ):
+        # These commands do NOT restart the engine; /new and /clear do.
+        if _is_context_reset_command(_ut_lower):
             marker = _topic_marker_line("NEW TOPIC")
             _append_memory_marker(marker)
             _NEXT_TURN_CONTEXT_POLICY = {
@@ -23108,6 +23104,25 @@ def _handle_branch(history: list) -> str:
         return
     save_thread_label(new_name)
     print(glyphs.tag("✅", f"{G}label:{X} {BC}{new_name}{X}"))
+
+
+def _is_context_reset_command(text: str) -> bool:
+    """True for commands that reset conversation context without restarting the engine.
+
+    `/restart`, `/restart session`, and `/clear history` arm a new topic for the
+    next turn. `/new` and `/clear` are the full reset: they save the session and
+    restart the engine. Keep them separate so the help and registry never claim
+    an engine restart for a command that only resets context.
+    """
+    return text in (
+        "new topic",
+        "newtopic",
+        "reset context",
+        "resetcontext",
+        "restart",
+        "restart session",
+        "clear history",
+    )
 
 
 def _handle_new(history: list) -> str:
