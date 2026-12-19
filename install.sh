@@ -53,6 +53,29 @@ INSTALL_LOG="$HOME/.master_ai_install.log"
 APPROVE_ALL=0
 SCRIPT_SRC="$(cd "$(dirname "$0")" && pwd)"
 TARGET="$HOME/scripts"
+
+# ── In-place update from a newer buyer bundle ─────────────────
+# Run `bash <new-bundle>/install.sh --update` over an existing install.
+# It refreshes the program files from that bundle and leaves every
+# ~/.master_ai_* data folder (keys, profiles, chat history) untouched.
+# No git, no downloads, no prompts. Refuses to run on a fresh machine so
+# an update can never be mistaken for a first install.
+if [ "${1:-}" = "--update" ]; then
+    if [ ! -f "$TARGET/master_ai.py" ]; then
+        echo "No existing Master AI install at $TARGET — run bash install.sh first." >&2
+        exit 1
+    fi
+    echo "Updating existing Master AI install at $TARGET."
+    echo "Keys, profiles and chat history under ~/.master_ai_* are preserved."
+    echo "Only program files and commands are refreshed; optional components keep their earlier choices."
+    # Do NOT set noninteractive/approve-all here: that would newly enable
+    # auto-start, TTS and first-run for a buyer who previously declined them.
+    # SKIP_* only avoids re-installing the optional local-model runtime.
+    export SKIP_OLLAMA=1 SKIP_MODELS=1
+    UPDATE_MODE=1
+    shift
+fi
+
 mkdir -p "$HOME/.master_ai_approved_components" 2>/dev/null
 : > "$INSTALL_LOG"
 log() { echo "[$(date '+%I:%M:%S %p')] $1" >> "$INSTALL_LOG"; }
@@ -113,6 +136,20 @@ OS=$(detect_os)
 # ── Sensei-style 4-button prompt ─────────────────────────────
 ask_install() {
     local name="$1" desc="$2"
+    # An update must not turn on anything the buyer did not already approve.
+    # With no remembered "Always" answer, skip the component silently.
+    if [ "${UPDATE_MODE:-0}" = "1" ]; then
+        local key
+        key=$(echo "$name" | tr -c 'A-Za-z0-9' '_')
+        if [ -f "$HOME/.master_ai_approved_components/$key" ]; then
+            REPLY_CHOICE="yes"
+            echo -e "  ${BC}⚡ previously approved:${X} ${BW}$name${X}"
+        else
+            REPLY_CHOICE="no"
+            echo -e "  ${D}  update: keeping earlier choice — skipping ${BW}$name${X}"
+        fi
+        return 0
+    fi
     if [ "${MASTER_AI_NONINTERACTIVE:-0}" = "1" ]; then
         REPLY_CHOICE="yes"
         echo -e "  ${BC}⚡ non-interactive mode:${X} ${BW}$name${X}"; return 0
@@ -152,7 +189,7 @@ ask_install() {
 
 # Non-interactive guard: skip the final auto-launch prompt too
 noninteractive_skip_prompt() {
-    if [ "${MASTER_AI_NONINTERACTIVE:-0}" = "1" ]; then
+    if [ "${MASTER_AI_NONINTERACTIVE:-0}" = "1" ] || [ "${UPDATE_MODE:-0}" = "1" ]; then
         echo -e "  ${D}  (non-interactive: skipping launch prompt)${X}"
         return 0
     fi
@@ -192,7 +229,7 @@ echo ""
 echo -e "  ${BY}⚠ Cloud model key strongly recommended (can skip — add later).${X}"
 echo -e "  ${BW}Format you'll see:${X} ${BC}Yes / Always / All / No${X} (matches Sensei)"
 echo ""
-if [ "${MASTER_AI_NONINTERACTIVE:-0}" != "1" ]; then
+if [ "${MASTER_AI_NONINTERACTIVE:-0}" != "1" ] && [ "${UPDATE_MODE:-0}" != "1" ]; then
     read -rp "  press Enter to begin (or Ctrl-C to cancel) " _
 fi
 
@@ -202,8 +239,13 @@ echo -e "  ${BC}━━━ STEP 1/6: install files ━━━${X}"
 if [ "$SCRIPT_SRC" = "$TARGET" ]; then
     echo -e "  ${BG}✓ already installed at $TARGET — skipping copy${X}"
 else
-    ask_install "Install files to $TARGET" \
-        "Copies Master AI's scripts + docs from this bundle into $TARGET so all commands work from anywhere. Won't overwrite existing $TARGET without confirmation."
+    if [ "${UPDATE_MODE:-0}" = "1" ]; then
+        REPLY_CHOICE="yes"
+        echo -e "  ${BC}⚡ update:${X} refreshing program files in ${BW}$TARGET${X}"
+    else
+        ask_install "Install files to $TARGET" \
+            "Copies Master AI's scripts + docs from this bundle into $TARGET so all commands work from anywhere. Won't overwrite existing $TARGET without confirmation."
+    fi
     if [ "$REPLY_CHOICE" = "yes" ]; then
         if [ -d "$TARGET" ]; then
             echo -e "  ${BY}⚠ $TARGET exists — files will be copied over the top (your data preserved).${X}"
@@ -291,7 +333,7 @@ echo ""
 
 _openrouter_set=0
 _key_attempts=0
-while [ "$_openrouter_set" = "0" ] && [ "${MASTER_AI_NONINTERACTIVE:-0}" != "1" ]; do
+while [ "$_openrouter_set" = "0" ] && [ "${MASTER_AI_NONINTERACTIVE:-0}" != "1" ] && [ "${UPDATE_MODE:-0}" != "1" ]; do
     read -rp "  Paste an OpenRouter key (sk-or-v1-...) now, or Enter to skip: " key
     if [ -z "$key" ]; then
         if [ "$_key_attempts" -gt 0 ]; then
@@ -480,12 +522,16 @@ echo -e "  ${BG}2)${X} ${BW}Google Gemini${X}     ${C}https://aistudio.google.co
 echo -e "  ${BG}3)${X} ${BW}HuggingFace${X}       ${C}https://huggingface.co/settings/tokens${X}"
 echo -e "  ${BG}4)${X} ${BW}Anthropic Claude${X}  ${C}https://console.anthropic.com/settings/keys${X}"
 echo ""
-read -rp "  Paste a fallback key now (or Enter to skip): " key
-while [ -n "$key" ] && [ "${MASTER_AI_NONINTERACTIVE:-0}" != "1" ]; do
-    _save_detected_key "$key"
-    echo ""
-    read -rp "  Paste another, or Enter to finish: " key
-done
+if [ "${UPDATE_MODE:-0}" = "1" ]; then
+    echo -e "  ${D}  update: keeping existing keys${X}"
+else
+    read -rp "  Paste a fallback key now (or Enter to skip): " key
+    while [ -n "$key" ] && [ "${MASTER_AI_NONINTERACTIVE:-0}" != "1" ]; do
+        _save_detected_key "$key"
+        echo ""
+        read -rp "  Paste another, or Enter to finish: " key
+    done
+fi
 
 # ── 7b. Domain classifier list (Phase 1.5) ──────────────────
 # Sensei's extension refuses to act on category 1/2 hosts. The list lives
@@ -532,7 +578,9 @@ if [ "$OS" = "linux" ] || [ "$OS" = "wsl" ]; then
 fi
 
 # ── 8. Entry mode ────────────────────────────────────────────
-rm -f "$HOME/.dojo_gate_sealed" 2>/dev/null || true
+if [ "${UPDATE_MODE:-0}" != "1" ]; then
+    rm -f "$HOME/.dojo_gate_sealed" 2>/dev/null || true
+fi
 echo ""
 echo -e "  ${BG}✓ Sensei opens directly — Dojo is optional from Projects.${X}"
 

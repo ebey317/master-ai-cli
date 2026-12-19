@@ -21078,19 +21078,23 @@ def main() -> None:
         __version__ = "0.1.0"
 
     if any(arg in ("-v", "--version") for arg in sys.argv[1:]):
-        print(f"master-ai {__version__}")
+        print(f"Master AI CLI {__version__}")
         sys.exit(0)
 
     if any(arg in ("-h", "--help") for arg in sys.argv[1:]):
         print(
-            "usage: master-ai [-h] [-v] [--setup] [--uninstall] [update]\n\n"
+            "usage: python3 ~/scripts/master_ai.py "
+            "[-h] [-v] [--setup] [--uninstall] [update]\n\n"
             "Local-first AI agent CLI with vision, voice, MCP integration, "
             "and multi-provider routing.\n\n"
-            "Running with no arguments starts the interactive Sensei session.\n"
+            "After installing, use the two commands the installer creates:\n"
+            "  `sensei`  open the interactive assistant\n"
+            "  `master`  open the simple menu\n\n"
             "Use --setup to configure keys and providers.\n"
             "Use --uninstall to remove Master AI.\n"
-            "Use update (or --update) to git-pull this repo to the latest "
-            "commit — every machine symlinking to it updates the same way.\n\n"
+            "Use update (or --update) only in a git checkout. For a buyer "
+            "bundle, run install.sh --update from the unpacked newer bundle "
+            "to update in place; keys and chat history are kept.\n\n"
             "options:\n"
             "  -h, --help     show this help message and exit\n"
             "  -v, --version  print the installed version and exit\n"

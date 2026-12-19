@@ -67,14 +67,16 @@ These are the commands used by scripts and other programs. `sensei` itself opens
 
 ## Update
 
-Download a newer bundle, unpack it, and run the installer from the folder you just unpacked:
+Download a newer bundle, unpack it, and run the installer from the folder you just unpacked with `--update`:
 
 ```bash
 cd master-ai-<new-version>
-bash install.sh
+bash install.sh --update
 ```
 
-Do not run `bash ~/scripts/install.sh` to update. That file is the copy you already installed; running it would put the old version back.
+`--update` copies the new program files over the old ones and leaves `~/.master_ai_keys`, `~/.master_ai_profiles` and every other `~/.master_ai_*` folder untouched. Optional components (auto-start, voice, first-run setup) keep the choice you made at install: they are applied again only if you chose "Always" then. Nothing new is switched on, the first-run wizard does not run, and there are no prompts, git commands, or downloads. If there is no install yet, it stops with a message instead of doing a first install.
+
+Do not run `bash ~/scripts/install.sh --update` either. That file is the copy you already installed; running it would put the old version back.
 
 Your profile, keys, saved skills, and chat history under `~/.master_ai_*` are kept.
 

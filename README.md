@@ -93,7 +93,13 @@ A headless run needs a model key or an available local model. Without one it can
 
 ## Update or remove
 
-To update, download a newer bundle and run its `bash install.sh`. Your settings, keys, and chat history are kept.
+To update in place, download the newer bundle, unpack it, and run its installer with `--update`:
+
+```bash
+bash master-ai-<new-version>/install.sh --update
+```
+
+This refreshes the program files and keeps your keys, profiles, and chat history where they are. Optional extras such as auto-start and voice stay as you set them — an update never turns on something you declined, and it does not run the first-run setup again. It will stop with a clear message if you have not installed the assistant yet. Always use the newer bundle's installer — running the copy in `~/scripts/` would reinstall the version you already have.
 
 To remove the assistant, delete the items in the table above. If you want to remove the optional system services too, delete the Master AI files under `~/.config/systemd/user/`, then remove the `~/.local/bin` PATH line your installer added to your shell settings. The detailed notes are in `INSTALL_NOTES.md`.
 
