@@ -26,3 +26,35 @@ def test_search_results_keep_enough_text_for_an_answer():
         ]
     )
     assert long_text[:900] in block
+
+
+class _FlakyCloud:
+    """First call (full history) gets nothing; a short second call answers."""
+
+    def __init__(self):
+        self.sizes = []
+
+    def ask_cloud(self, messages, provider="opencode"):
+        self.sizes.append(len(messages))
+        return (
+            ""
+            if len(messages) > 2
+            else "A $150 heater plus a 460Wh battery fits under $300."
+        )
+
+
+def test_empty_answer_is_retried_with_question_and_results_only():
+    cloud = _FlakyCloud()
+    history = [
+        {"role": "user", "content": "diesel heater and battery under $300"},
+        {"role": "assistant", "content": "SEARCH: x"},
+    ]
+    out = stt_server._synthesize_server_followup(
+        cloud,
+        history,
+        reply_with_results="SEARCH: x\n\nraw dump",
+        server_results_block="[PREVIOUS ROUND RESULTS] a result",
+        provider="opencode",
+    )
+    assert out.startswith("A $150 heater")
+    assert cloud.sizes == [3, 2]

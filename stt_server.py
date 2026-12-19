@@ -1728,10 +1728,31 @@ def _synthesize_server_followup(module, history, *, reply_with_results, server_r
     if messages and messages[-1].get("role") == "assistant":
         messages[-1]["content"] = reply_with_results
     messages.append({"role": "user", "content": synth_prompt})
-    try:
-        return module.ask_cloud(messages, provider=provider) or ""
-    except Exception:
+    def _ask(msgs):
+        try:
+            return module.ask_cloud(msgs, provider=provider) or ""
+        except Exception as _e:
+            print(f"[answer-pass] ask_cloud failed: {type(_e).__name__}: {_e}", flush=True)
+            return ""
+
+    out = _ask(messages)
+    if out:
+        return out
+    # 2026-12-19: the full history (with the raw search dump already in it)
+    # sometimes got no answer from any model in the web chat, so the user
+    # saw raw search output. Retry once with just the question and results.
+    last_user = ""
+    for msg in reversed(history):
+        if isinstance(msg, dict) and msg.get("role") == "user" and msg.get("content"):
+            last_user = str(msg.get("content"))[:2000]
+            break
+    if not last_user:
         return ""
+    print("[answer-pass] first try empty; retrying with question + results only", flush=True)
+    return _ask([
+        {"role": "user", "content": last_user},
+        {"role": "user", "content": synth_prompt},
+    ])
 
 
 def _audit_approve_action(action_id, action, verdict, envelope):
