@@ -19,6 +19,8 @@ import argparse
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -85,7 +87,82 @@ def _workdir_note() -> str:
         "Every RUN and RUNTERM command starts in this directory, and relative "
         "paths in READ, CREATE and EDIT resolve here. Read and write the task's "
         "files here unless the task names a different absolute path."
+        + (
+            " Writes outside this directory are blocked; everything else is read-only."
+            if _fence_on()
+            else ""
+        )
     )
+
+
+# ── Write fence ────────────────────────────────────────────────────────
+# 2026-12-19: a headless benchmark run that did not know its folder searched
+# ~ and renamed a function inside a real project (~/projects/hermes-voice).
+# Headless runs may now write only inside their working folder (plus any
+# --allow-write folders). CREATE/EDIT are checked here; RUN/RUNTERM run in a
+# bubblewrap sandbox where the rest of the disk is read-only. If the sandbox
+# cannot start, commands are refused, never run unfenced.
+# Opt out: --no-fence or MASTER_AI_WRITE_FENCE=0.
+
+
+def _fence_on() -> bool:
+    return os.environ.get("MASTER_AI_WRITE_FENCE", "1") != "0"
+
+
+def _write_roots() -> list[Path]:
+    roots = [Path.cwd().resolve()]
+    for extra in os.environ.get("MASTER_AI_WRITE_ROOTS", "").split(os.pathsep):
+        if extra.strip():
+            roots.append(Path(extra).expanduser().resolve())
+    return roots
+
+
+def _inside(path: Path, root: Path) -> bool:
+    return path == root or root in path.parents
+
+
+def _write_blocked(target: str) -> str | None:
+    """Reason a write to *target* is refused, or None when it is allowed."""
+    if not _fence_on():
+        return None
+    if not target:
+        return "Blocked write: no path given"
+    # resolve() follows symlinks, so a link inside the folder that points
+    # outside it is caught too.
+    resolved = (Path.cwd() / Path(target).expanduser()).resolve()
+    roots = _write_roots()
+    if any(_inside(resolved, r) for r in roots):
+        return None
+    return (
+        f"Blocked write outside the working folder: {target} -> {resolved}. "
+        f"Allowed: {', '.join(str(r) for r in roots)}"
+    )
+
+
+_SANDBOX_OK: bool | None = None
+
+
+def _sandbox_prefix() -> list[str] | None:
+    """bwrap argv that makes everything read-only except the write roots."""
+    global _SANDBOX_OK
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        return None
+    cmd = [bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+    cmd += ["--tmpfs", "/tmp"]  # private scratch space, thrown away after
+    cache = Path.home() / ".cache"
+    if cache.is_dir():
+        cmd += ["--tmpfs", str(cache)]  # tools that insist on a writable cache
+    for root in _write_roots():
+        cmd += ["--bind", str(root), str(root)]
+    cmd += ["--chdir", str(Path.cwd()), "--die-with-parent", "--"]
+    if _SANDBOX_OK is None:
+        try:
+            probe = subprocess.run(cmd + ["true"], capture_output=True, timeout=10)
+            _SANDBOX_OK = probe.returncode == 0
+        except Exception:
+            _SANDBOX_OK = False
+    return cmd if _SANDBOX_OK else None
 
 
 def _load_text(path: str) -> str:
@@ -137,9 +214,21 @@ def _run_shell(command: str, *, allow_destructive: bool = False) -> str:
         words = set(re.findall(r"[a-z0-9_]+", lowered))
         if words & {"rm", "sudo", "mkfs", "dd", "format"}:
             return f"Blocked command (dangerous): {command}"
+    argv = ["bash", "-c", command]
+    if _fence_on():
+        prefix = _sandbox_prefix()
+        if prefix is None:
+            return (
+                f"Blocked command: the write fence sandbox (bubblewrap) is not "
+                f"available, so `{command}` was not run. Install bubblewrap, or "
+                "rerun with --no-fence to allow writes anywhere."
+            )
+        argv = prefix + argv
     try:
-        result = os.popen(command).read()
-        return f"Output of `{command}`:\n{result}"
+        proc = subprocess.run(
+            argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        )
+        return f"Output of `{command}`:\n{proc.stdout}"
     except Exception as e:
         return f"Error running `{command}`: {e}"
 
@@ -190,6 +279,9 @@ def _execute_action(
     sid = session_id or checkpoints.session_id()
     if kind in ("create", "edit"):
         target = d.get("target", "")
+        blocked = _write_blocked(target)
+        if blocked:
+            return blocked
         if os.environ.get("MASTER_AI_CHECKPOINTS", "1") != "0" and target:
             try:
                 cp = checkpoints.checkpoint(
@@ -514,7 +606,27 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--json", action="store_true", help="Output JSON in headless mode"
     )
+    parser.add_argument(
+        "--allow-write",
+        action="append",
+        default=[],
+        metavar="DIR",
+        help="Also allow writes inside DIR (repeatable)",
+    )
+    parser.add_argument(
+        "--no-fence",
+        action="store_true",
+        help="Let the agent write anywhere (turns off the write fence)",
+    )
     args = parser.parse_args(argv)
+    if args.no_fence:
+        os.environ["MASTER_AI_WRITE_FENCE"] = "0"
+    if args.allow_write:
+        extra = os.pathsep.join(str(Path(d).expanduser()) for d in args.allow_write)
+        prior = os.environ.get("MASTER_AI_WRITE_ROOTS", "")
+        os.environ["MASTER_AI_WRITE_ROOTS"] = os.pathsep.join(
+            x for x in (prior, extra) if x
+        )
 
     if not args.headless:
         print("Headless mode not enabled. Use --headless with --task or --task-file.")
