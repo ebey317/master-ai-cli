@@ -1808,8 +1808,9 @@ def _synthesize_server_followup(module, history, *, reply_with_results, server_r
         "output and then answer.\n"
         "Do NOT emit SEARCH: or MCP_CALL: lines either. Answer the user now from the results "
         "you have: name the specific things the results show (names, counts, dates, and prices "
-        "when the user is shopping), and say plainly what is still unknown. Never mention a "
-        "kind of detail that does not apply to the question.\n"
+        "when the user is shopping). If something the user asked for could not be found, say "
+        "so plainly; otherwise do not add a closing line about what is unknown or what to do "
+        "next. Never mention a kind of detail that does not apply to the question.\n"
         "Do NOT dump raw shell or file output verbatim unless exact text is necessary.\n\n"
         f"{server_results_block}"
     )
