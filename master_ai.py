@@ -14173,11 +14173,94 @@ def is_blocked(cmd: Any) -> Any:
     return _blocked_shell_issue(cmd) is not None
 
 
+_SHELL_WORDS = frozenset(
+    [
+        "cd",
+        "source",
+        ".",
+        "export",
+        "unset",
+        "alias",
+        "set",
+        "eval",
+        "exec",
+        "exit",
+        "return",
+        "test",
+        "[",
+        "[[",
+        "echo",
+        "printf",
+        "read",
+        "pwd",
+        "type",
+        "command",
+        "builtin",
+        "true",
+        "false",
+        "if",
+        "for",
+        "while",
+        "until",
+        "case",
+        "function",
+        "time",
+        "ulimit",
+        "umask",
+        "wait",
+        "kill",
+        "trap",
+        "shift",
+        "local",
+        "declare",
+        "readonly",
+    ]
+)
+
+
+def _run_payload_is_prose(cmd: Any) -> str | None:
+    """Return a reason when a RUN payload is an answer sentence, not a command.
+
+    2026-12-19, live in the web app: the model wrapped its finished answer
+    ("`gh` is installed at ..., and the GitHub API call returned ...") in a
+    run tool call. The server tried to execute the paragraph -- the backticks
+    alone are command substitution -- the safety hook refused it, and the
+    user saw "the request was rejected because it was considered high risk"
+    instead of the answer. A real command starts with a program, a path, a
+    shell word or a subshell; an answer starts with a quoted name or a
+    sentence. Only clear prose is refused: an unknown first word in a short
+    command still runs and reports "command not found" as before.
+    """
+    text = str(cmd or "").strip()
+    if not text:
+        return None
+    rest = text
+    while True:  # skip leading NAME=value assignments
+        m = re.match(r"[A-Za-z_][A-Za-z0-9_]*=\S*\s+", rest)
+        if not m:
+            break
+        rest = rest[m.end() :]
+    head = rest.split(None, 1)[0] if rest.split() else ""
+    if re.match(r"`[^`\s]+`[,.:;]?$", head) and len(rest.split()) >= 4:
+        return "answer text, not a command (starts with a `quoted` name)"
+    word = head.strip("\"'")
+    if not word or word in _SHELL_WORDS or word[0] in "/.~$({!" or shutil.which(word):
+        return None
+    words = rest.split()
+    plain = [w for w in words if re.fullmatch(r"[A-Za-z][A-Za-z'’-]*[,.;:]?", w)]
+    if len(words) >= 6 and len(plain) >= 0.7 * len(words):
+        return f"answer text, not a command ('{word}' is not a program here)"
+    return None
+
+
 def _directive_corruption_issue(cmd: Any) -> Any:
     """Return a refusal reason if `cmd` looks like a corrupted/concatenated
     directive rather than a real shell command, else None."""
     if not cmd:
         return None
+    prose = _run_payload_is_prose(cmd)
+    if prose:
+        return prose
     m = _EMBEDDED_DIRECTIVE_RE.search(cmd)
     if m:
         return (

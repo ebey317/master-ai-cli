@@ -121,6 +121,9 @@ def _patch_common(stack, **extra):
     common = {
         "_router_metric": lambda *a, **k: None,
         "load_keys": lambda: {},
+        # These turns stub the model itself; the "no AI connected" guard
+        # (tests/test_no_ai_connected.py) is tested on its own.
+        "_no_ai_connected": lambda: False,
         "_read_run_mode": mock.MagicMock(return_value="apocalypse"),
         "_agent_policy_issue_for_request": lambda t: None,
         "_load_last_action": mock.MagicMock(return_value={}),

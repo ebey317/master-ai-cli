@@ -2202,6 +2202,17 @@ def _api_parse_actions(reply, *, mode="plan", model="", source="", session_id=""
             action["target"] = target
         if not kind or not target:
             return
+        # A RUN whose payload is the model's answer sentence is not an action:
+        # drop it so the words stay the reply instead of becoming a refused
+        # "high risk" command (2026-12-19).
+        if kind in ("RUN", "RUNTERM"):
+            try:
+                import master_ai as _m_prose
+
+                if _m_prose._run_payload_is_prose(target):
+                    return
+            except Exception:
+                pass
         # File targets compare by real path: the typed parser expands "~"
         # and the line fallback does not, so "~/x" and "/home/u/x" slipped
         # past this check and CREATE ran twice -- the fallback copy with an
