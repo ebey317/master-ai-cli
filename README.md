@@ -62,6 +62,8 @@ This opens the terminal assistant. Try typing: `What files are in the current di
 
 For a simple menu of options, run `master` instead.
 
+The installer creates only `sensei` and `master`. There is no `master-ai` command. If a quick-start card mentions `master-ai`, use `master` or `sensei` instead.
+
 Typing `x` in the chat quits the assistant. Typing `activity cancel` stops the job that is currently running. If you close the terminal, `sensei` reattaches to the same conversation.
 
 ## Run without a screen

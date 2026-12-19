@@ -67,11 +67,14 @@ These are the commands used by scripts and other programs. `sensei` itself opens
 
 ## Update
 
-Download a newer bundle, unpack it, and run its installer:
+Download a newer bundle, unpack it, and run the installer from the folder you just unpacked:
 
 ```bash
-bash ~/scripts/install.sh
+cd master-ai-<new-version>
+bash install.sh
 ```
+
+Do not run `bash ~/scripts/install.sh` to update. That file is the copy you already installed; running it would put the old version back.
 
 Your profile, keys, saved skills, and chat history under `~/.master_ai_*` are kept.
 
