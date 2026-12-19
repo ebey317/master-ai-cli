@@ -2218,6 +2218,23 @@ _LOOK_AT_SCREEN_RE = re.compile(
 )
 
 
+def _wants_screen_look(text: str) -> bool:
+    """True when the message itself asks to look at the screen right now.
+
+    2026-12-19: a task message ending "...take a screenshot of
+    http://... when done, and write READY" matched the screen pattern, so
+    Sensei captured the desktop, asked a vision model about it, and never
+    started the task. The phrase only counts when it is the request: a short
+    message, or one that opens with it, and not a screenshot of a web page.
+    """
+    m = _LOOK_AT_SCREEN_RE.search(text or "")
+    if not m:
+        return False
+    if re.search(r"screenshot\s+of\s+(?:https?://|www\.|\S+\.\w{2,}/?)", text, re.I):
+        return False
+    return len(text.split()) <= 15 or m.start() <= 20
+
+
 def _image_in_text(text: str) -> str | None:
     """First existing image file path mentioned in a plain message, so a pasted
     or dragged path attaches without the `i <path>` command."""
@@ -23334,7 +23351,7 @@ def main() -> None:
         # -- Plain-message images: a pasted path, or "look at my screen" --
         if image_path is None:
             image_path = _image_in_text(user_text)
-            if image_path is None and _LOOK_AT_SCREEN_RE.search(user_text):
+            if image_path is None and _wants_screen_look(user_text):
                 image_path = _capture_screen()
                 if image_path is None:
                     print(f"  {Y}I couldn't capture the screen (no scrot/import).{X}")
