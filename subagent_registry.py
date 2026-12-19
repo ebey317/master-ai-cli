@@ -57,7 +57,18 @@ def _load_module_from_path(path: Path):
         return None
     mod = importlib.util.module_from_spec(spec)
     sys.modules[mod_name] = mod
-    spec.loader.exec_module(mod)
+    before = list(sys.path)
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        # 2026-12-19: plugins in ~/scripts/subagents do
+        # sys.path.insert(0, "~/scripts"), which made every later
+        # `import master_ai` load ~/scripts/master_ai.py instead of the copy
+        # actually running (or under test). Keep what a plugin adds, but at
+        # the end, so the host program's own modules stay first.
+        added = [p for p in sys.path if p not in before]
+        if added:
+            sys.path[:] = [p for p in sys.path if p not in added] + added
     return mod
 
 
