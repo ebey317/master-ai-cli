@@ -6301,6 +6301,7 @@ def _opencode_session_id() -> Any:
 _REASONING_FILE = Path.home() / ".master_ai_reasoning.json"
 _REASONING_LEVELS = ("off", "low", "medium", "high", "max")
 _REASONING_CACHE = {"ts": None, "level": ""}
+_REASONING_AUTO_TEXT = ""
 
 
 def _reasoning_level(force: bool = False) -> str:
@@ -6323,10 +6324,137 @@ def _reasoning_level(force: bool = False) -> str:
         return "auto"
 
 
-def _reasoning_effort_param() -> str:
+_REASONING_HIGH_WORDS = (
+    "plan",
+    "planner",
+    "debug",
+    "traceback",
+    "stack trace",
+    "architecture",
+    "design",
+    "refactor",
+    "optimize",
+    "troubleshoot",
+    "investigate",
+    "why does",
+    "why is",
+    "failed",
+    "failure",
+    "retry",
+    "multi-step",
+    "step by step",
+    "code review",
+    "review this code",
+    "migrate",
+)
+_REASONING_MEDIUM_WORDS = (
+    "edit",
+    "update",
+    "change",
+    "write",
+    "create",
+    "add",
+    "remove",
+    "rename",
+    "implement",
+    "code",
+    "script",
+    "file",
+    "config",
+    "function",
+    "class",
+    "fix",
+    "patch",
+)
+_REASONING_LOW_WORDS = (
+    "hello",
+    "hi ",
+    "thanks",
+    "thank you",
+    "what time",
+    "weather",
+    "who are you",
+    "lookup",
+    "search for",
+    "what is",
+    "who is",
+    "when is",
+    "where is",
+    "define",
+    "meaning of",
+)
+
+
+def _last_user_text_from_messages(messages: Any) -> str:
+    """Best-effort last user text from an OpenAI-style message list."""
+    for msg in reversed(list(messages or [])):
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            continue
+        content = msg.get("content")
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            parts = []
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    parts.append(str(part.get("text", "")))
+            if parts:
+                return " ".join(parts)
+    return ""
+
+
+def _classify_reasoning_level(text: str, mode: str | None = None) -> str:
+    """Pick low|medium|high for a request when the saved level is auto.
+
+    Plan mode is always high. Otherwise: plans/debugging/failed retries are
+    high, edits/code changes medium, and short chat/lookups low. Unknown or
+    empty input falls back to medium rather than silently dropping effort.
+    """
+    low_text = (text or "").lower()
+    if mode == "plan":
+        return "high"
+    if any(word in low_text for word in _REASONING_HIGH_WORDS):
+        return "high"
+    if any(word in low_text for word in _REASONING_MEDIUM_WORDS):
+        return "medium"
+    if any(word in low_text for word in _REASONING_LOW_WORDS):
+        return "low"
+    if len(low_text.split()) <= 6 and not any(
+        token in low_text for token in ("=/", "def ", "class ", "import ")
+    ):
+        return "low"
+    return "medium"
+
+
+def _resolve_reasoning_level(
+    request: str | None = None, mode: str | None = None
+) -> str:
+    """Saved level, or the auto-selected level for this request."""
+    saved = _reasoning_level()
+    if saved != "auto":
+        return saved
+    if mode is None:
+        mode = globals().get("MODE")
+    if mode == "plan":
+        return "high"
+    if request is None:
+        request = _REASONING_AUTO_TEXT
+    return _classify_reasoning_level(request, mode)
+
+
+def _reasoning_status_label() -> str:
+    saved = _reasoning_level()
+    if saved != "auto":
+        return saved
+    return f"auto:{_resolve_reasoning_level()}"
+
+
+def _reasoning_effort_param(request: str | None = None) -> str:
     """Value for lanes that accept `reasoning_effort` (opencode Go/Zen,
-    ollama-cloud) — empty string means "send nothing", for off/max/auto."""
-    lvl = _reasoning_level()
+    ollama-cloud) — empty string means "send nothing", for off/max/auto.
+    Auto resolves to low/medium/high per request; the model is not sent a
+    max/off value because those lanes do not accept it."""
+    lvl = _resolve_reasoning_level(request)
     return lvl if lvl in ("low", "medium", "high") else ""
 
 
@@ -6468,7 +6596,7 @@ def _ask_opencode_zen(messages: Any, model: Any, label: Any, timeout: int = 60) 
     }
     # /reasoning knob (2026-10-22): relay accepts reasoning_effort
     # low|medium|high; off/max/auto send nothing.
-    _eff = _reasoning_effort_param()
+    _eff = _reasoning_effort_param(_last_user_text_from_messages(messages))
     if _eff:
         payload["reasoning_effort"] = _eff
     data = json.dumps(payload).encode()
@@ -6815,7 +6943,7 @@ def _ask_opencode_go(messages: Any, model: Any, label: Any, timeout: int = 120) 
         }
         # /reasoning knob (2026-10-22): relay accepts reasoning_effort
         # low|medium|high; off/max/auto send nothing.
-        _eff = _reasoning_effort_param()
+        _eff = _reasoning_effort_param(_last_user_text_from_messages(messages))
         if _eff:
             payload["reasoning_effort"] = _eff
         data = json.dumps(payload).encode()
@@ -8069,7 +8197,7 @@ def _ask_ollama_cloud(messages: Any, model: str, label: Any, timeout: int = 120)
     }
     # /reasoning knob (2026-10-22): ollama-cloud /v1 accepts reasoning_effort
     # (verified 200); off/max/auto send nothing.
-    _eff = _reasoning_effort_param()
+    _eff = _reasoning_effort_param(_last_user_text_from_messages(messages))
     if _eff:
         payload["reasoning_effort"] = _eff
     data = json.dumps(payload).encode()
@@ -13195,7 +13323,10 @@ def show_hub() -> Any:
         ("tutorial", "replay feature walkthrough"),
         ("model", "pick AI model — live cloud + local picker"),
         ("mode", "switch safe / plan / auto"),
-        ("reasoning", "AI reasoning depth — low / medium / high / max / off"),
+        (
+            "reasoning",
+            "AI reasoning depth — low / medium / high / max / off (auto picks per task)",
+        ),
         ("memory", "view / edit facts AI remembers"),
         ("tasks", "task list"),
         ("chats", "browse saved sessions"),
@@ -18885,11 +19016,10 @@ def draw_status_bar(history: Any | None = None) -> Any:
                 ("model_auto", _short_model_for_status(_backup)),
             ]
         )
-    # 2026-10-22: /reasoning badge — only when it's not auto, so the bar
-    # stays clean the rest of the time. Reuses the model style tags.
-    _r_badge = _reasoning_level()
-    if _r_badge != "auto":
-        parts.append([("model_label", f"REASON:{_r_badge[:4].upper()}")])
+    # 2026-12-19: /reasoning badge — always show the effective level, including
+    # auto's per-request choice, so the bar never hides what the model got.
+    _r_badge = _reasoning_status_label()
+    parts.append([("model_label", f"REASON:{_r_badge[:14].upper()}")])
     if ctx_pct is not None:
         parts.append([("ctx", _ctx_meter(ctx_pct))])
     if mem:
@@ -19430,6 +19560,7 @@ def handle(
     context_policy: Any | None = None,
 ) -> Any:
     """Delegates to orchestration module, with secrets redacted before return."""
+    globals()["_REASONING_AUTO_TEXT"] = user_text or ""
     reply = _orchestration_mod.handle(user_text, history, image_path, context_policy)
     if isinstance(reply, str):
         reply = secret_redact.redact_secrets(reply)
@@ -21310,12 +21441,20 @@ def main() -> None:
             )
             if not _arg or _arg == "status":
                 _rl = _reasoning_level()
-                print(f"  {BC}reasoning{X} depth: {BW}{_rl}{X}")
+                _r_eff = _resolve_reasoning_level(_REASONING_AUTO_TEXT)
+                _r_effort = _reasoning_effort_param(_REASONING_AUTO_TEXT)
+                if _rl == "auto":
+                    print(
+                        f"  {BC}reasoning{X} depth: {BW}auto{X} "
+                        f"→ {BW}{_r_eff}{X} for this request"
+                    )
+                else:
+                    print(f"  {BC}reasoning{X} depth: {BW}{_rl}{X}")
                 print(
                     f"     {D}opencode Go/Zen:{X} reasoning_effort="
-                    f"{_reasoning_effort_param() or '(model default)'}\n"
+                    f"{_r_effort or '(model default)'}\n"
                     f"     {D}ollama-cloud:{X} reasoning_effort="
-                    f"{_reasoning_effort_param() or '(model default)'}\n"
+                    f"{_r_effort or '(model default)'}\n"
                     f"     {D}qwen-cloud:{X} enable_thinking="
                     f"{str(_reasoning_think_value())[:1].upper() + str(_reasoning_think_value())[1:]}\n"
                     f"     {D}local:{X} uses its own thinking-lines config"
