@@ -1714,6 +1714,8 @@ def _synthesize_server_followup(module, history, *, reply_with_results, server_r
         "`DONE: <one-line summary>`.\n"
         "If browser work is next, emit the needed BROWSER_* directives after a one-line lead-in.\n"
         "Do NOT emit RUN, RUNTERM, READ, CREATE, or EDIT in this follow-up pass.\n"
+        "Do NOT emit SEARCH: or MCP_CALL: lines either. Answer the user now from the results "
+        "you have: name specific products and prices, and say plainly what is still unknown.\n"
         "Do NOT dump raw shell or file output verbatim unless exact text is necessary.\n\n"
         f"{server_results_block}"
     )
@@ -1736,8 +1738,29 @@ def _synthesize_server_followup(module, history, *, reply_with_results, server_r
             return ""
 
     out = _ask(messages)
+    # 2026-12-19: the model often answers this pass with MORE `SEARCH:` lines.
+    # Nothing ran them, so the chat ended on raw directives. Run them (twice
+    # at most), hand the model the new results, and ask again; at the end,
+    # never leave directive lines in the text the user sees.
+    for _ in range(2):
+        found = _run_search_directives(module, out) if out else []
+        if not found:
+            break
+        extra = "\n\n".join(f"SEARCH {q}:\n{str(r)[:1500]}" for q, r in found)
+        messages.append({"role": "assistant", "content": out})
+        messages.append({
+            "role": "user",
+            "content": "[MORE SEARCH RESULTS]\n" + extra
+            + "\n\nNow answer the user in plain words from all results so far. No more SEARCH lines.",
+        })
+        out = _ask(messages)
     if out:
-        return out
+        kept = [ln for ln in out.splitlines()
+                if not ln.lstrip().upper().startswith(("SEARCH:", "MCP_CALL:"))]
+        cleaned = "\n".join(kept).strip()
+        if cleaned:
+            return cleaned
+        return ""
     # 2026-12-19: the full history (with the raw search dump already in it)
     # sometimes got no answer from any model in the web chat, so the user
     # saw raw search output. Retry once with just the question and results.

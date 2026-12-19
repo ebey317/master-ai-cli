@@ -58,3 +58,37 @@ def test_empty_answer_is_retried_with_question_and_results_only():
     )
     assert out.startswith("A $150 heater")
     assert cloud.sizes == [3, 2]
+
+
+class _SearchThenAnswer:
+    """Model answers the first pass with another SEARCH line, then really answers."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def ask_cloud(self, messages, provider="opencode"):
+        self.calls += 1
+        if self.calls == 1:
+            return "Let me check one more price.\nSEARCH: 12V 50Ah LiFePO4 price"
+        return "Heater about $120 plus a 50Ah LiFePO4 about $130 comes to roughly $250."
+
+    def web_search(self, q):
+        return "1. Eco-Worthy 12V 50Ah LiFePO4 - $129"
+
+
+def test_extra_search_lines_are_run_and_the_user_gets_an_answer():
+    cloud = _SearchThenAnswer()
+    history = [
+        {"role": "user", "content": "heater and battery under $300"},
+        {"role": "assistant", "content": "SEARCH: x"},
+    ]
+    out = stt_server._synthesize_server_followup(
+        cloud,
+        history,
+        reply_with_results="SEARCH: x\n\nraw",
+        server_results_block="[PREVIOUS ROUND RESULTS] r",
+        provider="opencode",
+    )
+    assert "SEARCH:" not in out
+    assert "$250" in out
+    assert cloud.calls == 2
