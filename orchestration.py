@@ -2057,36 +2057,16 @@ def handle(
         "out job applications, submit resumes, or run a job-search-and-apply "
         'workflow (natural-language patterns: "apply to N jobs," "find '
         'HVAC jobs and apply," "submit my resume to this listing," "fill '
-        'out the application"), emit a single RUN_SKILL directive on line 1. '
-        "The skill is the orchestrator; you are NOT the orchestrator on this "
-        "kind of request. Trying to drive BROWSER_* directives turn-by-turn "
-        "yourself on a multi-application workflow will not converge — the "
-        "skill state machine is designed for this exact case.\n"
-        "Shape:\n"
-        '  RUN_SKILL: apply-job-session {"candidate_urls": [<list of '
-        'specific listing URLs OR one search URL>], "skip_drive_fetches": '
-        'true, "skip_inbox": true, "max_applications": <N from user>}\n'
-        "URL construction: if the user named a specific posting URL, use it "
-        'verbatim. If the user gave keywords + location (e.g. "HVAC install '
-        'jobs in Indianapolis on ZipRecruiter"), construct a ZipRecruiter '
-        "search URL: https://www.ziprecruiter.com/jobs-search?search=<keywords "
-        "URL-encoded>&location=<city,ST URL-encoded>. The skill handles "
-        "navigating, listing extraction, per-host adapter dispatch, skip "
-        "filtering (criminal-background-check phrases, skip-company list), "
-        "and operator-review gate at the form.\n"
-        "DO NOT emit BROWSER_NAV/CLICK/FILL directly for an apply-jobs intent. "
-        "DO NOT browser-search the web yourself first. The skill's "
-        "adapter_<host> functions handle browser navigation once they have "
-        "the URLs. If the user didn't name URLs and didn't give enough to "
-        "construct a search URL (no keywords or no location), ASK ONE "
-        "clarifying question on the missing piece and STOP.\n"
-        'Example — User: "Apply to 5 HVAC install jobs in Indianapolis on '
-        'ZipRecruiter. Skip All Trades Staffing."\n'
-        "Reply:\n"
-        'RUN_SKILL: apply-job-session {"candidate_urls": ["https://www.'
-        'ziprecruiter.com/jobs-search?search=HVAC+install&location=Indianapolis%2C+IN"], '
-        '"skip_drive_fetches": true, "skip_inbox": true, "max_applications": 5}\n'
-        "Dispatching the apply-job-session skill against ZipRecruiter for HVAC install in Indianapolis.\n\n"
+        'out the application"), do NOT emit RUN_SKILL: apply-job-session — '
+        "that skill is not installed in this build. There is no auto-apply "
+        "skill available here. ASK ONE clarifying question for the candidate "
+        "listing URLs (or a search URL plus keywords/location) and whether "
+        "the user wants you to research the listings or prepare an application. "
+        "If they provide URLs, use BROWSER_NAV / BROWSER_READ_PAGE to inspect "
+        "the listing and then ASK before any fill or submit. Never claim a "
+        "submission, reference number, or confirmation unless the user saw a "
+        "real confirmation page; otherwise report exactly what you could and "
+        "could not do. DO NOT browser-search the web yourself first.\n"
         "GOOGLE WORKSPACE INTENT — when the user asks about Gmail (read/search/send/reply), "
         "Google Calendar (list/create events), Google Drive (search/browse/upload), Google "
         "Sheets (read/update), Google Docs (read), or Google Contacts, emit a single RUN_SKILL "
