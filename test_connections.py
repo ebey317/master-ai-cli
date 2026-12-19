@@ -28,6 +28,11 @@ def test_tools_that_change_things_need_approval():
         ("sensei", "click"),
         ("sensei", "write_file"),
         ("sensei", "get_cookies"),
+        ("sensei", "fill"),
+        ("sensei", "key_press"),
+        ("sensei", "js_eval"),
+        ("sensei", "upload_file"),
+        ("sensei", "tab_close"),
         ("brand_new_server", "anything"),
     ]:
         assert connections.needs_approval(server, tool), (server, tool)
@@ -38,6 +43,9 @@ def test_read_only_tools_run_without_asking():
         ("websearch", "scrape_page"),
         ("email", "check_inbox"),
         ("sensei", "tab_list"),
+        ("sensei", "browse"),
+        ("sensei", "tab_create"),
+        ("sensei", "scroll"),
         ("tahuti", "cua_screenshot"),
     ]:
         assert not connections.needs_approval(server, tool), (server, tool)

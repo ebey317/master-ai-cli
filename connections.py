@@ -295,6 +295,20 @@ READ_ONLY_TOOLS: dict[str, frozenset[str]] = {
             "find",
             "list_client_profiles",
             "shortcuts_list",
+            # Navigation and viewing only: opening a page, switching tabs,
+            # waiting, scrolling, zooming and resizing change nothing the
+            # user has stored. Without these an unattended agent stopped at
+            # an approval card on the first step of every page check
+            # (2026-12-18, live). click, fill, key_press, js_eval, upload,
+            # get_cookies, tab_close and the rest stay gated.
+            "browse",
+            "tab_create",
+            "tab_switch",
+            "wait",
+            "scroll",
+            "scroll_to",
+            "zoom",
+            "resize_window",
         }
     ),
     "tahuti": frozenset({"cua_screenshot"}),
