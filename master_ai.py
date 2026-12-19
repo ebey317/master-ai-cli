@@ -9114,6 +9114,113 @@ def _aria_voice_settings() -> None:
         return None
 
 
+VOICES_DIR = Path.home() / "ai-controller" / "voices"
+
+
+def _read_voice_settings() -> dict[str, str]:
+    try:
+        lines = _SETTINGS.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {}
+    out: dict[str, str] = {}
+    for line in lines:
+        if "=" in line and not line.lstrip().startswith("#"):
+            key, value = line.split("=", 1)
+            out[key.strip().upper()] = value.strip()
+    return out
+
+
+def _voice_speed() -> float:
+    try:
+        speed = float(_read_voice_settings().get("VOICE_SPEED", "1.0"))
+    except ValueError:
+        return 1.0
+    return max(0.5, min(2.0, speed))
+
+
+def _voice_name() -> str:
+    name = _read_voice_settings().get("VOICE_VOICE", "aria").strip().lower()
+    if any(p.is_dir() and (p / "config.json").is_file() for p in VOICES_DIR.glob(name)):
+        return name
+    return "aria"
+
+
+def _voice_configs() -> dict[str, dict]:
+    voices: dict[str, dict] = {}
+    for path in sorted(VOICES_DIR.glob("*/config.json")):
+        try:
+            cfg = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        cfg["id"] = path.parent.name
+        voices[path.parent.name] = cfg
+    return voices
+
+
+def _voice_config() -> dict | None:
+    name = _voice_name()
+    cfg = _voice_configs().get(name)
+    if cfg is not None:
+        return cfg
+    try:
+        cfg = json.loads(ARIA_VOICE_CONFIG.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    cfg["id"] = name
+    return cfg
+
+
+def _voice_rate(base: str, speed: float) -> str:
+    """Scale an edge-tts rate string (+18%) by a 0.5-2.0 multiplier."""
+    m = re.match(r"^([+-]?)(\d+)(%?)$", (base or "").strip())
+    if not m:
+        return base
+    try:
+        value = int(m.group(2))
+    except ValueError:
+        return base
+    value = max(-50, min(200, int(round(value * speed))))
+    sign = "+" if value >= 0 else "-"
+    return f"{sign}{abs(value)}%"
+
+
+def _set_voice_setting(key: str, value: str) -> bool:
+    key = key.strip().upper()
+    try:
+        text = _SETTINGS.read_text(encoding="utf-8") if _SETTINGS.exists() else ""
+    except OSError:
+        text = ""
+    lines = [
+        line
+        for line in text.splitlines()
+        if line.split("=", 1)[0].strip().upper() != key
+    ]
+    lines.append(f"{key}={value}")
+    try:
+        _SETTINGS.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+
+def _set_voice_enabled(enabled: bool) -> bool:
+    try:
+        text = _SETTINGS.read_text(encoding="utf-8") if _SETTINGS.exists() else ""
+        lines = []
+        for line in text.splitlines():
+            key = line.split("=", 1)[0].strip() if "=" in line else ""
+            if key == "TTS_OFF":
+                continue
+            lines.append(line)
+        if not enabled:
+            lines.append("TTS_OFF=1")
+        _SETTINGS.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except OSError:
+        return False
+    globals()["TTS_ENABLED"] = enabled
+    return True
+
+
 # 2026-12-13, Elijah: "the restart voice, you can turn that off." Every
 # restart spoke "Picked back up..." and then read out the whole auto-resumed
 # answer -- three restarts in ten minutes, three long speeches. A restart now
@@ -9178,8 +9285,14 @@ def speak(text: str) -> Any:
             return False
 
     try:
-        aria = _aria_voice_settings()
-        edge_tts_bin = shutil.which("edge-tts") if aria else None
+        voice = _voice_config()
+        if voice is None:
+            log("TTS_ERROR: no voice config found")
+            return
+        speed = _voice_speed()
+        edge_tts_bin = (
+            shutil.which("edge-tts") if voice.get("engine") == "edge-tts" else None
+        )
         if edge_tts_bin and os.path.isfile("/usr/bin/ffmpeg"):
             tmp_mp3 = tmp.name + ".src.mp3"
             try:
@@ -9187,9 +9300,9 @@ def speak(text: str) -> Any:
                     [
                         edge_tts_bin,
                         "--voice",
-                        aria["voice"],
-                        f"--pitch={aria['pitch']}",
-                        f"--rate={aria['rate']}",
+                        voice.get("voice", ""),
+                        f"--pitch={voice.get('pitch', '+0Hz')}",
+                        f"--rate={_voice_rate(voice.get('rate', '+0%'), speed)}",
                         "--text",
                         text,
                         "--write-media",
@@ -9243,8 +9356,18 @@ def speak(text: str) -> Any:
         if _barge_in_since(_tts_t0):
             log("TTS_BARGE_SUPPRESSED: RT pressed before Piper fallback started")
             return
+        piper_model = voice.get("model")
+        model_path = Path(piper_model) if piper_model else PIPER_MODEL
+        if piper_model and not model_path.is_absolute():
+            model_path = VOICES_DIR / voice["id"] / model_path
+        if not model_path.exists():
+            model_path = PIPER_MODEL
+        piper_cmd = ["piper", "--model", str(model_path)]
+        if speed != 1.0:
+            piper_cmd += ["--length-scale", f"{1.0 / speed:.3f}"]
+        piper_cmd += ["--output_file", tmp.name]
         proc = subprocess.run(
-            ["piper", "--model", str(PIPER_MODEL), "--output_file", tmp.name],
+            piper_cmd,
             input=text.encode(),
             capture_output=True,
             timeout=30,
@@ -12171,7 +12294,7 @@ def show_hub() -> Any:
         ("kick", "force-restart engine if stuck"),
         ("clear cache", "wipe cached responses"),
         ("keys", "API key status"),
-        ("tts", "voice toggle / status"),
+        ("voice", "voice menu: status, on/off, voice, speed, stt"),
         ("cache", "cache stats"),
         ("approved", "auto-approved commands"),
         ("perms", "permissions wizard"),
@@ -12485,8 +12608,11 @@ def show_help() -> Any:
             [
                 ("v", "record voice (5 sec)"),
                 ("r <secs>", "record for N seconds"),
-                ("tts on", "enable voice replies"),
-                ("tts off", "disable voice replies"),
+                ("voice", "voice menu: status, on/off, voice, speed, stt"),
+                ("voice on|off", "enable/disable spoken replies"),
+                ("voice voice <name>", "set TTS voice (aria/joe)"),
+                ("voice speed <0.5-2>", "set speech rate"),
+                ("voice stt", "show STT capture path and fallbacks"),
             ],
         ),
         (
@@ -12745,10 +12871,10 @@ def show_tips() -> None:
     row("clear", "full session reset + engine restart (synonym for new)")
     row("kick", "force-restart engine via supervisor loop (use when stuck/hung)")
     row(
-        "tts on / tts off",
-        "toggle voice — replies spoken aloud (saved across restarts)",
+        "voice on / voice off",
+        "toggle spoken replies (use /voice speed <0.5-2> for rate)",
     )
-    row("tts", "show current voice status")
+    row("voice", "voice menu: status, voice, speed, STT path")
     row("mouse remote", "phone/RustDesk scrolling + taps")
     row("mouse local", "terminal drag-select copy on this machine")
     row("hints on/off", "toggle contextual tips after commands")
@@ -20300,6 +20426,11 @@ def main() -> None:
             )
             continue
 
+        # ── Voice menu ──────────────────────────────────────────────
+        if lo == "voice" or lo.startswith("voice "):
+            _handle_voice(cmd, lo)
+            continue
+
         # ── TTS toggle ────────────────────────────────────────
         if lo in ("tts on", "tts off", "tts"):
             s = _SETTINGS.read_text() if _SETTINGS.exists() else ""
@@ -23398,6 +23529,109 @@ def _handle_theme(cmd: str, lo: str) -> None:
             print(f"  {D}Saved for the next Sensei TUI launch.{X}")
     else:
         print(f"\n  {R}Could not switch CLI skin to {arg}.{X}")
+
+
+def _handle_voice(cmd: str, lo: str) -> None:
+    """Voice menu: TTS on/off, voice, speed, and the STT path.
+
+    `/voice` with no argument is a status read. Subcommands persist to
+    ~/.master_ai_settings (VOICE_SPEED, VOICE_VOICE, TTS_OFF) and take effect
+    on the next reply. STT is the capture path (v / r -> stt_server), not a
+    CLI toggle; `/voice stt` shows its provider order so the menu is honest.
+    """
+    arg = lo.split(None, 1)[1].strip().lower() if " " in lo else ""
+    speed = _voice_speed()
+
+    if arg in ("", "status", "show"):
+        cfg = _voice_config()
+        speed = _voice_speed()
+        voice_name = _voice_name()
+        label = (cfg or {}).get("label") or (cfg or {}).get("name") or voice_name
+        engine = (cfg or {}).get("engine", "edge-tts")
+        print(f"\n  {C}Voice menu:{X}")
+        print(
+            f"  TTS: {G if TTS_ENABLED else Y}{'ON' if TTS_ENABLED else 'OFF'}{X}"
+            f"  {D}spoken replies{X}"
+        )
+        print(f"  Voice: {W}{label}{X} {D}({voice_name}, {engine}){X}")
+        print(f"  Speed: {W}{speed:.2f}x{X} {D}(0.5-2.0){X}")
+        print(
+            "  STT: browser mic / stt_server :8080 -> MiMo -> Groq -> offline Whisper"
+        )
+        print(f"  {D}Subcommands: on|off, voice <name>, speed <0.5-2>, stt{X}")
+        return
+
+    if arg in ("on", "tts on"):
+        if _set_voice_enabled(True):
+            print(glyphs.tag("🔊", f"{G}Voice on — replies will be spoken.{X}"))
+        else:
+            print(
+                glyphs.tag(
+                    "⚠", f"{Y}Could not enable voice; check ~/.master_ai_settings.{X}"
+                )
+            )
+        return
+
+    if arg in ("off", "tts off"):
+        if _set_voice_enabled(False):
+            print(glyphs.tag("🔇", f"{Y}Voice off. Type '/voice on' to re-enable.{X}"))
+        else:
+            print(
+                glyphs.tag(
+                    "⚠", f"{Y}Could not disable voice; check ~/.master_ai_settings.{X}"
+                )
+            )
+        return
+
+    if arg.startswith("speed "):
+        try:
+            speed = float(arg.split(None, 1)[1])
+        except (IndexError, ValueError):
+            print(f"  {R}Usage: /voice speed <0.5-2.0>{X}")
+            return
+        if not 0.5 <= speed <= 2.0:
+            print(f"  {R}Speed must be between 0.5 and 2.0.{X}")
+            return
+        if not _set_voice_setting("VOICE_SPEED", f"{speed:.2f}"):
+            print(glyphs.tag("⚠", f"{Y}Could not save speed.{X}"))
+            return
+        print(glyphs.tag("✅", f"{G}Voice speed set to {speed:.2f}x.{X}"))
+        return
+
+    if arg.startswith("voice "):
+        name = arg.split(None, 1)[1].strip().lower()
+        available = _voice_configs()
+        if name not in available:
+            print(f"  {R}Unknown voice: {name}{X}")
+            print(f"  {D}Use one of: {', '.join(available) or 'aria'}{X}")
+            return
+        if not _set_voice_setting("VOICE_VOICE", name):
+            print(glyphs.tag("⚠", f"{Y}Could not save voice.{X}"))
+            return
+        label = available[name].get("label") or available[name].get("name") or name
+        print(glyphs.tag("✅", f"{G}Voice set to {label} ({name}).{X}"))
+        return
+
+    if arg == "stt":
+        print(f"  {C}STT path:{X} browser mic / `v` or `r <secs>` -> stt_server :8080")
+        print(
+            f"  {D}Fallbacks: MiMo -> Groq -> offline Whisper (WHISPER_MODEL={WHISPER_MODEL}){X}"
+        )
+        print(
+            f"  {D}There is no separate CLI STT toggle; capture is always available.{X}"
+        )
+        return
+
+    if arg == "tts":
+        print(
+            f"  TTS: {'ON' if TTS_ENABLED else 'OFF'}  speed {speed:.2f}x  voice {_voice_name()}"
+        )
+        return
+
+    print(f"  {R}Unknown voice command: {arg}{X}")
+    print(
+        f"  {D}Use: /voice status | /voice on|off | /voice voice <name> | /voice speed <0.5-2> | /voice stt{X}"
+    )
 
 
 def _handle_model(cmd: str, lo: str) -> str:

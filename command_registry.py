@@ -155,6 +155,7 @@ COMMANDS = [
     ("top", "jump to oldest chat", False, "nav"),
     ("tour", "open walkthrough", False, "general"),
     ("transcript", "save transcript", False, "general"),
+    ("voice", "voice menu: status, on/off, voice, speed, stt", True, "settings"),
     ("tts", "voice status", False, "settings"),
     ("tts off", "disable voice replies", False, "settings"),
     ("tts on", "enable voice replies", False, "settings"),
