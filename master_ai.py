@@ -19580,6 +19580,30 @@ def handle_image_status(user_text: Any, arg: str, history: list) -> None:
     history.append({"role": "assistant", "content": msg})
 
 
+NO_AI_CONNECTED_MESSAGE = (
+    "No AI is connected yet, so I can't answer. "
+    "Run `master-ai --setup` and paste a key from any AI service you use "
+    "(or install Ollama for a free model on this computer). Then ask me again."
+)
+
+
+def _no_ai_connected() -> bool:
+    """True when there is no cloud key and no local chat model to answer with."""
+    try:
+        if any(str(v or "").strip() for v in KEYS.values()):
+            return False
+    except Exception:
+        return False
+    try:
+        import setup_wizard
+
+        if setup_wizard._ollama_models():
+            return False
+    except Exception:
+        pass
+    return True
+
+
 @runtime_host.bound(_sys.modules[__name__])
 @_tracks_turn_activity
 def handle(
@@ -19589,6 +19613,10 @@ def handle(
     context_policy: Any | None = None,
 ) -> Any:
     """Delegates to orchestration module, with secrets redacted before return."""
+    # 2026-12-19: a new user who skipped every key got six rounds of red
+    # "whole chain failed" lines. Say it once, in plain words.
+    if _no_ai_connected():
+        return NO_AI_CONNECTED_MESSAGE
     globals()["_REASONING_AUTO_TEXT"] = user_text or ""
     reply = _orchestration_mod.handle(user_text, history, image_path, context_policy)
     if isinstance(reply, str):
@@ -20861,6 +20889,8 @@ def main() -> None:
         if _SENSEI_APP is not None:
             _show_tui_credit_roll(cloud_status, mem_count, update_color, update_message)
         else:
+            if not os.path.exists(os.path.expanduser("~/scripts/brand.sh")):
+                raise FileNotFoundError("brand.sh")  # plain banner below
             subprocess.run(
                 "source ~/scripts/brand.sh && banner_master_ai",
                 shell=True,
