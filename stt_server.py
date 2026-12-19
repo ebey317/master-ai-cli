@@ -1683,6 +1683,17 @@ def _format_server_action_results(action_results):
         return "[PREVIOUS ROUND RESULTS]\n" + "\n".join(rows)
 
 
+def _saved_ui_mode(path=None):
+    """The mode the /mode toggle saved ("plan", "review" or "auto"), else ""."""
+    try:
+        p = path or os.path.expanduser("~/.master_ai_mode")
+        with open(p) as fh:
+            v = fh.read().strip().lower()
+        return v if v in ("plan", "review", "auto") else ""
+    except Exception:
+        return ""
+
+
 def _cloud_followup_provider(model_name):
     model_name = (model_name or "").strip()
     if model_name in {
@@ -2562,6 +2573,12 @@ def api_handle(payload):
     # when the extension omitted `mode` in the continuation payload.
     _m_module_for_mode = sys.modules.get("master_ai")
     _module_mode_default = getattr(_m_module_for_mode, "MODE", "plan") if _m_module_for_mode else "plan"
+    # 2026-12-19: the web app never sends a mode, and the server process
+    # starts in "plan" because master_ai reads a different file than the
+    # /mode toggle writes. So after every restart the web chat silently
+    # stopped running searches. Use the mode the user actually chose.
+    if not mode_req and str(payload.get("source") or "").strip().lower() == "pupil":
+        mode_req = _saved_ui_mode()
     effective_mode = (mode_req or _module_mode_default or "plan").lower()
     if effective_mode not in ("plan", "review", "auto", "quick"):
         effective_mode = "plan"

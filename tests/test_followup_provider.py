@@ -92,3 +92,12 @@ def test_extra_search_lines_are_run_and_the_user_gets_an_answer():
     assert "SEARCH:" not in out
     assert "$250" in out
     assert cloud.calls == 2
+
+
+def test_saved_ui_mode_reads_the_toggle_file(tmp_path):
+    f = tmp_path / "mode"
+    f.write_text("auto\n")
+    assert stt_server._saved_ui_mode(str(f)) == "auto"
+    f.write_text("nonsense")
+    assert stt_server._saved_ui_mode(str(f)) == ""
+    assert stt_server._saved_ui_mode(str(tmp_path / "missing")) == ""
