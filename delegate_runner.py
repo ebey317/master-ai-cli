@@ -47,6 +47,7 @@ import sys
 import tempfile
 import textwrap
 import time
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -516,12 +517,13 @@ def free_worker_provider() -> str:
     return "opencode"
 
 
-def run_subagent(
+def _run_subagent_impl(
     goal: str,
     context: dict[str, Any] | None = None,
     toolsets: list[str] | None = None,
     max_turns: int = 6,
     timeout_s: int = DEFAULT_TIMEOUT_S,
+    _track_key: str | None = None,
 ) -> dict[str, Any]:
     """Delegate `goal` to a real model-backed subagent operating on the
     real project directory (context["cwd"], falling back to os.getcwd()).
@@ -536,6 +538,7 @@ def run_subagent(
     context = context or {}
     real_cwd = context.get("cwd") or os.getcwd()
     tier, explicit_provider, clean_goal = _parse_delegate_goal(goal)
+    import subagent_status as _ss
 
     pinned = getattr(_ma, "PINNED_MODEL", None)
     use_local = False
@@ -612,14 +615,38 @@ def run_subagent(
                 reply = _ma.ask_cloud(history, provider=provider)
                 streamed = False
             turns += 1
+            if _track_key:
+                _ss.update(
+                    _track_key,
+                    state="working",
+                    activity=f"turn {turns} model reply",
+                    progress=min(0.95, turns / max(1, max_turns)),
+                )
             if not reply:
                 err = f"model returned no reply (route={'local:' + str(local_model) if use_local else provider})"
                 ok = False
                 break
             turn_log.append(f"[turn {turns}] {reply[:800]}")
+            if _track_key:
+                first = next(
+                    (ln.strip() for ln in reply.splitlines() if ln.strip()), ""
+                )
+                _ss.update(
+                    _track_key,
+                    state="working",
+                    activity=f"turn {turns}: {first[:100]}",
+                    progress=min(0.95, turns / max(1, max_turns)),
+                )
             result_text = _ma.process_reply(
                 reply, history, streamed=streamed, continue_after_tools=True
             )
+            if _track_key:
+                _ss.update(
+                    _track_key,
+                    state="working",
+                    activity=f"turn {turns} processed",
+                    progress=1.0 if result_text else turns / max(1, max_turns),
+                )
         if result_text is None and ok:
             err = f"hit max_turns ({max_turns}) without a final answer"
             ok = False
@@ -648,10 +675,71 @@ def run_subagent(
     }
 
 
+def run_subagent(
+    goal: str,
+    context: dict[str, Any] | None = None,
+    toolsets: list[str] | None = None,
+    max_turns: int = 6,
+    timeout_s: int = DEFAULT_TIMEOUT_S,
+) -> dict[str, Any]:
+    """Public delegation entry point with live status-bar tracking."""
+    import subagent_status as _ss
+
+    label = " ".join((goal or "subagent").split())[:120] or "subagent"
+    key = _ss.start(
+        label, activity="starting", progress=0.0, detail=(goal or "")[:1000]
+    )
+    try:
+        result = _run_subagent_impl(
+            goal,
+            context=context,
+            toolsets=toolsets,
+            max_turns=max_turns,
+            timeout_s=timeout_s,
+            _track_key=key,
+        )
+        ok = bool(result.get("ok"))
+        detail = result.get("summary") or result.get("stderr") or ""
+        _ss.finish(key, ok=ok, detail=str(detail)[:1000])
+        return result
+    except Exception as e:
+        _ss.finish(key, ok=False, detail=f"{type(e).__name__}: {e}")
+        raise
+
+
 # Convenience helper: directly run a registered subagent by name.
 # 2026-09-25: kept for anyone who wants the deterministic, no-model,
 # sandboxed registry dispatch on purpose -- no longer the public
 # `run_subagent`/`delegate_task` path (see block comment above).
+def _track_sandboxed(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        import subagent_status as _ss
+
+        goal = kwargs.get("goal") or (args[0] if args else "subagent")
+        label = " ".join(str(goal).split())[:120] or "subagent"
+        key = _ss.start(
+            label,
+            activity="starting child runner",
+            progress=0.0,
+            detail=str(goal)[:1000],
+        )
+        try:
+            result = fn(*args, **kwargs)
+            _ss.finish(
+                key,
+                ok=bool(result.get("ok")),
+                detail=str(result.get("summary") or result.get("stderr") or "")[:1000],
+            )
+            return result
+        except Exception as e:
+            _ss.finish(key, ok=False, detail=f"{type(e).__name__}: {e}")
+            raise
+
+    return wrapper
+
+
+@_track_sandboxed
 def run_subagent_sandboxed(
     goal: str,
     context: dict[str, Any] | None = None,

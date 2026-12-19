@@ -74,6 +74,8 @@ from prompt_toolkit.widgets import Box, Dialog, Frame, RadioList, TextArea
 from prompt_toolkit.widgets.base import Border
 
 import sensei_selection
+import subagent_status
+from cli_theme import CLI_THEMES, save_cli_theme
 
 # Rounded corners on every frame and dialog: the one change that most separates
 # a polished terminal app from a boxy one.
@@ -653,6 +655,8 @@ class SafeFormattedTextControl(FormattedTextControl):
 
 
 class SenseiApp:
+    _theme = CLI_THEMES["master-ai"]
+
     def __init__(self, model_catalog_fn=None, on_interrupt=None) -> None:
         # model_catalog_fn(query) -> [(pin_value, display, hint), ...]. Lets
         # "/model <query>" show a live picker across every provider key
@@ -1051,7 +1055,10 @@ class SenseiApp:
     }
 
     def _build_style(self, mode: str) -> Style:
-        accent = self._MODE_ACCENT.get(mode, "#2266cc")
+        theme = getattr(self, "_theme", None) or CLI_THEMES["master-ai"]
+        accent = theme.accent
+        surface = theme.surface.lstrip("#")
+        text = theme.text.lstrip("#")
         # Chrome follows the mode accent — frame borders, header, and
         # label all shift color when the mode changes. Plan=muted red,
         # Review=amber, Auto=green. The stoplight signal spans the full
@@ -1120,11 +1127,11 @@ class SenseiApp:
                 # surfaced card, not a transparent hole) and an explicit
                 # light foreground, so contrast doesn't depend on the
                 # terminal's own default colors.
-                "dialog": "bg:#1c1c1c",
-                "dialog.body": "bg:#1c1c1c #dddddd",
+                "dialog": f"bg:#{surface}",
+                "dialog.body": f"bg:#{surface} #{text}",
                 "dialog frame.label": f"{accent} bold",
-                "radio": "bg:#1c1c1c #dddddd",
-                "radio-selected": f"bg:{accent} #ffffff bold",
+                "radio": f"bg:#{surface} #{text}",
+                "radio-selected": f"bg:{accent} {accent} bold",
                 "radio-checked": f"{accent} bold",
                 "radio-number": "#888888 bg:#1c1c1c",
             }
@@ -1141,6 +1148,20 @@ class SenseiApp:
             self._app.invalidate()
         except Exception:
             pass
+
+    def set_theme(self, name: str) -> bool:
+        """Switch the CLI skin, save it, and repaint the running TUI."""
+        if name not in CLI_THEMES:
+            return False
+        if not save_cli_theme(name):
+            return False
+        self._theme = CLI_THEMES[name]
+        try:
+            self._app.style = self._build_style(getattr(self, "_mode", "auto"))
+            self._app.invalidate()
+        except Exception:
+            pass
+        return True
 
     # ── rendering callbacks ────────────────────────────────────
 
@@ -1346,6 +1367,17 @@ class SenseiApp:
             fragments.append(("class:status.sep", sep_text + "…"))
         fragments.append(("class:status.sep", " "))
         return FormattedText(fragments)
+
+    def _render_subagents(self):
+        # Live sub-agent board, rendered as the same fragments the TUI uses.
+        # Kept as a method so the /agents panel and the status bar share one
+        # source of truth with the CLI renderer in subagent_status.py.
+        lines = subagent_status.render_expanded(width=120)
+        if not lines:
+            return FormattedText([("class:subagent.empty", "  SUBAGENTS · none\n")])
+        return FormattedText(
+            [(f"class:subagent.{i % 2}", line + "\n") for i, line in enumerate(lines)]
+        )
 
     def _render_header(self):
         width = max(10, _term_size().columns)
