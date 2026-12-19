@@ -3,9 +3,15 @@
 import stt_server
 
 
-def test_mimo_models_use_default_lane_not_groq():
-    assert stt_server._cloud_followup_provider("mimo-pro") == "opencode"
+def test_answer_pass_uses_the_users_own_model_not_groq_or_the_free_lane():
+    assert stt_server._cloud_followup_provider("mimo-pro") == "mimo-pro"
     assert stt_server._cloud_followup_provider("") == "opencode"
+
+
+def test_free_capped_lane_is_asked_last():
+    lanes = stt_server._answer_lanes("mimo-pro")
+    assert lanes[0] == "mimo-pro" and lanes[-1] == "opencode"
+    assert len(lanes) == len(set(lanes))
 
 
 def test_named_provider_models_keep_their_provider():
@@ -57,7 +63,7 @@ def test_empty_default_lane_falls_to_a_named_lane():
         provider="opencode",
     )
     assert out.startswith("A $150 heater")
-    assert cloud.providers == ["opencode", "mimo-flash"]
+    assert cloud.providers[0] == "opencode" and cloud.providers[-1] == "mimo-flash"
 
 
 class _SearchThenAnswer:
@@ -233,3 +239,21 @@ def test_refused_check_never_leaves_the_user_with_an_empty_turn():
         provider="opencode",
     )
     assert out.startswith("I could not check that safely")
+
+
+def test_done_bookkeeping_line_is_hidden_from_the_reader():
+    live = (
+        "You're signed into GitHub as **ebey317** with **16 public repos**.\n\n"
+        "DONE: GitHub account ebey317 confirmed with 16 public repos."
+    )
+    assert stt_server._hide_done_lines(live) == (
+        "You're signed into GitHub as **ebey317** with **16 public repos**."
+    )
+
+
+def test_reply_that_is_only_a_done_line_keeps_its_summary():
+    assert (
+        stt_server._hide_done_lines("DONE: Listed all 17 repos.")
+        == "Listed all 17 repos."
+    )
+    assert stt_server._hide_done_lines("No done line here.") == "No done line here."

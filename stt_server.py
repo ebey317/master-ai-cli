@@ -1716,10 +1716,47 @@ def _cloud_followup_provider(model_name):
     }:
         return model_name
     # 2026-12-19: every other model (mimo-pro, mimo-flash, glm, ...) used to
-    # fall to "groq", which fails on a real search block, so the web chat
-    # showed raw search output and never answered. Use the default lane
-    # (it has its own backup chain) instead.
+    # fall to "groq", which fails on a real search block. Then "opencode"
+    # was used, but that lane is a free model with a daily cap: once spent it
+    # 429s on every answer and the next backup hit a 12s cap, so each answer
+    # waited through two dead lanes. Ask the model the user picked -- it is
+    # the one that just answered this same turn.
+    if model_name and "/" not in model_name and model_name != "opencode":
+        return model_name
     return "opencode"
+
+
+def _answer_lanes(provider):
+    """The user's lane first, then paid/stable lanes, the free capped lane last."""
+    lanes = []
+    for lane in (provider, "mimo-pro", "mimo-flash", "ollama-cloud", "opencode"):
+        if lane and lane not in lanes:
+            lanes.append(lane)
+    return lanes
+
+
+_DONE_LINE_RE = re.compile(r"^\s*(?:\*\*)?DONE:(?:\*\*)?\s*(.*?)\s*$", re.IGNORECASE)
+
+
+def _hide_done_lines(reply):
+    """Drop the agent's `DONE: <summary>` bookkeeping line from text a person reads.
+
+    The DONE action is still parsed from the raw reply; only the visible text
+    changes. A reply that is nothing but a DONE line keeps its summary as the
+    answer so the turn is never empty.
+    """
+    text = str(reply or "")
+    kept, summaries = [], []
+    for ln in text.splitlines():
+        m = _DONE_LINE_RE.match(ln)
+        if m:
+            summaries.append(m.group(1))
+        else:
+            kept.append(ln)
+    if not summaries:
+        return text
+    visible = "\n".join(kept).strip()
+    return visible or " ".join(x for x in summaries if x).strip()
 
 
 _ANSWER_PASS_COMMAND_RE = re.compile(
@@ -1810,7 +1847,7 @@ def _synthesize_server_followup(module, history, *, reply_with_results, server_r
         ]
 
     def _ask_with_fallbacks(msgs):
-        for prov in (provider, "mimo-flash", "mimo-pro", "ollama-cloud"):
+        for prov in _answer_lanes(provider):
             out = _ask(msgs, prov)
             if _answer_pass_usable(out):
                 return out
@@ -1851,7 +1888,7 @@ def _synthesize_server_followup(module, history, *, reply_with_results, server_r
             "Answer the user now in plain words from the results above. "
             "No commands. Say plainly what is still unknown."
         )})
-        for prov in (provider, "mimo-flash", "mimo-pro", "ollama-cloud"):
+        for prov in _answer_lanes(provider):
             answer = _words_only(_ask(messages, prov))
             if answer:
                 break
@@ -3602,6 +3639,9 @@ def api_handle(payload):
                            action={"turn_id": turn_id, "round_num": round_num, "mode": effective_mode})
     except Exception:
         pass
+
+    if source == "pupil":
+        reply = _hide_done_lines(reply)
 
     return {
         "reply": reply or "",
