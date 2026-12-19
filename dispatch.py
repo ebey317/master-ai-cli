@@ -575,6 +575,35 @@ def _xml_tool_calls_to_directives(reply: str) -> Any:
                         f"{old_text.strip(chr(10))}\n>>>FIND\n"
                         f"<<<REPLACE\n{new_text.strip(chr(10))}\n>>>REPLACE"
                     )
+            # 2026-12-19: MiMo sometimes batches directives as one call:
+            # <function=server-dispatch><parameter=directives>["RUN cmd", ...]
+            # Each string is "VERB rest". Without this the web chat ended on
+            # the raw markup and never ran anything.
+            _batch = pmap.get("directives")
+            if _batch is not None:
+                try:
+                    import json as _json
+
+                    _items = _json.loads(_batch.strip())
+                except Exception:
+                    _items = None
+                if isinstance(_items, list):
+                    _lines = []
+                    for _it in _items:
+                        _mm = re.match(
+                            r"^\s*([A-Za-z_]+)\s*:?\s+(.+?)\s*$", str(_it), re.DOTALL
+                        )
+                        if _mm:
+                            _lines.append(
+                                f"{_mm.group(1).upper()}: "
+                                + " ".join(
+                                    ln.strip()
+                                    for ln in _mm.group(2).splitlines()
+                                    if ln.strip()
+                                )
+                            )
+                    if _lines:
+                        return "\n".join(_lines)
             # Prefer a "command" parameter when one exists — bash/shell-style
             # calls commonly carry an extra "description" parameter alongside
             # it, which is not the payload to execute.

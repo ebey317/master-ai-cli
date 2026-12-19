@@ -2464,7 +2464,7 @@ _XML_PARAM_RE = re.compile(
 # Both now allow the colon, and an unclosed tag runs to the next tag of the
 # same kind or the end of the reply.
 _XML_FUNCTION_RE = re.compile(
-    r"<function\s*=\s*([A-Za-z_][A-Za-z0-9_]*)\s*:?\s*>"
+    r"<function\s*=\s*([A-Za-z_][A-Za-z0-9_-]*)\s*:?\s*>"
     r"(.*?)(?:</function\s*>|(?=<function\s*=)|\Z)",
     re.IGNORECASE | re.DOTALL,
 )
