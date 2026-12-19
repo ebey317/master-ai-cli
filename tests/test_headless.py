@@ -218,3 +218,31 @@ def test_create_body_in_unnamed_content_parameter(tmp_path, monkeypatch):
     assert "def bulk_add_report" in actions[0].create_content
     assert "Created" in headless_runner._execute_action(actions[0])
     assert "def bulk_add_report" in (tmp_path / "inventory_report.py").read_text()
+
+
+def test_xml_create_data_and_edit_old_new(tmp_path, monkeypatch):
+    from headless_runner import HeadlessRunner, _execute_action
+
+    monkeypatch.chdir(tmp_path)
+    xml = (
+        "<tool_call><function=CREATE>"
+        "<parameter=path>inventory.py</parameter>"
+        "<parameter=data><<<CONTENT\n"
+        "class Inventory:\n"
+        "    def __init__(self):\n"
+        "        self.items = {}\n"
+        "CONTENT</parameter></function></tool_call>"
+        "<tool_call><function=EDIT>"
+        "<parameter=path>inventory.py</parameter>"
+        "<parameter=old>class Inventory:</parameter>"
+        "<parameter=new>class Inventory:\n    def hello(self):\n        return 1</parameter>"
+        "</function></tool_call>"
+    )
+    actions = HeadlessRunner._parse_actions(None, xml)
+    assert [a.kind for a in actions] == ["CREATE", "EDIT"]
+    assert _execute_action(actions[0]) == "Created inventory.py"
+    assert _execute_action(actions[1]) == "Edited inventory.py"
+    text = (tmp_path / "inventory.py").read_text()
+    assert "def hello" in text
+    assert "<<<CONTENT" not in text
+    assert "CONTENT" not in text

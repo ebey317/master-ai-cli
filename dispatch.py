@@ -520,6 +520,61 @@ def _xml_tool_calls_to_directives(reply: str) -> Any:
             name = _XML_FUNCTION_NAME_ALIASES.get(raw_name, raw_name.upper())
             body = m.group(2)
             params = _XML_FUNCTION_PARAM_RE.findall(body)
+            pmap = {str(k).strip().lower(): (v or "") for k, v in params}
+            # CREATE/EDIT often carry their payload under data/content/old/new
+            # rather than a single "command" parameter. Emit a real block so
+            # the body is not mistaken for the target path.
+            if name == "CREATE":
+                path = next(
+                    (pmap[k] for k in ("path", "file", "name") if pmap.get(k)),
+                    None,
+                )
+                content = next(
+                    (
+                        pmap[k]
+                        for k in ("content", "data", "body", "text", "code")
+                        if k in pmap
+                    ),
+                    None,
+                )
+                if path and content is not None:
+                    content_lines = content.strip("\n").splitlines()
+                    if (
+                        content_lines
+                        and content_lines[0].strip().upper() == "<<<CONTENT"
+                    ):
+                        content_lines = content_lines[1:]
+                    if content_lines and content_lines[-1].strip().upper() == "CONTENT":
+                        content_lines = content_lines[:-1]
+                    content = "\n".join(content_lines).strip("\n")
+                    return f"CREATE: {path.strip()}\n<<<CONTENT\n{content}\nCONTENT"
+            elif name == "EDIT":
+                path = next(
+                    (pmap[k] for k in ("path", "file", "name") if pmap.get(k)),
+                    None,
+                )
+                old_text = next(
+                    (
+                        pmap[k]
+                        for k in ("old", "old_code", "old_text", "find")
+                        if k in pmap
+                    ),
+                    None,
+                )
+                new_text = next(
+                    (
+                        pmap[k]
+                        for k in ("new", "new_code", "new_text", "replace")
+                        if k in pmap
+                    ),
+                    None,
+                )
+                if path and old_text is not None and new_text is not None:
+                    return (
+                        f"EDIT: {path.strip()}\n<<<FIND\n"
+                        f"{old_text.strip(chr(10))}\n>>>FIND\n"
+                        f"<<<REPLACE\n{new_text.strip(chr(10))}\n>>>REPLACE"
+                    )
             # Prefer a "command" parameter when one exists — bash/shell-style
             # calls commonly carry an extra "description" parameter alongside
             # it, which is not the payload to execute.
