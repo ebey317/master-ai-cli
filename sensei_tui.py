@@ -724,6 +724,7 @@ class SenseiApp:
         # Elijah 2026-04-21: "animate the handoff plan with thoughts and turn
         # off all the other thoughts during the handoff plan. three different
         # modes for the thoughts."
+        self._mode_now: Callable[[str], object] | None = None
         self._plan_pending = False
         self._handoff_active = False
         self._handoff_cycle = itertools.cycle(
@@ -1781,28 +1782,7 @@ class SenseiApp:
             if state and getattr(state, "completions", None):
                 buf.complete_previous()
                 return
-            current = getattr(self, "_mode", "plan") or "plan"
-            cycle = ("plan", "review", "auto")
-            try:
-                idx = cycle.index(current)
-            except ValueError:
-                idx = -1
-            nxt = cycle[(idx + 1) % len(cycle)]
-            # Mirror the Enter handler's submit path (line 854 _submit) — the
-            # buffer's accept_handler isn't wired, so validate_and_handle()
-            # is a no-op here. We have to dispatch through self._on_submit
-            # directly, same as a real Enter press would.
-            text = f"mode {nxt}"
-            self._input.text = ""
-            self._scroll_offset = 0
-            self.write("\n" + you_line(text, max(20, _term_size().columns - 4)) + "\n")
-            if self._on_submit:
-                t = threading.Thread(
-                    target=self._safe_dispatch,
-                    args=(text,),
-                    daemon=True,
-                )
-                t.start()
+            self._cycle_mode()
 
         # Single scroll binding — Shift+Up / Shift+Down. Elijah's pick
         # 2026-04-19: "only want one" + "hold is scroll." Shift is a real
@@ -2368,6 +2348,40 @@ class SenseiApp:
     def run_in_terminal(self, fn: Callable[[], object]):
         """Suspend the TUI, run a classic stdin/stdout block, then redraw."""
         return self._app.run_in_terminal(fn, in_executor=False)
+
+    def _cycle_mode(self) -> str:
+        """Move to the next mode (plan -> review -> auto -> plan) and return it.
+
+        Runs the switch DIRECTLY through ``self._mode_now`` when master_ai has
+        registered one. The old path submitted "mode <name>" like typed text,
+        and typed text waits behind whatever the agent is doing: during a
+        plan round or a model call the mode key looked dead and the switches
+        piled up (2026-12-19, live: two queued "mode review" lines behind a
+        failing plan debate). Without a direct handler it falls back to the
+        submit path.
+        """
+        current = getattr(self, "_mode", "plan") or "plan"
+        cycle = ("plan", "review", "auto")
+        try:
+            idx = cycle.index(current)
+        except ValueError:
+            idx = -1
+        nxt = cycle[(idx + 1) % len(cycle)]
+        direct = getattr(self, "_mode_now", None)
+        if callable(direct):
+            self._input.text = ""
+            self._scroll_offset = 0
+            threading.Thread(target=direct, args=(nxt,), daemon=True).start()
+            return nxt
+        text = f"mode {nxt}"
+        self._input.text = ""
+        self._scroll_offset = 0
+        self.write("\n" + you_line(text, max(20, _term_size().columns - 4)) + "\n")
+        if self._on_submit:
+            threading.Thread(
+                target=self._safe_dispatch, args=(text,), daemon=True
+            ).start()
+        return nxt
 
     def register_menu(self, name, factory):
         """Make bare `/name` open a float-over settings menu from factory()."""
