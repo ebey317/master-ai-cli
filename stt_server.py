@@ -1688,7 +1688,11 @@ def _cloud_followup_provider(model_name):
         "openrouter", "openai", "anthropic",
     }:
         return model_name
-    return "groq"
+    # 2026-12-19: every other model (mimo-pro, mimo-flash, glm, ...) used to
+    # fall to "groq", which fails on a real search block, so the web chat
+    # showed raw search output and never answered. Use the default lane
+    # (it has its own backup chain) instead.
+    return "opencode"
 
 
 def _synthesize_server_followup(module, history, *, reply_with_results, server_results_block, provider):
