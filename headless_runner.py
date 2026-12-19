@@ -228,7 +228,17 @@ def _run_shell(command: str, *, allow_destructive: bool = False) -> str:
         proc = subprocess.run(
             argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
         )
-        return f"Output of `{command}`:\n{proc.stdout}"
+        out = proc.stdout
+        if _fence_on() and "Read-only file system" in out:
+            # Without this the model blamed the disk and told the user to
+            # remount it read-write (2026-12-19).
+            out += (
+                "\n[write fence] That path is outside the working folder, which "
+                "is read-only for this run on purpose. The disk is fine; do not "
+                "suggest remounting. Tell the user the file was not written "
+                "because of the fence, and that --allow-write DIR permits it.\n"
+            )
+        return f"Output of `{command}`:\n{out}"
     except Exception as e:
         return f"Error running `{command}`: {e}"
 

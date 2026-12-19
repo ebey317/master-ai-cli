@@ -94,6 +94,7 @@ def test_shell_commands_cannot_write_outside(dirs):
         f"sed -i s/original/changed/ {outside}/keep.txt; echo ok > inside.txt",
     )
     assert "Read-only file system" in out  # the model is told why
+    assert "[write fence]" in out and "disk is fine" in out
     assert (outside / "keep.txt").read_text() == "original"
     assert not (outside / "new.txt").exists()
     assert (work / "inside.txt").read_text().strip() == "ok"
