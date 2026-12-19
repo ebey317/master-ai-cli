@@ -1766,9 +1766,11 @@ class SenseiApp:
 
             - Completion menu open → step backward through choices (terminal
               standard reverse-tab behavior).
-            - Input has text → start completion against the current text
-              (don't drop the user's in-progress prompt to cycle mode).
-            - Input empty → cycle mode: type the next `mode <name>` command
+            - Input empty or has text → cycle mode. Shift+Tab is the
+              mode/agency-level switch, not a generic completion key;
+              starting completion on a half-typed prompt would leave the
+              user in whatever mode they were already in.
+            - Cycle mode: type the next `mode <name>` command
               and submit it. The existing command parser in master_ai.py
               handles save_mode() + _SENSEI_APP.set_mode() + chrome repaint,
               so we don't duplicate that logic here.
@@ -1777,10 +1779,6 @@ class SenseiApp:
             state = getattr(buf, "complete_state", None)
             if state and getattr(state, "completions", None):
                 buf.complete_previous()
-                return
-            if buf.text:
-                # Non-empty input — preserve reverse-completion behavior.
-                buf.start_completion(select_first=False)
                 return
             current = getattr(self, "_mode", "plan") or "plan"
             cycle = ("plan", "review", "auto")
