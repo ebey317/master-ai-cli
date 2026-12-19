@@ -159,6 +159,9 @@ def test_handle_plan_go_executes_original_structured_plan(monkeypatch):
 
     import master_ai
 
+    monkeypatch.setattr(
+        master_ai, "_no_ai_connected", lambda: False
+    )  # this test fakes the debate
     fake_sr = types.SimpleNamespace(
         _model_chat=lambda *a, **k: ("",),
         run_plan_debate=lambda *a, **k: {

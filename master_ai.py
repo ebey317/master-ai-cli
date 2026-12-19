@@ -23906,6 +23906,9 @@ def _handle_plan(history: list, user_text: str) -> str:
     2026-09-29 because that function had grown to 3275 lines holding 169 dispatch arms, and no
     arm could be read without reading all the others.
     """
+    if _no_ai_connected():
+        print(f"  {Y}{NO_AI_CONNECTED_MESSAGE}{X}")
+        return None
     print(f"{C}  thinking (plan mode — two models debating)...{X}")
     _hist_len_before = len(history)
     # Pull grounding facts FIRST: Wikipedia + live web + filesystem
