@@ -28,6 +28,11 @@ import typed_actions
 
 HEADLESS_DEFAULT_MAX_TURNS = 10
 
+HEADLESS_NO_ACTION_PROMPT = (
+    "Your previous reply contained no tool directive. Continue with the next "
+    "directive; if the task is complete, reply with COMPLETE and no directives."
+)
+
 
 HEADLESS_SYSTEM_PROMPT = (
     "You are Master AI running headless: complete the user's task by emitting "
@@ -180,10 +185,12 @@ class HeadlessRunner:
         max_turns: int = HEADLESS_DEFAULT_MAX_TURNS,
         json_output: bool = False,
         model: str | None = None,
+        max_continuations: int = 1,
     ):
         self.task = task
         self.task_file = task_file
         self.max_turns = max(max_turns, 1)
+        self.max_continuations = max(max_continuations, 0)
         self.json_output = json_output
         self.model = model
         self.history: list[dict[str, str]] = []
@@ -243,6 +250,7 @@ class HeadlessRunner:
         self.history.append({"role": "system", "content": HEADLESS_SYSTEM_PROMPT})
         self.history.append({"role": "user", "content": task})
 
+        no_action_streak = 0
         for _ in range(self.max_turns):
             reply = self._model_reply(self.history)
             self.history.append({"role": "assistant", "content": reply})
@@ -250,7 +258,14 @@ class HeadlessRunner:
 
             actions = self._parse_actions(reply)
             if not actions:
-                break
+                no_action_streak += 1
+                if no_action_streak > self.max_continuations:
+                    break
+                self.history.append(
+                    {"role": "user", "content": HEADLESS_NO_ACTION_PROMPT}
+                )
+                continue
+            no_action_streak = 0
 
             for action in actions:
                 result = _execute_action(action)

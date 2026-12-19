@@ -20,6 +20,63 @@ def test_headless_runner_loads_task_from_file(tmp_path):
     assert runner._load_task() == "List files"
 
 
+def test_headless_runner_continues_after_one_no_action_reply(tmp_path, monkeypatch):
+    replies = iter(
+        [
+            "Let me look around.",
+            "RUN: echo done > out.txt",
+            "Finished.",
+            "COMPLETE",
+        ]
+    )
+    calls = {"n": 0}
+
+    def fake_reply(history):
+        calls["n"] += 1
+        return next(replies)
+
+    monkeypatch.chdir(tmp_path)
+    runner = headless_runner.HeadlessRunner(task="make a file", max_turns=10)
+    runner._model_reply = fake_reply
+    runner.run()
+    assert calls["n"] == 4
+    assert (tmp_path / "out.txt").read_text() == "done\n"
+
+
+def test_headless_runner_stops_after_two_no_action_replies(tmp_path, monkeypatch):
+    replies = iter(["First.", "Second."])
+    calls = {"n": 0}
+
+    def fake_reply(history):
+        calls["n"] += 1
+        return next(replies)
+
+    monkeypatch.chdir(tmp_path)
+    runner = headless_runner.HeadlessRunner(task="make a file", max_turns=10)
+    runner._model_reply = fake_reply
+    runner.run()
+    assert calls["n"] == 2
+    assert not (tmp_path / "out.txt").exists()
+
+
+def test_headless_runner_no_continuation_when_disabled(tmp_path, monkeypatch):
+    replies = iter(["First.", "Second."])
+    calls = {"n": 0}
+
+    def fake_reply(history):
+        calls["n"] += 1
+        return next(replies)
+
+    monkeypatch.chdir(tmp_path)
+    runner = headless_runner.HeadlessRunner(
+        task="make a file", max_turns=10, max_continuations=0
+    )
+    runner._model_reply = fake_reply
+    runner.run()
+    assert calls["n"] == 1
+    assert not (tmp_path / "out.txt").exists()
+
+
 def test_headless_runner_main_rejects_missing_task(capsys):
     assert headless_runner.main(["--headless"]) == 1
     captured = capsys.readouterr()
