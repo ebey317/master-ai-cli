@@ -165,6 +165,35 @@ def _sandbox_prefix() -> list[str] | None:
     return cmd if _SANDBOX_OK else None
 
 
+def _default_headless_model(master_ai: Any) -> str | None:
+    """Model for a headless run when none was given.
+
+    A fresh install has no pinned model, and the router's fallback is the
+    small local model -- which on 2026-12-19 answered a buyer's first task
+    with unrunnable directives while a working cloud key sat unused. A
+    headless run is an agent loop that needs a tool-capable model, so with
+    no --model and no pin, any saved cloud key means: start on the cloud
+    chain (its own fallback loop and local floor still apply). No cloud key
+    keeps the old local behaviour.
+    """
+    if getattr(master_ai, "PINNED_MODEL", None):
+        return None  # the router already uses the pin
+    if not getattr(master_ai, "KEYS", None):
+        return None
+    names: frozenset[str] = getattr(master_ai, "CLOUD_MODEL_NAMES", frozenset())
+    try:
+        order = master_ai._load_fallback_order()
+    except Exception:
+        order = []
+    for name in order:
+        if name in names:
+            return name
+    return None
+
+
+_DIRECTIVE_LIKE = re.compile(r"^\s*(RUN|RUNTERM|READ|CREATE|EDIT)\b(?!:)\s*\S", re.M)
+
+
 def _load_text(path: str) -> str:
     try:
         return Path(path).read_text(encoding="utf-8")
@@ -406,7 +435,8 @@ class HeadlessRunner:
         import master_ai
 
         messages = [{"role": h["role"], "content": h["content"]} for h in history]
-        text, _elapsed = master_ai.ask_model_router(messages, model=self.model)
+        model = self.model or _default_headless_model(master_ai)
+        text, _elapsed = master_ai.ask_model_router(messages, model=model)
         return text or ""
 
     def _parse_actions(self, reply: str) -> list[dict[str, Any]]:
@@ -558,6 +588,8 @@ class HeadlessRunner:
         self.history.append({"role": "user", "content": task})
 
         no_action_streak = 0
+        actions_run = 0
+        malformed = False
         for _ in range(self.max_turns):
             reply = self._model_reply(self.history)
             self.history.append({"role": "assistant", "content": reply})
@@ -565,6 +597,8 @@ class HeadlessRunner:
 
             actions = self._parse_actions(reply)
             if not actions:
+                if _DIRECTIVE_LIKE.search(reply or ""):
+                    malformed = True
                 no_action_streak += 1
                 if no_action_streak > self.max_continuations:
                     break
@@ -573,15 +607,31 @@ class HeadlessRunner:
                 )
                 continue
             no_action_streak = 0
+            actions_run += len(actions)
 
             for result in _execute_actions(actions, self.session_id, self.checkpoints):
                 self.output.append(result)
                 self.history.append({"role": "user", "content": result})
 
         final = "\n".join(self.output)
+        # A reply full of tool commands the CLI could not parse, with nothing
+        # ever run, is not a success -- the 2026-12-19 buyer run reported
+        # "success" after writing RUNTERM "..." lines that never executed.
+        failed = malformed and actions_run == 0
+        if failed:
+            final += (
+                "\n[error] The model wrote tool commands in a form the CLI "
+                "could not run, so nothing was done. Try a stronger model "
+                "with --model."
+            )
+        self.exit_status = "error" if failed else "success"
         if self.json_output:
             return json.dumps(
-                {"status": "success", "result": final, "turns": len(self.history)},
+                {
+                    "status": self.exit_status,
+                    "result": final,
+                    "turns": len(self.history),
+                },
                 indent=2,
             )
         return final
@@ -653,8 +703,21 @@ def main(argv: list[str] | None = None) -> int:
         json_output=args.json,
         model=args.model,
     )
-    print(runner.run())
-    return 0
+    if args.json:
+        # --json output is for scripts: stdout must be exactly one JSON
+        # document. Lane notices ("answering with backup: ...") used to print
+        # ahead of it and broke every parser (2026-12-19 buyer install test).
+        # Everything printed during the run goes to stderr instead.
+        real_stdout = sys.stdout
+        sys.stdout = sys.stderr
+        try:
+            result = runner.run()
+        finally:
+            sys.stdout = real_stdout
+        print(result)
+    else:
+        print(runner.run())
+    return 1 if getattr(runner, "exit_status", "success") == "error" else 0
 
 
 if __name__ == "__main__":
