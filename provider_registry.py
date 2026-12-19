@@ -381,10 +381,15 @@ def _classify_model(provider: str, model_id: str) -> str:
             return "tts"
         return "chat"
     # Generic providers: speech ids are a guess, but only when the id says so.
-    if "asr" in low or "speech-to-text" in low or "stt" in low:
+    # Groq (and similar) list speech and safety models with no type field, so
+    # the well-known families are recognised by name: Whisper = speech-to-text,
+    # Orpheus/PlayAI = text-to-speech, guard/safeguard = moderation (not chat).
+    if "whisper" in low or "asr" in low or "speech-to-text" in low or "stt" in low:
         return "asr"
-    if "tts" in low or "text-to-speech" in low:
+    if "orpheus" in low or "playai" in low or "tts" in low or "text-to-speech" in low:
         return "tts"
+    if "guard" in low or "moderation" in low:
+        return "other"
     return "chat"
 
 

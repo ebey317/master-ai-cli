@@ -35,3 +35,25 @@ def test_discovery_request_is_not_refused_by_an_edge_that_blocks_python_urllib()
         srv.shutdown()
     assert status == 200, (status, err)
     assert body["data"][0]["id"] == "llama-test"
+
+
+def test_groq_style_model_ids_are_sorted_by_family_not_all_called_chat():
+    payload = {
+        "data": [
+            {"id": i}
+            for i in (
+                "openai/gpt-oss-120b",
+                "whisper-large-v3-turbo",
+                "canopylabs/orpheus-v1-english",
+                "meta-llama/llama-prompt-guard-2-22m",
+                "openai/gpt-oss-safeguard-20b",
+                "allam-2-7b",
+            )
+        ]
+    }
+    kinds = {m["id"]: m["type"] for m in pr._parse_models("groq", payload)}
+    assert kinds["openai/gpt-oss-120b"] == "chat" and kinds["allam-2-7b"] == "chat"
+    assert kinds["whisper-large-v3-turbo"] == "asr"
+    assert kinds["canopylabs/orpheus-v1-english"] == "tts"
+    assert kinds["meta-llama/llama-prompt-guard-2-22m"] == "other"
+    assert kinds["openai/gpt-oss-safeguard-20b"] == "other"
