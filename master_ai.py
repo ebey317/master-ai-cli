@@ -867,7 +867,12 @@ def _ensure_sensei_app() -> Any:
         import settings_menu as _settings_menu
 
         # Shift+Tab switches mode right away, even while a turn is running.
-        _SENSEI_APP._mode_now = lambda name: _handle_mode_plan(f"mode {name}")
+        def _mode_now(name: str) -> None:
+            _handle_mode_plan(f"mode {name}")
+            if _SENSEI_APP is not None:
+                _SENSEI_APP.set_mode(name)  # repaint header + frame at once
+
+        _SENSEI_APP._mode_now = _mode_now
         _SENSEI_APP.register_menu(
             "reasoning",
             lambda: _settings_menu.reasoning_menu(
