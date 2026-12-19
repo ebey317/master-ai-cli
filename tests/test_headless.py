@@ -180,3 +180,12 @@ def test_create_action_executes_with_parsed_content(tmp_path, monkeypatch):
     result = headless_runner._execute_action(actions[0])
     assert "Created" in result
     assert (tmp_path / "answers.json").read_text() == '{"total_lines": 3}'
+
+
+def test_xml_shell_executor_alias_becomes_run():
+    actions = headless_runner.HeadlessRunner._parse_actions(
+        None,
+        "<tool_call><function=shell_executor>"
+        "<parameter=command>ls -la</parameter></function></tool_call>",
+    )
+    assert [(a.kind, a.target) for a in actions] == [("RUN", "ls -la")]

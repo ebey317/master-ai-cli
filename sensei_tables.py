@@ -2478,11 +2478,15 @@ _XML_FUNCTION_PARAM_RE = re.compile(
 _XML_FUNCTION_NAME_ALIASES = {
     "bash": "RUN",
     "shell": "RUN",
+    "shell_executor": "RUN",
+    "shell_exec": "RUN",
     "execute": "RUN",
     "exec": "RUN",
-    "terminal": "RUN",
+    "execute_command": "RUN",
     "run_command": "RUN",
+    "run_shell": "RUN",
     "run_shell_command": "RUN",
+    "terminal": "RUN",
 }
 
 _JSON_TOOL_CALL_RE = re.compile(
