@@ -794,6 +794,50 @@ def _mcp_servers_catalog():
     return _mc, _mc.list_servers() or {}
 
 
+def _dispatch_mcp_call(target):
+    """Run one `MCP_CALL: <server> <tool> {json}` for the web chat lane.
+
+    Read-only tools (connections.READ_ONLY_TOOLS) run here and their result
+    goes back to the model. Anything that could change something is NOT run:
+    the model gets a plain "needs the user's approval" result so it asks in
+    chat and never reports the step as done. Returns (ok, text).
+
+    2026-12-19, live: the web app's chat said "Searching..." and stopped,
+    because this lane only executed REMOTE_MCP while the model is told to
+    emit MCP_CALL, so every web search was returned as an unexecuted action
+    and the turn ended without an answer.
+    """
+    try:
+        parts = str(target or "").strip().split(None, 2)
+        if len(parts) < 2:
+            return False, "MCP_CALL needs: <server> <tool> {json arguments}"
+        server, tool = parts[0], parts[1]
+        try:
+            args = json.loads(parts[2].strip() or "{}") if len(parts) > 2 else {}
+        except ValueError:
+            return False, f"MCP_CALL arguments for {server}/{tool} are not valid JSON"
+        if not isinstance(args, dict):
+            return False, f"MCP_CALL arguments for {server}/{tool} must be a JSON object"
+        _scripts_on_path()
+        import connections as _conn
+        import sensei_mcp_client as _mc
+
+        if _conn.needs_approval(server, tool):
+            return False, (
+                f"[MCP BLOCKED] {server}/{tool} did not run: it can change things "
+                "and needs the user's approval. Ask the user in plain words; do "
+                "not report this step as done."
+            )
+        result = _mc.call_tool(server, tool, args)
+        if result.get("ok"):
+            body = result.get("result")
+            text = body if isinstance(body, str) else json.dumps(body, indent=2, default=str)
+            return True, f"[MCP RESULT] {server}/{tool}\n{text[:4000]}"
+        return False, f"[MCP BLOCKED] {server}/{tool} did not run: {result.get('error') or 'unknown error'}"
+    except Exception as e:  # noqa: BLE001 - a broken tool must not kill the turn
+        return False, f"[MCP BLOCKED] MCP_CALL error: {e}"
+
+
 def _dispatch_remote_mcp(target_json):
     """Server-side REMOTE_MCP execution for /chat auto mode (Pupil, no
     extension). target_json = the REMOTE_MCP directive payload: JSON or
@@ -3030,6 +3074,18 @@ def api_handle(payload):
                                 "status": "success" if _mcp_ok else "failure",
                                 "executed": True,
                                 "error_code": None if _mcp_ok else "dispatcher_error",
+                                "error_message": None if _mcp_ok else _mcp_text,
+                                "observed_text": _mcp_text,
+                            })
+                        elif _kind == "MCP_CALL":
+                            _mcp_ok, _mcp_text = _dispatch_mcp_call(_action.get("target") or _action.get("command") or "")
+                            _server_out.append(_mcp_text)
+                            _server_results.append({
+                                "kind": _kind,
+                                "target": _target,
+                                "status": "success" if _mcp_ok else "blocked",
+                                "executed": True,
+                                "error_code": None if _mcp_ok else "mcp_not_run",
                                 "error_message": None if _mcp_ok else _mcp_text,
                                 "observed_text": _mcp_text,
                             })
