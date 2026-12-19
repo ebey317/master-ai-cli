@@ -155,7 +155,9 @@ def _normalize_action(action: Any) -> dict[str, Any]:
     return {
         "type": kind.lower(),
         "target": target,
-        "content": d.get("content", d.get("create_content", "")),
+        "content": d.get("content")
+        if d.get("content") is not None
+        else d.get("create_content", ""),
         "old": d.get("old", d.get("edit_old", d.get("find", ""))),
         "new": d.get("new", d.get("edit_new", d.get("replace", ""))),
         "command": d.get("command", "")
@@ -299,6 +301,59 @@ class HeadlessRunner:
         # directive parser, otherwise the loop ends with "no actions" and
         # the model's work is never executed.
         text = reply
+
+        def _fix_unnamed_parameter(value: str) -> str:
+            """Turn `<parameter=ls ...>cmd</parameter>` into a named parameter.
+
+            MiMo sometimes emits a parameter tag with no name at all. The first
+            '>' can then be a shell redirect (2>/dev/null), so scan to the
+            actual </parameter> and only treat the leading token as a name when
+            it is a known parameter name.
+            """
+            known = {
+                "command",
+                "cmd",
+                "path",
+                "content",
+                "old",
+                "new",
+                "file",
+                "code",
+                "body",
+                "text",
+                "description",
+                "name",
+            }
+            out: list[str] = []
+            pos = 0
+            low = value.lower()
+            while True:
+                start = low.find("<parameter=", pos)
+                if start == -1:
+                    out.append(value[pos:])
+                    break
+                end = value.find("</parameter>", start)
+                if end == -1:
+                    out.append(value[pos:])
+                    break
+                inner = value[start + len("<parameter=") : end]
+                gt = inner.find(">")
+                name = inner[:gt].strip() if gt != -1 else inner.strip()
+                if name.lower() in known:
+                    out.append(value[pos:start])
+                    out.append(value[start : end + len("</parameter>")])
+                else:
+                    out.append(value[pos:start])
+                    out.append(f"<parameter=command>{inner}</parameter>")
+                pos = end + len("</parameter>")
+            return "".join(out)
+
+        if "<parameter=" in text.lower():
+            try:
+                text = _fix_unnamed_parameter(text)
+            except Exception:
+                pass
+
         if "<tool_call>" in text.lower() or "<function=" in text.lower():
             try:
                 import re as _re

@@ -153,3 +153,30 @@ def test_xml_tool_calls_parse_with_tool_names_and_bodies():
     assert [(a.kind, a.target, a.edit_old, a.edit_new) for a in edit] == [
         ("EDIT", "a.py", "old", "new")
     ]
+
+
+def test_xml_unnamed_parameter_with_redirect_is_a_run():
+    actions = headless_runner.HeadlessRunner._parse_actions(
+        None,
+        "<tool_call><function=RUN>"
+        "<parameter=ls -la app.log 2>/dev/null; pwd</parameter>"
+        "</function></tool_call>",
+    )
+    assert [(a.kind, a.target) for a in actions] == [
+        (
+            "RUN",
+            "ls -la app.log 2>/dev/null; pwd",
+        )
+    ]
+
+
+def test_create_action_executes_with_parsed_content(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    actions = headless_runner.HeadlessRunner._parse_actions(
+        None,
+        'CREATE: answers.json\n<<<CONTENT\n{"total_lines": 3}\nCONTENT',
+    )
+    assert actions[0].create_content == '{"total_lines": 3}'
+    result = headless_runner._execute_action(actions[0])
+    assert "Created" in result
+    assert (tmp_path / "answers.json").read_text() == '{"total_lines": 3}'
