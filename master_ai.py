@@ -16048,7 +16048,7 @@ def agent_standards_checks() -> Any:
     add(
         "PASS" if _typed_probe_ok else "WARN",
         "typed tool boundary",
-        "RUN/RUNTERM execute through a live TypedAction lifecycle (run_command/run_in_terminal); READ/CREATE/EDIT still text-dispatched",
+        "RUN/RUNTERM/READ/CREATE/EDIT execute through typed envelopes and live lifecycle records (run_command/run_in_terminal; dispatch builds READ/CREATE/EDIT TypedActions and records them)",
     )
 
     # 2026-09-01 (Phase 1.2): this used to be an unconditional WARN too.

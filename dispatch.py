@@ -1043,6 +1043,77 @@ def _announces_without_acting(narrative: str) -> bool:
     return bool(sentences) and bool(_NOW_ANNOUNCEMENT_RE.match(sentences[-1].strip()))
 
 
+def _record_live_typed_action(action: Any, status: str) -> None:
+    """Record one READ/CREATE/EDIT action through the same live trail as RUN.
+
+    The dispatch loop owns the outcome; this only transitions and persists it.
+    Failures here must not turn a completed action into a failed one.
+    """
+    action.status = status
+    try:
+        _ma()._record_live_typed_action(action)
+    except Exception:
+        pass
+
+
+def _typed_read_action(
+    path: str,
+    parsed_path: str,
+    start_line: int | None,
+    end_line: int | None,
+    model: str = "",
+) -> Any:
+    """Typed READ envelope; carries the parsed path and inclusive line range."""
+    from typed_actions import TypedAction
+
+    action = TypedAction(
+        kind="READ",
+        target=path,
+        cwd=os.getcwd(),
+        created_by_model=model or "",
+        source_text=f"READ: {path}",
+        read_range=(start_line, end_line) if start_line is not None else None,
+        requires_confirm=False,
+    )
+    action.extras["parsed_path"] = parsed_path
+    return action
+
+
+def _typed_create_action(path: str, content: str, model: str = "") -> Any:
+    """Typed CREATE envelope; carries the exact body that will be written."""
+    from typed_actions import TypedAction
+
+    action = TypedAction(
+        kind="CREATE",
+        target=path,
+        cwd=os.getcwd(),
+        created_by_model=model or "",
+        source_text=f"CREATE: {path}",
+        create_content=content,
+        requires_confirm=True,
+    )
+    return action
+
+
+def _typed_edit_action(
+    path: str, find_text: str, replace_text: str, model: str = ""
+) -> Any:
+    """Typed EDIT envelope; carries the exact FIND/REPLACE pair."""
+    from typed_actions import TypedAction
+
+    action = TypedAction(
+        kind="EDIT",
+        target=path,
+        cwd=os.getcwd(),
+        created_by_model=model or "",
+        source_text=f"EDIT: {path}",
+        edit_old=find_text,
+        edit_new=replace_text,
+        requires_confirm=True,
+    )
+    return action
+
+
 def process_reply(
     reply: str,
     history: list,
@@ -1889,6 +1960,18 @@ def process_reply(
             # rather than falling through and returning the narrative text as
             # if it were a completed answer.
             return None
+    # Typed dispatch envelopes for the three text-only actions. The legacy
+    # lists stay the source of extraction; these carry the exact body /
+    # FIND-REPLACE pair and get a full lifecycle record on completion.
+    _model = getattr(_ma(), "_LAST_MODEL", "")
+    _create_actions = [
+        _typed_create_action(path, content, model=_model)
+        for path, content in create_files
+    ]
+    _edit_actions = [
+        _typed_edit_action(path, find_text, replace_text, model=_model)
+        for path, find_text, replace_text in edit_ops
+    ]
     # REMEMBER: <fact> — fire first, before any tool dispatch. Memory
     # writes are inert text appends; no fence, no approval needed, same
     # path as the user `remember:` command. The model may emit multiple
@@ -2132,8 +2215,15 @@ def process_reply(
         # same silent-stop shape as the CREATE/EDIT feedback gap fixed
         # earlier tonight -- just on the failure side instead of success.
         failed_reads = []
+        _read_actions = []
         for rpath in read_paths:
-            parsed_path, start_line, end_line = _parse_read_target(rpath)
+            _parsed, _start, _end = _parse_read_target(rpath)
+            _read_actions.append(
+                _typed_read_action(rpath, _parsed, _start, _end, model=_model)
+            )
+        for action in _read_actions:
+            parsed_path = action.extras["parsed_path"]
+            start_line, end_line = action.read_range or (None, None)
             exp = os.path.expanduser(parsed_path)
             # P2.3: enforce read path fence. Symlink escapes, secret
             # paths (.ssh, .aws/credentials, /etc/shadow, etc.), and
@@ -2144,6 +2234,7 @@ def process_reply(
                 print(f"  {D}reason: {_why}{X}")
                 _ma()._audit("READ-FENCE-BLOCK", f"{exp} :: {_why}")
                 _ma()._record_blocked_action("read", exp, _why, "READ-FENCE-BLOCK")
+                _record_live_typed_action(action, "blocked")
                 failed_reads.append((exp, _why))
                 continue
             if os.path.isfile(exp):
@@ -2173,6 +2264,7 @@ def process_reply(
                     print(
                         f"{C}      📄  Read: {Y}{exp}:{start_line}-{end_line}{C} ({len(content)} chars){X}"
                     )
+                    _record_live_typed_action(action, "completed")
                 else:
                     # 2026-09-11: For framework source files, allow a larger
                     # whole-file read so audits don't stall on tiny chunks.
@@ -2194,6 +2286,7 @@ def process_reply(
                             "📄", f"{C}Read: {Y}{exp}{C} ({len(content)} chars){X}"
                         )
                     )
+                    _record_live_typed_action(action, "completed")
             elif os.path.isdir(exp):
                 _priv_reason = _ma()._privacy_check_path_or_content(exp, "")
                 if _priv_reason:
@@ -2208,8 +2301,10 @@ def process_reply(
                 ).stdout
                 injected_block.append(f"--- {exp} (directory) ---\n{listing}")
                 print(glyphs.tag("📁", f"{C}Dir: {Y}{exp}{X}"))
+                _record_live_typed_action(action, "completed")
             else:
                 print(glyphs.tag("❌", f"{R}READ: not found: {exp}{X}"))
+                _record_live_typed_action(action, "failed")
                 failed_reads.append((exp, "not found"))
         if injected_block:
             content = "[File contents]\n" + "\n\n".join(injected_block)
@@ -2380,10 +2475,12 @@ def process_reply(
     # "local variable 'tool_result_feedback' referenced before assignment"
     # right after a successful CREATE). One init, at the true first use.
     tool_result_feedback = []
-    for filepath, content in create_files:
+    for action in _create_actions:
+        filepath, content = action.target, action.create_content
         if _html_demo_expected() and str(filepath).lower().endswith((".html", ".htm")):
             html_issues = _html_demo_quality_issues(content)
             if html_issues:
+                _record_live_typed_action(action, "blocked")
                 print(
                     _ma()._pill(
                         "BLOCKED", f"{D}HTML demo below polish bar: {html_issues[0]}{X}"
@@ -2420,6 +2517,7 @@ def process_reply(
             if "while" not in low_content and "for ((" not in low_content:
                 visual_issues.append("missing animation loop")
             if visual_issues:
+                _record_live_typed_action(action, "blocked")
                 print(
                     _ma()._pill(
                         "BLOCKED",
@@ -2444,6 +2542,7 @@ def process_reply(
                 )
                 return None
         if _ma().confirm_create(filepath, content):
+            _record_live_typed_action(action, "completed")
             created_ok_paths.append(os.path.expanduser(filepath))
             # 2026-09-02: CREATE/EDIT success never fed tool_result_feedback,
             # unlike RUN/RUNTERM/SEARCH/BROWSER -- so a reply that ended in a
@@ -2461,6 +2560,7 @@ def process_reply(
                     f"[CREATE RESULT]\nPath: {filepath}\nStatus: written ({len(content)} bytes)"
                 )
         else:
+            _record_live_typed_action(action, "failed")
             action_failed = True
 
     # P1.6: enforce READ → EDIT inside the same directive chain. Editing
@@ -2507,8 +2607,12 @@ def process_reply(
             )
             return None
 
-    for filepath, find_text, replace_text in edit_ops:
+    for action in _edit_actions:
+        filepath = action.target
+        find_text = action.edit_old
+        replace_text = action.edit_new
         if _ma().confirm_edit(filepath, find_text, replace_text):
+            _record_live_typed_action(action, "completed")
             # Same CREATE-feedback gap applies to EDIT -- see the comment
             # at the CREATE success branch above.
             if continue_after_tools:
@@ -2516,6 +2620,7 @@ def process_reply(
                     f"[EDIT RESULT]\nPath: {filepath}\nStatus: applied"
                 )
         else:
+            _record_live_typed_action(action, "failed")
             action_failed = True
 
     if action_failed:
