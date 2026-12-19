@@ -1057,6 +1057,7 @@ def handle(
     load_keys = _ma_mod.load_keys
     load_memory = _ma_mod.load_memory
     load_behavior = _ma_mod.load_behavior
+    load_identity = _ma_mod.load_identity
     load_tasks = _ma_mod.load_tasks
     select_memory_context = _ma_mod.select_memory_context
     git_context = _ma_mod.git_context
@@ -1599,6 +1600,7 @@ def handle(
     # Build system prompt with current memory + context
     memory_content = load_memory()
     behavior_content = load_behavior()
+    identity_block = load_identity()  # user-written soul.md / user.md
     # cloud_fast = content-routed chat lane (Groq). It runs on every "hi"-class
     # turn and needs to be cheap. howwework.txt (~17KB) + behavior.md (~18KB)
     # together blow past Groq's request size and returned HTTP 413 on every
@@ -1665,6 +1667,7 @@ def handle(
         "[PLAN MODE RULE] When MODE is 'plan', emit every step as one of those directive "
         "keywords on its own line. Never emit prose instructions telling the user what THEY "
         "should do — the directives ARE what you execute when the user types 'go'.\n\n"
+        f"{identity_block}"
         f"{_behavior_block}"
         f"[MEMORY]\n{memory_content}"
         f"{project_ctx}"
@@ -2504,6 +2507,7 @@ def handle(
         "directive (one of the documented keywords on its own line) — not prose instructions. "
         "The user types 'go' and your directives fire in order.\n\n"
         f"{REPLY_SHAPES_SYSTEM_ADDITION}"
+        f"{identity_block}"
         f"{_behavior_block}"
         f"[HOW WE WORK]\n{how_we_work}\n\n"
         f"[MEMORY]\n{memory_content}"

@@ -141,6 +141,7 @@ def _patch_common(stack, **extra):
         "compact_history": lambda h: None,
         "load_memory": lambda: "",
         "load_behavior": lambda: "",
+        "load_identity": lambda: "",
         "load_tasks": lambda: [],
         "summarize_session": lambda h: (None, None),
         "local_thinking_start": lambda: None,
@@ -355,6 +356,78 @@ class TestChooseRouteScoring(unittest.TestCase):
             )
         self.assertEqual(ranked[0]["score"], 45.0)
         self.assertEqual(ranked[0]["perf_bonus"], -45.0)
+
+
+class TestIdentityFiles(unittest.TestCase):
+    """soul.md / user.md (2026-12-19): the user writes them (web app Agent
+    Soul / User Profile panels or by hand); every turn's instructions carry
+    them. Lives beside the profile's memory file."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="ma_identity_"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        patcher = mock.patch.object(master_ai, "_pfile", lambda name: self.tmp / name)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_missing_files_add_nothing(self):
+        self.assertEqual(master_ai.load_identity(), "")
+
+    def test_blank_files_add_nothing(self):
+        (self.tmp / "soul.md").write_text("  \n\n")
+        (self.tmp / "user.md").write_text("\n")
+        self.assertEqual(master_ai.load_identity(), "")
+
+    def test_soul_and_user_become_labelled_blocks(self):
+        (self.tmp / "soul.md").write_text("Speak plainly. You are Sensei.\n")
+        (self.tmp / "user.md").write_text("Lives in Indianapolis.\n")
+        block = master_ai.load_identity()
+        self.assertIn("[SOUL]", block)
+        self.assertIn("Speak plainly. You are Sensei.", block)
+        self.assertIn("[USER PROFILE]", block)
+        self.assertIn("Lives in Indianapolis.", block)
+        self.assertLess(block.index("[SOUL]"), block.index("[USER PROFILE]"))
+
+    def test_only_user_file_gives_only_user_block(self):
+        (self.tmp / "user.md").write_text("Prefers short answers.")
+        block = master_ai.load_identity()
+        self.assertNotIn("[SOUL]", block)
+        self.assertIn("Prefers short answers.", block)
+
+    def test_long_soul_is_cut_at_4000_chars_and_says_so(self):
+        (self.tmp / "soul.md").write_text("q" * 5000)
+        block = master_ai.load_identity()
+        self.assertEqual(block.count("q"), 4000)
+        self.assertIn("longer than 4000 characters", block)
+
+    def test_cloud_turn_sends_the_soul_in_the_system_prompt(self):
+        sent = {}
+
+        def fake_cloud(history, *a, **k):
+            sent.setdefault("system", []).extend(
+                m["content"] for m in history if m.get("role") == "system"
+            )
+            return "ok"
+
+        (self.tmp / "soul.md").write_text("SOUL-MARK-7731: answer like a calm teacher.")
+        (self.tmp / "user.md").write_text("USER-MARK-4410: works in ET.")
+        real_loader = master_ai.load_identity
+        with ExitStack() as st:
+            _patch_common(
+                st,
+                orchestrate=mock.MagicMock(
+                    return_value={"route": "cloud", "model": "mimo", "reason": "test"}
+                ),
+                ask_cloud=fake_cloud,
+                _ask_claf=fake_cloud,
+                load_identity=real_loader,
+                process_reply=mock.MagicMock(return_value="ok"),
+            )
+            master_ai.handle("tell me about yourself", [])
+        system = "\n".join(sent.get("system", []))
+        self.assertIn("SOUL-MARK-7731: answer like a calm teacher.", system)
+        self.assertIn("USER-MARK-4410: works in ET.", system)
+        self.assertLess(system.index("[SOUL]"), system.index("[MEMORY]"))
 
 
 class TestHandleDispatch(unittest.TestCase):

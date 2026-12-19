@@ -18,6 +18,7 @@ Pure constants and regexes come straight from sensei_tables.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any
 
 from directive_xml_noise import strip_arg_xml_noise as _strip_arg_xml_noise
@@ -235,6 +236,44 @@ def load_memory() -> Any:
         return _ma().MEMORY_FILE.read_text().strip()
     except Exception:
         return ""
+
+
+IDENTITY_FILE_CAP = 4000  # chars per file; keeps every lane (incl. chat-fast) small
+
+
+def _read_identity_file(path: Any) -> str:
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+    if len(text) > IDENTITY_FILE_CAP:
+        text = (
+            text[:IDENTITY_FILE_CAP].rstrip()
+            + f"\n[cut here: the file is longer than {IDENTITY_FILE_CAP} characters]"
+        )
+    return text
+
+
+def load_identity() -> str:
+    """The user's own soul.md and user.md for the active profile, as prompt
+    blocks. Same folder as the profile's memory (~/.master_ai_profiles/<p>/,
+    or ~/.master_ai_soul.md / ~/.master_ai_user.md with no profile), so the
+    CLI and the web app's Agent Soul / User Profile panels share one file.
+    Missing or empty files add nothing."""
+    ma = _ma()
+    soul = _read_identity_file(ma._pfile("soul.md"))
+    user = _read_identity_file(ma._pfile("user.md"))
+    blocks = []
+    if soul:
+        blocks.append(
+            "[SOUL]\n(Written by the user: who you are and how you speak. "
+            "Follow it unless it conflicts with the rules above.)\n" + soul
+        )
+    if user:
+        blocks.append(
+            "[USER PROFILE]\n(Written by the user, about themselves.)\n" + user
+        )
+    return "\n\n".join(blocks) + "\n\n" if blocks else ""
 
 
 def _is_memory_marker_line(line: str) -> bool:

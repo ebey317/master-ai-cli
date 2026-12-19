@@ -10842,6 +10842,12 @@ def load_memory() -> Any:
     return context.load_memory()
 
 
+def load_identity() -> str:
+    import context
+
+    return context.load_identity()
+
+
 def _is_memory_marker_line(line: str) -> bool:
     import context
 
