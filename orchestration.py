@@ -2749,16 +2749,10 @@ def handle(
         reply = _ma_mod.ask_cloud_vision(history, image_path)
         local_thinking_stop(_spin)
         streamed = False
-        if not reply:
-            print(f"{D}  [kimi-k2.5:cloud — vision]{X}")
-            reply = _call_with_hard_timeout(
-                ask_local_stream,
-                history,
-                model=MODELS["kimi"],
-                image_path=image_path,
-                timeout=_LOCAL_HARD_TIMEOUT,
-            )
-            streamed = bool(reply)
+        # ask_cloud_vision walks OpenRouter -> Ollama cloud vision (following
+        # retirements) -> Gemini. The old extra step here streamed the
+        # "kimi" text model with the image: retired kimi-k2.5:cloud, then a
+        # 404 -- it never answered (2026-12-19).
         if not reply:
             reply = (
                 "I couldn't read that image: no vision model answered. "

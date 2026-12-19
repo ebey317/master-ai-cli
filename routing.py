@@ -339,7 +339,7 @@ def detect_route(text: str, has_image: bool = False) -> tuple:
         return (
             "vision",
             MODELS["kimi"],
-            "vision → kimi-k2.5 (1T) · llava locally in local mode",
+            "vision → free cloud vision, then Ollama cloud vision, then Gemini",
         )
     if words & CODE_WORDS:
         return "local", MODELS["coder"], f"code → {MODELS['coder']}"

@@ -7309,12 +7309,128 @@ def _vision_models() -> list[str]:
     return [m for m in slugs if m.endswith(":free")]
 
 
+def _gemini_vision(messages: Any, raw: bytes, mime: str, timeout: int = 60) -> Any:
+    """Read an image with Gemini (its free tier covers images).
+
+    2026-12-19: "look at my screen" failed with "no vision model answered":
+    the only lanes were three free OpenRouter models (503/429 that morning)
+    although the user had a working Gemini key. Gemini is the backup.
+    """
+    key = KEYS.get("gemini")
+    if not key:
+        return None
+    convo = _inject_identity(messages)
+    text = "\n".join(str(m.get("content", "")) for m in convo if m.get("content"))
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {"text": text},
+                    {
+                        "inline_data": {
+                            "mime_type": f"image/{mime}",
+                            "data": base64.b64encode(raw).decode(),
+                        }
+                    },
+                ]
+            }
+        ]
+    }
+    for model in _GEMINI_MODEL_CHAIN:
+        log(f"CLOUD [gemini/vision {model}]")
+        req = urllib.request.Request(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+            data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json", "x-goog-api-key": key},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = json.loads(resp.read())
+            parts = body["candidates"][0]["content"]["parts"]
+            out = "".join(p.get("text", "") for p in parts).strip()
+            if out:
+                return out
+        except Exception as e:
+            log(f"VISION_ERROR [gemini/{model}]: {e}")
+    return None
+
+
+_OLLAMA_VISION_MODELS = ["glm-5.3-flash:cloud", "gemma4:cloud"]
+_OLLAMA_RETIRED_RE = re.compile(
+    r"retired.*?Try\s+([A-Za-z0-9._:/-]+?)\.?\s*(?:\(|$)", re.S
+)
+
+
+def _ollama_vision(messages: Any, raw: bytes, timeout: int = 60) -> Any:
+    """Read an image with an Ollama cloud vision model, following retirements.
+
+    2026-12-19: the vision fallback named kimi-k2.5:cloud, which Ollama
+    retired on 2026-07-31 (HTTP 410), so "look at my screen" said "no vision
+    model answered" for months. Ollama's 410 names a replacement ("Try
+    glm-5.3-flash:cloud"): adopt it automatically for the rest of the run
+    instead of waiting for a code change. MASTER_AI_OLLAMA_VISION_MODELS
+    (comma list) overrides the starting list.
+    """
+    raw_env = os.environ.get("MASTER_AI_OLLAMA_VISION_MODELS", "")
+    models = [
+        m.strip() for m in raw_env.split(",") if m.strip()
+    ] or _OLLAMA_VISION_MODELS
+    convo = _inject_identity(messages)
+    text = "\n".join(str(m.get("content", "")) for m in convo if m.get("content"))
+    img = base64.b64encode(raw).decode()
+    tried: set[str] = set()
+    queue = list(models)
+    while queue and len(tried) < 5:
+        model = queue.pop(0)
+        if model in tried:
+            continue
+        tried.add(model)
+        log(f"LOCAL [ollama/vision {model}]")
+        body = {
+            "model": model,
+            "stream": False,
+            "messages": [{"role": "user", "content": text, "images": [img]}],
+        }
+        req = urllib.request.Request(
+            f"{OLLAMA_URL.rstrip('/')}/api/chat"
+            if "OLLAMA_URL" in globals()
+            else "http://127.0.0.1:11434/api/chat",
+            data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                out = (json.loads(resp.read()).get("message") or {}).get("content", "")
+            if out and out.strip():
+                return out.strip()
+        except urllib.error.HTTPError as e:
+            detail = ""
+            try:
+                detail = e.read().decode("utf-8", "replace")
+            except Exception:
+                pass
+            m = _OLLAMA_RETIRED_RE.search(detail) if e.code == 410 else None
+            if m:
+                successor = m.group(1)
+                log(
+                    f"VISION_MODEL_RETIRED: {model} -> {successor} (adopted automatically)"
+                )
+                if successor not in _OLLAMA_VISION_MODELS:
+                    _OLLAMA_VISION_MODELS.insert(0, successor)
+                queue.insert(0, successor)
+            else:
+                log(f"VISION_ERROR [ollama/{model}]: {e} {detail[:160]}")
+        except Exception as e:
+            log(f"VISION_ERROR [ollama/{model}]: {e}")
+    return None
+
+
 def ask_cloud_vision(messages: Any, image_path: Any, timeout: int = 90) -> Any:
-    """Read an image with a free cloud vision model. Returns the reply text,
-    or None if the image can't be read or no vision model answered. Never
-    answers without the image: callers must treat None as 'I could not see it'."""
-    key = KEYS.get("openrouter")
-    if not key or not image_path:
+    """Read an image with a cloud vision model: free OpenRouter models first,
+    then Gemini. Returns the reply text, or None if the image can't be read or
+    no vision model answered. Never answers without the image: callers must
+    treat None as 'I could not see it'."""
+    if not image_path:
         return None
     try:
         raw = Path(image_path).expanduser().read_bytes()
@@ -7323,6 +7439,9 @@ def ask_cloud_vision(messages: Any, image_path: Any, timeout: int = 90) -> Any:
         return None
     ext = str(image_path).lower().rsplit(".", 1)[-1]
     mime = {"jpg": "jpeg", "jpeg": "jpeg", "gif": "gif", "webp": "webp"}.get(ext, "png")
+    key = KEYS.get("openrouter")
+    if not key:
+        return _ollama_vision(messages, raw) or _gemini_vision(messages, raw, mime)
     url = f"data:image/{mime};base64," + base64.b64encode(raw).decode()
     convo = [dict(m) for m in _inject_identity(messages)]
     for m in reversed(convo):
@@ -7353,7 +7472,7 @@ def ask_cloud_vision(messages: Any, image_path: Any, timeout: int = 90) -> Any:
                 return text.strip()
         except Exception as e:
             log(f"VISION_ERROR [{model}]: {e}")
-    return None
+    return _ollama_vision(messages, raw) or _gemini_vision(messages, raw, mime)
 
 
 def _ask_openrouter(messages: Any, model: Any, label: Any, timeout: int = 60) -> Any:
@@ -13892,7 +14011,10 @@ def show_tips() -> None:
     row("General/code", "→ master-ai (one local primary brain)")
     row("Fast local", "→ qwen2.5:3b (quick brief answers)")
     row("Complex / analysis", "→ qwen3.5:cloud (397B — deep thinking)")
-    row("Vision / images", "→ kimi-k2.5:cloud (1T — best vision)")
+    row(
+        "Vision / images",
+        "→ free cloud vision, then Ollama cloud (glm-5.3-flash), then Gemini",
+    )
     row("Reasoning / math", "→ DeepSeek R1 (cloud)")
     row("Web / news", "→ Gemini + DuckDuckGo search")
     row("type 'model'", "open picker — select any model manually")
