@@ -21,7 +21,8 @@ Gate:
 2026-10-05 owner decision — judge failures now FAIL CLOSED (consistent with
 the round-1 fail-closed safety gates): missing key, network error, API
 error -> gate="blocked", planning halts, nothing flows to approval. Only an
-empty plan or an explicit PLAN_JEV_GATE=off skips without a verdict. A
+empty plan, an explicit PLAN_JEV_GATE=off, or NO judge key at all (2026-12-19:
+skipped with a plain note; the user still approves) skips without a verdict. A
 judged-and-flagged plan still flows to approval with a ⚠ banner; only the
 never-judged case blocks.
 
@@ -230,13 +231,19 @@ def run_jev_gate(task: str, plan: str, revise_fn=None) -> dict:
         progress.append("[jev gate] disabled (PLAN_JEV_GATE=off)")
         return report
     if not jev_api_key():
-        progress.append("[jev gate] BLOCKED - no OPENROUTER_API_KEY (fail-closed)")
-        report["passed"] = False
-        report["gate"] = "blocked"
+        # 2026-12-19 owner decision (Lijah: "we need to fix it for plan mode"):
+        # a consumer without an OpenRouter key could not plan at all. With NO
+        # judge key the second opinion is skipped, said plainly, and the user
+        # still approves the plan. A judge that has a key but fails or is
+        # unreachable still fails closed below.
+        progress.append(
+            "[plan check] skipped - no OpenRouter key, so this plan has no second opinion. You still approve it."
+        )
+        report["gate"] = "skipped"
         report["annotated_plan"] = _annotate(
             plan,
             [
-                "[jev gate] BLOCKED - no API key; plan cannot be judged. Fix the key and retry."
+                "[plan check] No second opinion on this plan (no OpenRouter key). Read it before approving."
             ],
         )
         return report
