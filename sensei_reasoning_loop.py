@@ -694,6 +694,45 @@ def run_plan_debate(
             out = _model_chat(fb, "", prompt, num_predict=num_predict)[0]
         return out
 
+    def _single_model_fallback(plan_so_far: str, error: str = "") -> dict:
+        """A failed debate still needs a plan: ask the pinned model directly.
+
+        The debate is a convergence tool, not a gate. If every free planner,
+        merger or round is down, run one direct plan call with the operator's
+        pinned model so PLAN mode does not sit idle. The result is marked
+        `single_model_fallback` so callers/tests can tell it apart.
+        """
+        model = default_model
+        _say(f"    (plan debate failed — single-model fallback ({model}))")
+        try:
+            prompt = (
+                f"Here is a task. Draft a concise, concrete step-by-step plan for it.\n\n"
+                f"Task: {query}"
+            )
+            out = _model_chat(model, "", prompt, num_predict=2000)[0]
+        except Exception as exc:  # noqa: BLE001 - degrade, do not crash the turn
+            out = ""
+            error = f"{error} | fallback error: {exc}".strip(" |")
+
+        usable = bool((out or "").strip()) and not (out or "").lstrip().startswith(
+            ("(model unreachable", "(model error")
+        )
+        if usable:
+            result["plan"] = (out or "").strip()
+            result["rounds"] = 0
+            result["converged"] = False
+            result["single_model_fallback"] = True
+            result["stages"]["fallback"] = result["plan"]
+            result["stages"]["fallback_model"] = model
+            if error:
+                result["stages"]["fallback_error"] = error
+            return result
+
+        result["stages"]["fallback_error"] = error or "no plan from any model"
+        if plan_so_far and plan_so_far.strip():
+            result["plan"] = plan_so_far
+        return result
+
     result: dict[str, Any] = {
         "query": query,
         "plan": "",
@@ -718,30 +757,44 @@ def run_plan_debate(
         f"Here is a task. Draft a concise, concrete step-by-step plan for it.\n\n"
         f"Task: {query}"
     )
-    plan_a = _model_chat(a, "", seed, num_predict=2000)[0]
-    if _interrupted():
-        return _bail_interrupted(plan_a, 0)
-    plan_b = _model_chat(b, "", seed, num_predict=2000)[0]
+    plan_a = ""
+    plan_b = ""
+    try:
+        plan_a = _model_chat(a, "", seed, num_predict=2000)[0]
+        plan_b = _model_chat(b, "", seed, num_predict=2000)[0]
+    except Exception as exc:  # noqa: BLE001 - degrade to a single-model plan
+        if _interrupted():
+            return _bail_interrupted(plan_a or plan_b or "", 0)
+        return _single_model_fallback(plan_a or plan_b or "", f"seed error: {exc}")
     result["stages"]["seed_a"] = plan_a
     result["stages"]["seed_b"] = plan_b
     if _interrupted():
         return _bail_interrupted(plan_b or plan_a, 0)
+    if not (plan_a or "").strip() and not (plan_b or "").strip():
+        return _single_model_fallback(plan_a or plan_b or "", "seed plans empty")
 
     # 2. MERGE — one model receives BOTH plans, produces ONE unified plan.
     _say(f"🧠 [plan_debate] MERGE ({m})...")
-    merged = _chat_merge(
-        m,
-        (
-            f"Here are TWO plans for the same task. Merge them into ONE unified, "
-            f"complete plan that combines the best of both and fills any gaps. "
-            f"Output only the single merged plan.\n\n"
-            f"Task: {query}\n\nPLAN A:\n{plan_a}\n\nPLAN B:\n{plan_b}"
-        ),
-        2000,
-    )
+    try:
+        merged = _chat_merge(
+            m,
+            (
+                f"Here are TWO plans for the same task. Merge them into ONE unified, "
+                f"complete plan that combines the best of both and fills any gaps. "
+                f"Output only the single merged plan.\n\n"
+                f"Task: {query}\n\nPLAN A:\n{plan_a}\n\nPLAN B:\n{plan_b}"
+            ),
+            2000,
+        )
+    except Exception as exc:  # noqa: BLE001 - degrade to a single-model plan
+        if _interrupted():
+            return _bail_interrupted(plan_a or plan_b or "", 0)
+        return _single_model_fallback(plan_a or plan_b or "", f"merge error: {exc}")
     result["stages"]["merge"] = merged
     if _interrupted():
         return _bail_interrupted(merged, 0)
+    if not (merged or "").strip():
+        return _single_model_fallback(plan_a or plan_b or "", "merge plan empty")
 
     # 3. Critique/revise loop with the keep-agree rule + verdict gate.
     # The critique AND verdict both run on the MERGER (instruction-follower).
@@ -787,32 +840,42 @@ def run_plan_debate(
                 # no pin, or pin IS the merger already — nothing to hand to
                 pin_handed_off = True  # don't retry every round
 
-        crit = _chat_merge(
-            m,
-            (
-                f"Critique this plan for the task. {PLAN_DEBATE_KEEP_RULE} List only "
-                f"the concrete flaws, gaps, or disagreements that still need fixing. "
-                f"Do NOT write a new plan.\n\nTask: {query}\n\nPlan:\n{plan}"
-            ),
-            1200,
-        )
+        try:
+            crit = _chat_merge(
+                m,
+                (
+                    f"Critique this plan for the task. {PLAN_DEBATE_KEEP_RULE} List only "
+                    f"the concrete flaws, gaps, or disagreements that still need fixing. "
+                    f"Do NOT write a new plan.\n\nTask: {query}\n\nPlan:\n{plan}"
+                ),
+                1200,
+            )
+        except Exception as exc:  # noqa: BLE001 - degrade to a single-model plan
+            if _interrupted():
+                return _bail_interrupted(plan, rnd - 1)
+            return _single_model_fallback(plan, f"round {rnd} critique error: {exc}")
         if _interrupted():
             return _bail_interrupted(plan, rnd - 1)
 
         # Revise + verdict: use the MERGER (instruction-follower) so the
         # "build it" verdict lands cleanly.
-        plan = _chat_merge(
-            m,
-            (
-                f"Here is a plan and a critique of it. {PLAN_DEBATE_KEEP_RULE} Revise "
-                f"the plan to address ONLY the critique points, then output the full "
-                f"revised plan. On the FIRST line, write exactly one of: 'critique it' "
-                f"(if it still needs another review) or 'build it' (if it is now "
-                f"complete and correct). Then output the plan below that line.\n\n"
-                f"Task: {query}\n\nPlan:\n{plan}\n\nCritique:\n{crit}"
-            ),
-            2000,
-        )
+        try:
+            plan = _chat_merge(
+                m,
+                (
+                    f"Here is a plan and a critique of it. {PLAN_DEBATE_KEEP_RULE} Revise "
+                    f"the plan to address ONLY the critique points, then output the full "
+                    f"revised plan. On the FIRST line, write exactly one of: 'critique it' "
+                    f"(if it still needs another review) or 'build it' (if it is now "
+                    f"complete and correct). Then output the plan below that line.\n\n"
+                    f"Task: {query}\n\nPlan:\n{plan}\n\nCritique:\n{crit}"
+                ),
+                2000,
+            )
+        except Exception as exc:  # noqa: BLE001 - degrade to a single-model plan
+            if _interrupted():
+                return _bail_interrupted(plan, rnd - 1)
+            return _single_model_fallback(plan, f"round {rnd} revise error: {exc}")
 
         v = _plan_debate_verdict(plan)
         rounds.append({"round": rnd, "verdict": v, "critique": crit, "plan": plan})
@@ -824,6 +887,8 @@ def run_plan_debate(
 
     result["rounds"] = len(rounds)
     result["stages"]["rounds"] = rounds
+    if not (plan or "").strip():
+        return _single_model_fallback(plan, "debate produced no plan")
     result["plan"] = plan
     return result
 
