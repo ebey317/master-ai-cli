@@ -999,6 +999,7 @@ class SenseiApp:
         )
 
         self._on_submit: Callable[[str], None] | None = None
+        self.register_menu("rewind", self._rewind_menu)
 
         # Mode-aware palette — set_mode() rebuilds the Style with one of
         # these accent colors so the header, frame, status, and legend
@@ -2064,6 +2065,63 @@ class SenseiApp:
             self._input.buffer.working_index += 1
         except Exception:
             pass
+
+    def _rewind_menu(self):
+        """Arrow-key /rewind menu: newest 10 restore points, then a confirm card."""
+        import checkpoints
+        import settings_menu
+
+        cps = checkpoints.list_checkpoints(None, 10)
+
+        def choose(value: str) -> None:
+            if value == "stop":
+                return
+            try:
+                cp_id = int(value)
+            except ValueError:
+                return
+
+            def confirm(action: str) -> None:
+                if action != "yes":
+                    self._menu = None
+                    self._menu_visible = False
+                    self._picker_container.content = Window(width=0, height=0)
+                    try:
+                        self._app.layout.focus(self._input)
+                    except Exception:
+                        pass
+                    self.write("\n  Rewind cancelled.\n")
+                    return
+                ok, msg = checkpoints.rewind(None, cp_id)
+                self.write("\n  " + ("✅ " if ok else "❌ ") + msg + "\n")
+                self._menu = None
+                self._menu_visible = False
+                self._picker_container.content = Window(width=0, height=0)
+                try:
+                    self._app.layout.focus(self._input)
+                except Exception:
+                    pass
+
+            self._menu = settings_menu.ChoiceMenu(
+                "Restore checkpoint?",
+                [("Yes, restore", "yes"), ("Cancel", "cancel")],
+                confirm,
+            )
+            self._menu_visible = True
+            self._draw_menu()
+
+        options = [
+            (
+                f"{i}. {cp['label'] or 'checkpoint'} — "
+                f"{cp['count']} file(s) [{cp['created']}]",
+                str(cp["id"]),
+            )
+            for i, cp in enumerate(cps, 1)
+        ]
+        if not options:
+            options = [("No checkpoints yet", "stop")]
+        options.append(("Stop", "stop"))
+        return settings_menu.ChoiceMenu("Rewind", options, choose)
 
     def _safe_dispatch(self, text: str) -> None:
         try:

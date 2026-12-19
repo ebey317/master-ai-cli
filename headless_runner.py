@@ -20,9 +20,11 @@ import json
 import os
 import re
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+import checkpoints
 import subagent_registry
 import typed_actions
 
@@ -149,9 +151,27 @@ def _normalize_action(action: Any) -> dict[str, Any]:
     }
 
 
-def _execute_action(action: Any) -> str:
+def _execute_action(
+    action: Any,
+    session_id: str | None = None,
+    checkpoint_log: list | None = None,
+) -> str:
     d = _normalize_action(action)
     kind = d.get("type")
+    sid = session_id or checkpoints.session_id()
+    if kind in ("create", "edit"):
+        target = d.get("target", "")
+        if os.environ.get("MASTER_AI_CHECKPOINTS", "1") != "0" and target:
+            try:
+                cp = checkpoints.checkpoint(
+                    sid,
+                    [target],
+                    label=f"{kind} {target}",
+                )
+                if checkpoint_log is not None:
+                    checkpoint_log.append(cp)
+            except Exception as e:
+                return f"Checkpoint failed: {e}; action not run."
     if kind == "read":
         return _read_file(d.get("target", ""))
     if kind == "create":
@@ -175,6 +195,44 @@ def _execute_action(action: Any) -> str:
     return f"Unknown action type: {kind}"
 
 
+def _execute_actions(
+    actions: list[Any],
+    session_id: str | None,
+    checkpoint_log: list | None,
+) -> list[str]:
+    """Run a batch, parallelizing only consecutive READ actions.
+
+    Reads have no side effects and no approval gate; CREATE/EDIT/RUN stay
+    sequential and in order, so a write never races a read or another write.
+    """
+    if os.environ.get("MASTER_AI_PARALLEL_READS", "1") == "0":
+        return [_execute_action(a, session_id, checkpoint_log) for a in actions]
+
+    results: list[str] = []
+    i = 0
+    while i < len(actions):
+        if _normalize_action(actions[i]).get("type") != "read":
+            results.append(_execute_action(actions[i], session_id, checkpoint_log))
+            i += 1
+            continue
+        batch: list[int] = []
+        while i < len(actions) and _normalize_action(actions[i]).get("type") == "read":
+            batch.append(i)
+            i += 1
+        workers = max(1, min(4, len(batch)))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {
+                idx: pool.submit(
+                    _execute_action, actions[idx], session_id, checkpoint_log
+                )
+                for idx in batch
+            }
+            # Preserve the model's action order for the next prompt.
+            for idx in batch:
+                results.append(futures[idx].result())
+    return results
+
+
 class HeadlessRunner:
     """Runs a task non-interactively with a bounded tool loop."""
 
@@ -186,6 +244,7 @@ class HeadlessRunner:
         json_output: bool = False,
         model: str | None = None,
         max_continuations: int = 1,
+        session_id: str | None = None,
     ):
         self.task = task
         self.task_file = task_file
@@ -193,6 +252,8 @@ class HeadlessRunner:
         self.max_continuations = max(max_continuations, 0)
         self.json_output = json_output
         self.model = model
+        self.session_id = session_id or checkpoints.session_id()
+        self.checkpoints: list[Path] = []
         self.history: list[dict[str, str]] = []
         self.output: list[str] = []
 
@@ -218,10 +279,27 @@ class HeadlessRunner:
         return text or ""
 
     def _parse_actions(self, reply: str) -> list[dict[str, Any]]:
+        # Some MiMo/tool-chat models emit native XML tool calls
+        # (<tool_call><function=RUN><parameter=command>...) instead of the
+        # bare RUN:/CREATE:/EDIT: directives. Translate those before the
+        # directive parser, otherwise the loop ends with "no actions" and
+        # the model's work is never executed.
+        text = reply
+        if "<tool_call>" in text.lower() or "<function=" in text.lower():
+            try:
+                import re as _re
+
+                import dispatch
+
+                text = dispatch._xml_tool_calls_to_directives(text)
+                text = _re.sub(r"</?tool_call[^>]*>", "", text, flags=_re.IGNORECASE)
+                text = _re.sub(r"</?function[^>]*>", "", text, flags=_re.IGNORECASE)
+            except Exception:
+                pass
         try:
-            return typed_actions.parse_reply(reply)
+            return typed_actions.parse_reply(text)
         except Exception:
-            return self._fallback_parse(reply)
+            return self._fallback_parse(text)
 
     @staticmethod
     def _fallback_parse(reply: str) -> list[dict[str, Any]]:
@@ -267,8 +345,7 @@ class HeadlessRunner:
                 continue
             no_action_streak = 0
 
-            for action in actions:
-                result = _execute_action(action)
+            for result in _execute_actions(actions, self.session_id, self.checkpoints):
                 self.output.append(result)
                 self.history.append({"role": "user", "content": result})
 
@@ -279,6 +356,12 @@ class HeadlessRunner:
                 indent=2,
             )
         return final
+
+    def rewind_last(self) -> tuple[bool, str]:
+        """Restore the newest checkpoint (undo the newest file-changing action)."""
+        if not self.checkpoints:
+            return False, "no checkpoints"
+        return checkpoints.rewind(self.session_id, self.checkpoints[-1].name)
 
 
 def main(argv: list[str] | None = None) -> int:
