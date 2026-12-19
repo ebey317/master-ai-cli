@@ -284,3 +284,65 @@ def test_refresh_reply_never_shows_a_key(home):
     assert reply
     for secret in (PLAN_KEY, VENICE_KEY, FAKE_KEY):
         assert secret not in reply
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Screenshot my provider key box and add it to the file",
+        "Run the test for the provider key and tick it in PROGRESS",
+        "Fix the file where I keep my provider key",
+        "Add the provider key to the test fixture",
+        "Tick the provider key box in PROGRESS",
+    ],
+)
+def test_provider_setup_intent_ignores_task_text(text):
+    assert pr.looks_like_setup_request(text) is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "configure my venice key",
+        "set up my MiMo key",
+        "add my venice API key",
+        "find my keys",
+        "go find my keys",
+    ],
+)
+def test_provider_setup_intent_fires_on_clear_first_person(text):
+    assert pr.looks_like_setup_request(text) is True
+
+
+def test_provider_setup_intent_questions_do_not_fire():
+    assert pr.looks_like_setup_request("how do I configure my venice key?") is False
+
+
+def test_mimo_paygo_provider_is_labelled_in_picker(home):
+    tmp, link, target = home
+    os.chmod(target, 0o600)
+    target.write_text(
+        target.read_text() + "MIMO_API_KEY=" + FAKE_KEY + "\n", encoding="utf-8"
+    )
+    os.chmod(target, 0o600)
+    result = pr.configure_from_text("go find my keys")
+    assert "mimo-paygo" in result["configured"]
+    assert "Pay-As-You-Go" in pr.PROVIDER_TABLE["mimo-paygo"]["display_name"]
+    assert pr.picker_models("mimo-paygo")
+
+
+def test_try_provider_setup_intent_ignores_task_text(home):
+    import master_ai as ma
+
+    assert (
+        ma._try_provider_setup_intent(
+            "Screenshot my provider key box and add it to the file"
+        )
+        is None
+    )
+    assert (
+        ma._try_provider_setup_intent(
+            "Run the test for the provider key and tick it in PROGRESS"
+        )
+        is None
+    )

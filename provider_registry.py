@@ -995,17 +995,24 @@ def voice_models(
 # ---------------------------------------------------------------- self-setup
 _FIND_KEYS_RE = re.compile(
     r"(?i)\b(find|go find|look for|discover|scan|search)\b.{0,40}\b(keys?|providers?)\b"
-    r"|\b(all|every|my)\b.{0,12}\bkeys\b"
+    r"|\b(?:all|every)\b.{0,12}\bkeys\b"
 )
 _SETUP_VERB_RE = re.compile(
     r"(?i)\b(configure|configur|set ?up|setup|add|register|connect|wire|install|enable|refresh)\b"
 )
 _SETUP_NOUN_RE = re.compile(
-    r"(?i)\b(key|keys|provider|providers|api|token plan|subscription|models?)\b"
+    r"(?i)\b(key|keys|provider|providers|api|token plan|subscription)\b"
 )
 _QUESTION_START_RE = re.compile(
     r"(?i)^\s*(what|how|why|when|where|who|which|is|are|does|do|did|should)\b"
 )
+# A job that merely mentions "provider" or "key" must not be swallowed by
+# the setup intent. These words mark ordinary task text, not a key request.
+_SETUP_TASK_WORD_RE = re.compile(
+    r"(?i)\b(screenshot|screenshots|test|tests|testing|box|boxes|file|files|"
+    r"tick|ticked|progress)\b"
+)
+_SETUP_FIRST_PERSON_RE = re.compile(r"(?i)\b(my|me|mine)\b")
 
 
 def _asks_to_find_keys(text: str) -> bool:
@@ -1021,10 +1028,23 @@ def looks_like_setup_request(text: str) -> bool:
     """
     if not text or _QUESTION_START_RE.match(text):
         return False
+    if _SETUP_TASK_WORD_RE.search(text):
+        return False
+    if _asks_to_find_keys(text):
+        return True
     if not (_SETUP_VERB_RE.search(text) and _SETUP_NOUN_RE.search(text)):
         return False
+    lower = text.lower()
+    explicit_target = bool(
+        detect_provider(text)
+        or extract_key_from_text(text)
+        or "token plan" in lower
+        or "provider" in lower
+    )
+    if not (_SETUP_FIRST_PERSON_RE.search(text) or explicit_target):
+        return False
     return bool(
-        detect_provider(text) or extract_key_from_text(text) or _asks_to_find_keys(text)
+        detect_provider(text) or extract_key_from_text(text) or "token plan" in lower
     )
 
 
