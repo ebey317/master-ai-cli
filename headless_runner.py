@@ -24,9 +24,23 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+# Import this repo's modules, not stale copies in ~/scripts or a fake HOME
+# scripts dir. Tests that combine test_headless with the core suite have hit
+# stale `typed_actions`/`sensei_tables` copies; pin the repo copy first.
+_REPO_DIR = os.path.dirname(os.path.abspath(__file__))
+if _REPO_DIR not in sys.path:
+    sys.path.insert(0, _REPO_DIR)
+
+import importlib
+
 import checkpoints
 import subagent_registry
 import typed_actions
+
+if os.path.realpath(typed_actions.__file__) != os.path.realpath(
+    os.path.join(_REPO_DIR, "typed_actions.py")
+):
+    importlib.reload(typed_actions)
 
 HEADLESS_DEFAULT_MAX_TURNS = 10
 
@@ -292,12 +306,18 @@ class HeadlessRunner:
                 import dispatch
 
                 text = dispatch._xml_tool_calls_to_directives(text)
-                text = _re.sub(r"</?tool_call[^>]*>", "", text, flags=_re.IGNORECASE)
-                text = _re.sub(r"</?function[^>]*>", "", text, flags=_re.IGNORECASE)
+                text = _re.sub(r"</?tool_call[^>]*>", "\n", text, flags=_re.IGNORECASE)
+                text = _re.sub(r"</?function[^>]*>", "\n", text, flags=_re.IGNORECASE)
             except Exception:
                 pass
         try:
-            return typed_actions.parse_reply(text)
+            if any(
+                marker in text for marker in ("<<<CONTENT", "<<<FIND", "<<<REPLACE")
+            ):
+                parse = typed_actions.parse_reply_with_bodies
+            else:
+                parse = typed_actions.parse_reply
+            return parse(text)
         except Exception:
             return self._fallback_parse(text)
 

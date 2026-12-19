@@ -121,3 +121,35 @@ def test_run_shell_blocks_dangerous_command():
 def test_run_shell_runs_safe_command():
     result = headless_runner._run_shell("echo hi")
     assert "hi" in result
+
+
+def test_xml_tool_calls_parse_with_tool_names_and_bodies():
+    run = headless_runner.HeadlessRunner._parse_actions(
+        None,
+        "<tool_call><function=RUN><parameter=command>pwd && ls -la"
+        "</parameter></function></tool_call>",
+    )
+    assert [(a.kind, a.target) for a in run] == [("RUN", "pwd && ls -la")]
+
+    read = headless_runner.HeadlessRunner._parse_actions(
+        None,
+        "<tool_call><function=READ><parameter=path>records.txt"
+        "</parameter></function></tool_call>",
+    )
+    assert [(a.kind, a.target) for a in read] == [("READ", "records.txt")]
+
+    create = headless_runner.HeadlessRunner._parse_actions(
+        None,
+        "<tool_call>CREATE: steps/01.txt\n<<<CONTENT\nstep 1 complete\nCONTENT",
+    )
+    assert [(a.kind, a.target, a.create_content) for a in create] == [
+        ("CREATE", "steps/01.txt", "step 1 complete")
+    ]
+
+    edit = headless_runner.HeadlessRunner._parse_actions(
+        None,
+        "<tool_call>EDIT: a.py\n<<<FIND\nold\n>>>FIND\n<<<REPLACE\nnew\n>>>REPLACE",
+    )
+    assert [(a.kind, a.target, a.edit_old, a.edit_new) for a in edit] == [
+        ("EDIT", "a.py", "old", "new")
+    ]

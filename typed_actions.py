@@ -581,6 +581,11 @@ def parse_reply_with_bodies(
             in_block = False
             created_targets.append((cur_path, "\n".join(cur_content)))
             cur_path = None
+        elif line.strip().upper() == "CONTENT" and in_block:
+            # Some models close the body with a bare CONTENT instead of >>>CONTENT.
+            in_block = False
+            created_targets.append((cur_path, "\n".join(cur_content)))
+            cur_path = None
         elif in_block:
             cur_content.append(line)
         elif re.match(r"^\s*EDIT:", line, re.IGNORECASE):
