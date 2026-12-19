@@ -3288,6 +3288,30 @@ def _looks_like_question(text: Any) -> Any:
     return any(low.startswith(w) for w in _QUESTION_LEAD_WORDS)
 
 
+# Words that make a message a request to change something, even when it is
+# phrased as a question ("can you delete the old logs?").
+_PLAN_CHANGE_WORDS = re.compile(
+    r"\b(build|create|make|write|delete|remove|rm|install|uninstall|fix|"
+    r"change|edit|update|add|rename|move|refactor|deploy|send|run|set ?up|"
+    r"configure|commit|push|replace|generate|draft|implement|clean ?up|kill|"
+    r"stop|start|restart|download|upload|email|post)\b",
+    re.I,
+)
+
+
+def _plan_mode_answers_directly(text: Any) -> bool:
+    """Plan mode exists to plan CHANGES before they happen. A plain question
+    needs no plan: on a fresh install (plan is the default mode) "What is 12
+    times 12?" got a two-model debate and a "Want me to go ahead?" letter
+    instead of 144 (2026-12-19 clean-machine test). Questions are answered
+    on the normal path, where any command the answer needs still asks first
+    (only auto mode skips confirmation). Anything that asks to change
+    something still gets a plan."""
+    return bool(_looks_like_question(text)) and not _PLAN_CHANGE_WORDS.search(
+        text or ""
+    )
+
+
 def _looks_like_plan_approval(text: Any) -> Any:
     """True for a short reply that APPROVES a plan rather than describing
     one -- "yes", "let's build it out", "go ahead" -- never true for
@@ -23578,7 +23602,11 @@ def main() -> None:
         # so Plan mode never pre-commits to specific shell commands. On
         # approval (1 / Enter), the ORIGINAL user_text re-runs in Review
         # mode for per-command execution.
-        if MODE == "plan" and not _looks_terminal_visual_request(user_text):
+        if (
+            MODE == "plan"
+            and not _looks_terminal_visual_request(user_text)
+            and not _plan_mode_answers_directly(user_text)
+        ):
             _handle_plan(history, user_text)
             continue
 
