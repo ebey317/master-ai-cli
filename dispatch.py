@@ -446,6 +446,19 @@ def _json_tool_call_to_directive_line(name: Any, arguments: Any) -> Any:
     return f"{directive_name}: {payload}"
 
 
+def _same_command(recorded: Any, cmd: Any) -> bool:
+    """True when a block record names this command (whitespace and quoting aside).
+    A record without a command name is trusted, as before."""
+    if not recorded:
+        return True
+
+    def norm(x: Any) -> str:
+        return " ".join(str(x or "").replace("`", "").split()).strip()
+
+    a, b = norm(recorded), norm(cmd)
+    return a == b or (bool(a) and bool(b) and (a in b or b in a))
+
+
 def _xml_tool_calls_to_directives(reply: str) -> Any:
     """Translate native tool-call shapes into bare `X: payload` directives
     (one line, whitespace-collapsed inside the payload so a multi-line
@@ -2961,6 +2974,18 @@ def process_reply(
     def _append_tool_blocked_feedback(kind: Any, cmd: Any) -> bool:
         blocked = getattr(_ma(), "_LAST_BLOCKED_ACTION", None) or {}
         if not blocked:
+            return False
+        # 2026-12-19, live: `tail -30 ~/MD/webui_batches.log` RAN and failed
+        # (file missing), but a block record left over from an earlier
+        # command was reported as "[TOOL BLOCKED] ... safeguard refused", so
+        # the agent stopped and asked permission to read a log. A block
+        # record only belongs to the command it names.
+        if not _same_command(blocked.get("command"), cmd):
+            _ma().log(
+                f"STALE_BLOCK_RECORD_IGNORED: record for {blocked.get('command')!r}, "
+                f"command was {cmd!r}"
+            )
+            _ma()._LAST_BLOCKED_ACTION = {}
             return False
         _flush_ran_ok()
         history.append(
