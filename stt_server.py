@@ -1766,7 +1766,9 @@ def _synthesize_server_followup(module, history, *, reply_with_results, server_r
         "If browser work is next, emit the needed BROWSER_* directives after a one-line lead-in.\n"
         "Do NOT emit RUN, RUNTERM, READ, CREATE, or EDIT in this follow-up pass.\n"
         "Do NOT emit SEARCH: or MCP_CALL: lines either. Answer the user now from the results "
-        "you have: name specific products and prices, and say plainly what is still unknown.\n"
+        "you have: name the specific things the results show (names, counts, dates, and prices "
+        "when the user is shopping), and say plainly what is still unknown. Never mention a "
+        "kind of detail that does not apply to the question.\n"
         "Do NOT dump raw shell or file output verbatim unless exact text is necessary.\n\n"
         f"{server_results_block}"
     )
