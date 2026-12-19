@@ -19070,7 +19070,13 @@ def draw_status_bar(history: Any | None = None) -> Any:
     except Exception:
         sub_lines = []
     if _SENSEI_APP is not None:
-        _SENSEI_APP.set_subagents(subagent_status.snapshot())
+        # A status-bar hiccup must never take the input loop down with it:
+        # this runs on main()'s worker thread, and an exception here ended
+        # that thread (TUI painted, keys went nowhere).
+        try:
+            _SENSEI_APP.set_subagents(subagent_status.snapshot())
+        except Exception as _sa_err:
+            log(f"STATUS_SUBAGENTS_ERROR: {_sa_err}")
         _SENSEI_APP.set_status(parts)
         return
 

@@ -2189,6 +2189,20 @@ class SenseiApp:
         except Exception:
             pass
 
+    def set_subagents(self, snapshot) -> None:
+        """Store the live sub-agent snapshot and repaint.
+
+        2026-12-19: master_ai.draw_status_bar called this but the method did
+        not exist; the AttributeError killed the worker thread on the first
+        status paint, so the TUI drew but never read another keystroke
+        ("Master AI is crashing").
+        """
+        self._subagents = snapshot
+        try:
+            self._app.invalidate()
+        except Exception:
+            pass
+
     def set_status(self, fields) -> None:
         """Accepts the new [[(tag, text), ...], ...] form — a list of
         FIELDS, each field a list of one-or-more (tag, text) sub-segments
