@@ -1722,6 +1722,33 @@ def _cloud_followup_provider(model_name):
     return "opencode"
 
 
+_ANSWER_PASS_COMMAND_RE = re.compile(
+    r"^\s*(?:</?\s*tool_calls?\s*>|<function=|</function>|<parameter=|</parameter>|"
+    r"(?:RUN_SKILL|RUNTERM|RUN|READ|CREATE|EDIT|DONE|BROWSER_[A-Z_]+)\s*:)",
+    re.IGNORECASE,
+)
+
+
+def _answer_pass_usable(out):
+    """True when an answer-pass reply has words for the user, or searches to run.
+
+    2026-12-19, live in the web page: the backup lane answered the answer pass
+    with only a RUN line. Its own prompt forbids RUN there, nothing executes it,
+    and once directives are hidden the user got an empty turn ("No response
+    received"). A reply made only of command lines is no answer: try the next
+    lane. SEARCH/MCP_CALL lines count, because the pass runs those itself.
+    """
+    lines = [ln for ln in str(out or "").splitlines() if ln.strip()]
+    if not lines:
+        return False
+    for ln in lines:
+        if ln.lstrip().upper().startswith(("SEARCH:", "MCP_CALL:")):
+            return True
+        if not _ANSWER_PASS_COMMAND_RE.match(ln):
+            return True
+    return False
+
+
 def _synthesize_server_followup(module, history, *, reply_with_results, server_results_block, provider):
     """Ask the same cloud lane to turn server RUN/READ results into operator text.
 
@@ -1779,9 +1806,10 @@ def _synthesize_server_followup(module, history, *, reply_with_results, server_r
     def _ask_with_fallbacks(msgs):
         for prov in (provider, "mimo-flash", "mimo-pro", "ollama-cloud"):
             out = _ask(msgs, prov)
-            if out:
+            if _answer_pass_usable(out):
                 return out
-            print(f"[answer-pass] lane {prov!r} gave nothing; trying the next", flush=True)
+            what = "only commands, no answer" if out.strip() else "nothing"
+            print(f"[answer-pass] lane {prov!r} gave {what}; trying the next", flush=True)
         return ""
 
     out = _ask_with_fallbacks(messages)

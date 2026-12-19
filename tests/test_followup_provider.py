@@ -146,3 +146,32 @@ def test_one_huge_result_is_clipped_with_a_note_and_others_still_fit():
     assert "more characters not shown" in block
     assert "SECOND-RESULT-VISIBLE" in block
     assert len(block) < 15000
+
+
+class _BackupAnswersWithOnlyARun:
+    """Live 2026-12-19: the first two lanes answered the answer pass with a lone RUN."""
+
+    def __init__(self):
+        self.providers = []
+
+    def ask_cloud(self, messages, provider="opencode"):
+        self.providers.append(provider)
+        if provider in ("opencode", "mimo-flash"):
+            return (
+                "RUN: gh repo list ebey317 --limit 100 2>&1 || curl -s "
+                "https://api.github.com/users/ebey317/repos?per_page=100"
+            )
+        return "You have 17 public repos; the newest is browser-agent.\n\nDONE: listed repos"
+
+
+def test_command_only_answer_is_skipped_for_a_lane_that_answers_in_words():
+    cloud = _BackupAnswersWithOnlyARun()
+    out = stt_server._synthesize_server_followup(
+        cloud,
+        [{"role": "user", "content": "check my repositories on github."}],
+        reply_with_results="RUN: curl ...\n\nraw listing",
+        server_results_block="[PREVIOUS ROUND RESULTS] browser-agent ...",
+        provider="opencode",
+    )
+    assert out.startswith("You have 17 public repos")
+    assert cloud.providers == ["opencode", "mimo-flash", "mimo-pro"]
