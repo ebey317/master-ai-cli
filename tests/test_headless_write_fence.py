@@ -146,3 +146,20 @@ def test_a_command_that_never_exits_is_stopped_and_reported(dirs, monkeypatch):
     assert time.time() - t0 < 15
     assert "started" in out
     assert "timed out after 2s" in out
+
+
+@needs_bwrap
+def test_scratch_files_in_tmp_vanish_and_the_folder_stays_clean(dirs):
+    """The prompt tells the model to keep scratch work in /tmp (2026-12-19:
+    task 6 left big.py.orig and fix.py behind). /tmp must really be
+    writable and private to the run, or that instruction would fail."""
+    work, _ = dirs
+    note = hr._workdir_note()
+    assert "Put backups, helper scripts and other scratch files in /tmp" in note
+    out = act(
+        "run",
+        command="cp /etc/hostname /tmp/backup.orig && cat /tmp/backup.orig >/dev/null && echo ok",
+    )
+    assert "ok" in out
+    assert not Path("/tmp/backup.orig").exists()  # private: gone after the run
+    assert list(work.iterdir()) == []

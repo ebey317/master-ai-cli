@@ -88,7 +88,11 @@ def _workdir_note() -> str:
         "paths in READ, CREATE and EDIT resolve here. Read and write the task's "
         "files here unless the task names a different absolute path."
         + (
-            " Writes outside this directory are blocked; everything else is read-only."
+            " Writes outside this directory are blocked; everything else is "
+            "read-only, except /tmp, which is private to this run and thrown "
+            "away afterwards. Put backups, helper scripts and other scratch "
+            "files in /tmp, never in the working directory: leave it holding "
+            "only what the task asked for (files cannot be deleted here)."
             if _fence_on()
             else ""
         )
