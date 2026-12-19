@@ -388,6 +388,32 @@ def _copy_to_clipboard(text: str) -> bool:
     return False
 
 
+# Live reply preview (2026-12-19). Directive lines are machine instructions
+# that the normal reply renderer turns into tool lines, so they are hidden
+# while the model is still typing; so is a half-typed line that could still
+# become one, and everything after native tool-call XML or a CREATE body.
+_STREAM_DIRECTIVE_RE = re.compile(
+    r"^\s*(?:RUN|RUNTERM|READ|CREATE|EDIT|SEARCH|MCP_CALL|SUBAGENT|REMEMBER|"
+    r"DONE|PLAN|TODO|ASK|SKILL|BROWSER_[A-Z_]+)\s*:",
+    re.IGNORECASE,
+)
+_STREAM_CUT_RE = re.compile(r"<tool_call|<function=|<<<(?:CONTENT|FIND|REPLACE)", re.I)
+
+
+def stream_preview_text(raw: str) -> str:
+    """What the live tail shows for the reply typed so far."""
+    text = raw or ""
+    cut = _STREAM_CUT_RE.search(text)
+    if cut:
+        text = text[: cut.start()]
+    lines = text.split("\n")
+    if lines and re.fullmatch(r"\s*[A-Za-z_]{1,14}", lines[-1]):
+        lines = lines[:-1]  # may still turn into "RUN:" etc.
+    kept = [ln for ln in lines if not _STREAM_DIRECTIVE_RE.match(ln)]
+    out = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+    return out
+
+
 def _term_size():
     return shutil.get_terminal_size((80, 24))
 
@@ -687,6 +713,8 @@ class SenseiApp:
         self._output_render_lines = 0
         self._output_bytes = 0  # running size of _output_chunks (bounded via trim)
         self._output_version = 0
+        self._stream_text = ""  # live preview of the reply being written
+        self._stream_done = False
         self._tip_cycle = itertools.cycle(IDLE_TIPS)
         self._tip = next(self._tip_cycle)
         self._tip_last = time.time()
@@ -1195,9 +1223,13 @@ class SenseiApp:
             ):
                 return self._output_render_cache
             text = "".join(self._output_chunks)
+            live = self._stream_text
         import tool_trail
 
         text = tool_trail.apply_folds(text, self._folds_open)
+        if live:
+            width = max(20, _term_size().columns - 4)
+            text += "\n" + _ansi_word_wrap(live, width) + "\n"
         rendered = ANSI(text)
         self._output_render_text = text
         self._output_render_cache = rendered
@@ -2155,6 +2187,27 @@ class SenseiApp:
         except Exception:
             pass
 
+    def stream_update(self, text) -> None:
+        """Live preview of the reply the model is writing right now.
+
+        A string replaces the preview with the reply typed so far ("" clears
+        it, used when a lane fails half-way). None marks it finished: the
+        preview stays on screen until the formatted reply is written, so the
+        text never blinks out between the stream ending and the reply
+        printing.
+        """
+        with self._output_lock:
+            if text is None:
+                self._stream_done = bool(self._stream_text)
+            else:
+                self._stream_text = stream_preview_text(text)
+                self._stream_done = False
+            self._output_version += 1
+        try:
+            self._app.invalidate()
+        except Exception:
+            pass
+
     def stop_thinking(self) -> None:
         """Return the tip line to idle mode."""
         self._thinking = False
@@ -2335,6 +2388,9 @@ class SenseiApp:
         # viewport by moving the scroll offset forward with the new lines.
         add_lines = max(1, text.count("\n"))
         with self._output_lock:
+            if self._stream_done:
+                self._stream_text = ""
+                self._stream_done = False
             if self._scroll_offset > 0:
                 self._scroll_offset += add_lines
             self._output_chunks.append(str(text))

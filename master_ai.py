@@ -5157,6 +5157,143 @@ def _model_rejects_think(model: Any) -> bool:
     return rejects
 
 
+# ── Live reply streaming for the TUI (2026-12-19) ─────────────────────
+# Before this, every cloud reply was fetched whole behind the [thinking]
+# line and printed in one block, so the CLI never felt live. Every
+# OpenAI-compatible lane now reads its response through
+# _chat_completion_json(). Without a TUI (web app, headless, tests) it is
+# byte-for-byte the old non-streaming call. With the TUI open it asks the
+# provider to stream, shows the text so far as it arrives, and rebuilds the
+# same {"choices": [...], "usage": ...} dict the caller already parses.
+_STREAM_LOCK = threading.Lock()
+_STREAM_OWNER: int | None = None  # one lane draws at a time (hedged calls)
+_STREAM_MIN_INTERVAL = 0.05
+
+
+def _stream_sink() -> Any:
+    """The TUI's live-preview callback, or None when nothing is listening."""
+    if os.environ.get("MASTER_AI_NO_STREAM"):
+        return None
+    fn = getattr(_SENSEI_APP, "stream_update", None)
+    return fn if callable(fn) else None
+
+
+def _merge_tool_call_deltas(calls: dict, deltas: Any) -> None:
+    for d in deltas or []:
+        if not isinstance(d, dict):
+            continue
+        slot = calls.setdefault(
+            d.get("index", len(calls)),
+            {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+        )
+        if d.get("id"):
+            slot["id"] = d["id"]
+        fn = d.get("function") or {}
+        slot["function"]["name"] += fn.get("name") or ""
+        slot["function"]["arguments"] += fn.get("arguments") or ""
+
+
+def _read_chat_stream(resp: Any, sink: Any) -> dict:
+    """Assemble an OpenAI-style SSE stream into a non-streamed result."""
+    content, reasoning, finish, usage = "", "", None, None
+    calls: dict = {}
+    last_push = 0.0
+    for raw in resp:
+        line = raw.decode("utf-8", "replace").strip()
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            break
+        try:
+            event = json.loads(data)
+        except ValueError:
+            continue
+        if isinstance(event.get("error"), (dict, str)):
+            raise RuntimeError(f"stream error: {str(event['error'])[:200]}")
+        usage = event.get("usage") or usage
+        grew = False
+        for choice in event.get("choices") or []:
+            delta = choice.get("delta") or {}
+            piece = delta.get("content") or ""
+            if piece:
+                content += piece
+                grew = True
+            reasoning += delta.get("reasoning_content") or delta.get("reasoning") or ""
+            _merge_tool_call_deltas(calls, delta.get("tool_calls"))
+            finish = choice.get("finish_reason") or finish
+        now = time.monotonic()
+        if grew and now - last_push >= _STREAM_MIN_INTERVAL:
+            last_push = now
+            sink(content)
+    if content:
+        sink(content)
+    message: dict = {"role": "assistant", "content": content}
+    if reasoning:
+        message["reasoning_content"] = reasoning
+    if calls:
+        message["tool_calls"] = [calls[k] for k in sorted(calls)]
+    result: dict = {
+        "choices": [{"index": 0, "message": message, "finish_reason": finish}]
+    }
+    if usage:
+        result["usage"] = usage
+    return result
+
+
+def _chat_completion_json(req: Any, timeout: Any) -> dict:
+    """POST an OpenAI-compatible chat request; stream into the TUI if open.
+
+    HTTP errors raise exactly as urlopen() did, so each lane's existing
+    error handling (402 balance, 429 trip, auth) is unchanged.
+    """
+    global _STREAM_OWNER
+    sink = _stream_sink()
+    payload = None
+    if sink is not None and req.data:
+        try:
+            payload = json.loads(req.data)
+        except ValueError:
+            payload = None
+    if not isinstance(payload, dict) or payload.get("stream") or payload.get("tools"):
+        sink = None
+    me = threading.get_ident()
+    if sink is not None:
+        with _STREAM_LOCK:
+            if _STREAM_OWNER is None:
+                _STREAM_OWNER = me
+            else:
+                sink = None  # another lane is already drawing
+    if sink is None:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read())
+    ok = False
+    try:
+        streamed = urllib.request.Request(
+            req.full_url,
+            data=json.dumps({**(payload or {}), "stream": True}).encode(),
+            headers={**dict(req.header_items()), "Accept": "text/event-stream"},
+            method=req.get_method(),
+        )
+        with urllib.request.urlopen(streamed, timeout=timeout) as resp:
+            if "event-stream" not in (resp.headers.get("Content-Type") or ""):
+                result = json.loads(resp.read())  # lane ignored stream=true
+            else:
+                result = _read_chat_stream(resp, sink)
+        ok = True
+        return result
+    finally:
+        with _STREAM_LOCK:
+            if me == _STREAM_OWNER:
+                _STREAM_OWNER = None
+        try:
+            if not ok:
+                sink("")  # drop a half-drawn preview from a failed lane
+            sink(None)
+        except Exception:
+            pass
+
+
 def ask_local(
     messages: Any,
     model: Any | None = None,
@@ -6649,25 +6786,22 @@ def _ask_opencode_zen(messages: Any, model: Any, label: Any, timeout: int = 60) 
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            result = json.loads(resp.read())
-            msg = result["choices"][0]["message"]
-            content = msg.get("content") or ""
-            # 2026-10-22: reasoning models (beam-free, ollama-cloud reasoning
-            # models…) put ALL their tokens in `reasoning_content` — the old
-            # "reasoning" key does not exist on these relays, so a reasoning-only
-            # response returned "" and the engine walked the fallback chain on
-            # the pin EVERY turn. Read the real field name first.
-            if not content.strip():
-                content = msg.get("reasoning_content") or msg.get("reasoning") or ""
-                # A reply that is ONLY the model's reasoning is not an
-                # answer — flag it so the race prefers a real answer and
-                # the operator is never handed a thought as a finished reply.
-                _set_reasoning_only(True)
-            _record_real_ctx_tokens(
-                model, (result.get("usage") or {}).get("total_tokens")
-            )
-            return content
+        result = _chat_completion_json(req, timeout)
+        msg = result["choices"][0]["message"]
+        content = msg.get("content") or ""
+        # 2026-10-22: reasoning models (beam-free, ollama-cloud reasoning
+        # models…) put ALL their tokens in `reasoning_content` — the old
+        # "reasoning" key does not exist on these relays, so a reasoning-only
+        # response returned "" and the engine walked the fallback chain on
+        # the pin EVERY turn. Read the real field name first.
+        if not content.strip():
+            content = msg.get("reasoning_content") or msg.get("reasoning") or ""
+            # A reply that is ONLY the model's reasoning is not an
+            # answer — flag it so the race prefers a real answer and
+            # the operator is never handed a thought as a finished reply.
+            _set_reasoning_only(True)
+        _record_real_ctx_tokens(model, (result.get("usage") or {}).get("total_tokens"))
+        return content
     except urllib.error.HTTPError as e:
         body = ""
         try:
@@ -6991,8 +7125,7 @@ def _ask_opencode_go(messages: Any, model: Any, label: Any, timeout: int = 120) 
             },
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                result = json.loads(resp.read())
+            result = _chat_completion_json(req, timeout)
             choices = result.get("choices") or []
             msg = (choices[0].get("message") or {}) if choices else {}
             content = msg.get("content") or ""
@@ -7522,30 +7655,29 @@ def _ask_openrouter(messages: Any, model: Any, label: Any, timeout: int = 60) ->
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            result = json.loads(resp.read())
-            tokens = result.get("usage", {}).get("total_tokens", 0)
-            _record_real_ctx_tokens(model, tokens)
-            if tokens:
-                try:
-                    kf = str(Path.home() / ".master_ai_keys")
-                    with open(kf) as _rf:
-                        kd = json.load(_rf)
-                    from datetime import date as _d
+        result = _chat_completion_json(req, timeout)
+        tokens = result.get("usage", {}).get("total_tokens", 0)
+        _record_real_ctx_tokens(model, tokens)
+        if tokens:
+            try:
+                kf = str(Path.home() / ".master_ai_keys")
+                with open(kf) as _rf:
+                    kd = json.load(_rf)
+                from datetime import date as _d
 
-                    today = _d.today().isoformat()
-                    if kd.get("openrouter_tokens_date") != today:
-                        kd["openrouter_tokens_today"] = 0
-                        kd["openrouter_tokens_date"] = today
-                    kd["openrouter_tokens_today"] = (
-                        kd.get("openrouter_tokens_today", 0) + tokens
-                    )
-                    with open(kf, "w") as _wf:
-                        json.dump(kd, _wf, indent=2)
-                    os.chmod(kf, 0o600)
-                except Exception:
-                    pass
-            return result["choices"][0]["message"]["content"]
+                today = _d.today().isoformat()
+                if kd.get("openrouter_tokens_date") != today:
+                    kd["openrouter_tokens_today"] = 0
+                    kd["openrouter_tokens_date"] = today
+                kd["openrouter_tokens_today"] = (
+                    kd.get("openrouter_tokens_today", 0) + tokens
+                )
+                with open(kf, "w") as _wf:
+                    json.dump(kd, _wf, indent=2)
+                os.chmod(kf, 0o600)
+            except Exception:
+                pass
+        return result["choices"][0]["message"]["content"]
     except urllib.error.HTTPError as e:
         code = e.code
         diag = {
@@ -7733,8 +7865,7 @@ def _ask_meta(messages: Any, model: Any, label: Any, timeout: int = 240) -> Any:
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            result = json.loads(resp.read())
+        result = _chat_completion_json(req, timeout)
     except urllib.error.HTTPError as e:
         body = ""
         try:
@@ -7824,8 +7955,7 @@ def _ask_poolside(messages: Any, model: Any, label: Any, timeout: int = 90) -> A
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            result = json.loads(resp.read())
+        result = _chat_completion_json(req, timeout)
     except urllib.error.HTTPError as e:
         body = ""
         try:
@@ -7967,8 +8097,7 @@ def _ask_mimo(
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            result = json.loads(resp.read())
+        result = _chat_completion_json(req, timeout)
     except urllib.error.HTTPError as e:
         body = ""
         try:
@@ -8045,8 +8174,7 @@ def _ask_registry(
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            result = json.loads(resp.read())
+        result = _chat_completion_json(req, timeout)
     except urllib.error.HTTPError as e:
         body = ""
         try:
@@ -8140,30 +8268,29 @@ def _ask_cerebras(messages: Any, model: Any, label: Any, timeout: int = 60) -> A
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            result = json.loads(resp.read())
-            tokens = result.get("usage", {}).get("total_tokens", 0)
-            _record_real_ctx_tokens(model, tokens)
-            if tokens:
-                try:
-                    kf = str(Path.home() / ".master_ai_keys")
-                    with open(kf) as _rf:
-                        kd = json.load(_rf)
-                    from datetime import date as _d
+        result = _chat_completion_json(req, timeout)
+        tokens = result.get("usage", {}).get("total_tokens", 0)
+        _record_real_ctx_tokens(model, tokens)
+        if tokens:
+            try:
+                kf = str(Path.home() / ".master_ai_keys")
+                with open(kf) as _rf:
+                    kd = json.load(_rf)
+                from datetime import date as _d
 
-                    today = _d.today().isoformat()
-                    if kd.get("cerebras_tokens_date") != today:
-                        kd["cerebras_tokens_today"] = 0
-                        kd["cerebras_tokens_date"] = today
-                    kd["cerebras_tokens_today"] = (
-                        kd.get("cerebras_tokens_today", 0) + tokens
-                    )
-                    with open(kf, "w") as _wf:
-                        json.dump(kd, _wf, indent=2)
-                    os.chmod(kf, 0o600)
-                except Exception:
-                    pass
-            return result["choices"][0]["message"]["content"]
+                today = _d.today().isoformat()
+                if kd.get("cerebras_tokens_date") != today:
+                    kd["cerebras_tokens_today"] = 0
+                    kd["cerebras_tokens_date"] = today
+                kd["cerebras_tokens_today"] = (
+                    kd.get("cerebras_tokens_today", 0) + tokens
+                )
+                with open(kf, "w") as _wf:
+                    json.dump(kd, _wf, indent=2)
+                os.chmod(kf, 0o600)
+            except Exception:
+                pass
+        return result["choices"][0]["message"]["content"]
     except urllib.error.HTTPError as e:
         code = e.code
         diag = {
@@ -8362,19 +8489,18 @@ def _ask_ollama_cloud(messages: Any, model: str, label: Any, timeout: int = 120)
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            result = json.loads(resp.read())
-            msg = result["choices"][0]["message"]
-            content = msg.get("content") or ""
-            # 2026-10-22: reasoning models (beam-free, ollama-cloud reasoning
-            # models…) put ALL their tokens in `reasoning_content` — the old
-            # "reasoning" key does not exist on these relays, so a reasoning-only
-            # response returned "" and the engine walked the fallback chain on
-            # the pin EVERY turn. Read the real field name first.
-            if not content.strip():
-                content = msg.get("reasoning_content") or msg.get("reasoning") or ""
-                _set_reasoning_only(True)
-            return content
+        result = _chat_completion_json(req, timeout)
+        msg = result["choices"][0]["message"]
+        content = msg.get("content") or ""
+        # 2026-10-22: reasoning models (beam-free, ollama-cloud reasoning
+        # models…) put ALL their tokens in `reasoning_content` — the old
+        # "reasoning" key does not exist on these relays, so a reasoning-only
+        # response returned "" and the engine walked the fallback chain on
+        # the pin EVERY turn. Read the real field name first.
+        if not content.strip():
+            content = msg.get("reasoning_content") or msg.get("reasoning") or ""
+            _set_reasoning_only(True)
+        return content
     except urllib.error.HTTPError as e:
         code = e.code
         diag = {
@@ -8429,9 +8555,8 @@ def _ask_claf(messages: Any, timeout: int = 90) -> Any:
         headers={"Content-Type": "application/json"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            result = json.loads(resp.read())
-            return result["choices"][0]["message"]["content"]
+        result = _chat_completion_json(req, timeout)
+        return result["choices"][0]["message"]["content"]
     except Exception as e:
         log(f"CLAF_ERROR: {e}")
         return None
