@@ -275,10 +275,14 @@ def _ollama_models() -> list[str]:
 
         with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=2) as r:
             data = json.loads(r.read())
+            # Embedding models cannot chat; offering one as the default
+            # left a new user with a model that answers nothing.
             return [
                 m.get("name", "")
                 for m in data.get("models", [])
-                if isinstance(m, dict) and m.get("name")
+                if isinstance(m, dict)
+                and m.get("name")
+                and "embed" not in m.get("name", "").lower()
             ]
     except Exception:
         return []

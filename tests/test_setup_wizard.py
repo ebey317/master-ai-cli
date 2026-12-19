@@ -400,3 +400,28 @@ def test_gate_skips_wizard_when_ready_and_complete(monkeypatch):
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_first_run_model_list_never_offers_an_embedding_model(monkeypatch):
+    """A new user's default model must be able to chat; embeddings cannot."""
+    import io
+    import json as _json
+
+    import setup_wizard
+
+    payload = _json.dumps(
+        {"models": [{"name": "nomic-embed-text:v1.5"}, {"name": "qwen2.5:7b"}]}
+    ).encode()
+
+    class _Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(setup_wizard, "_ollama_present", lambda: True)
+    import urllib.request
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: _Resp(payload))
+    assert setup_wizard._ollama_models() == ["qwen2.5:7b"]
