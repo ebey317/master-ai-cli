@@ -1609,6 +1609,10 @@ def _format_action_results(action_results):
         return "[PREVIOUS ROUND RESULTS]\n" + "\n".join(rows)
 
 
+_RESULTS_CHAR_BUDGET = 12000  # all results of one round, for the answer pass
+_RESULT_CHAR_CAP = 8000  # most of one result the answer pass reads
+
+
 def _format_server_action_results(action_results):
     """Format server-dispatched RUN/READ results into [PREVIOUS ROUND RESULTS].
 
@@ -1622,16 +1626,25 @@ def _format_server_action_results(action_results):
         _scripts_on_path()
         import typed_actions as _ta
         envelopes = []
-        for idx, row in enumerate(action_results[:20], 1):
-            if not isinstance(row, dict):
-                continue
+        rows = [r for r in action_results[:20] if isinstance(r, dict)]
+        # 2026-12-19: every answer said "the rest was cut off" because each
+        # result was clipped to 240 chars before the answer pass saw it (a
+        # repo list showed one repo). Share one budget across the round
+        # instead: each row gets an even split of what is left, so one big
+        # output can't starve the others and a single result can be read
+        # whole up to the cap.
+        _budget = _RESULTS_CHAR_BUDGET
+        for idx, row in enumerate(rows, 1):
             try:
                 observed_text = row.get("observed_text")
-                # Searches need more than 240 chars or the answer pass has
-                # nothing real to say (2026-12-19).
-                _obs_cap = 1500 if str(row.get("kind") or "").upper() in ("SEARCH", "MCP_CALL") else 240
+                _obs_cap = max(240, min(_RESULT_CHAR_CAP, _budget // (len(rows) - idx + 1)))
                 if isinstance(observed_text, str) and len(observed_text) > _obs_cap:
-                    observed_text = observed_text[:_obs_cap]
+                    observed_text = (
+                        observed_text[:_obs_cap]
+                        + f"\n[... {len(observed_text) - _obs_cap} more characters not shown]"
+                    )
+                if isinstance(observed_text, str):
+                    _budget = max(0, _budget - min(len(observed_text), _obs_cap))
                 env = _ta.ActionResult(
                     action_id=str(row.get("action_id") or f"server-{idx}"),
                     kind=str(row.get("kind") or "").upper(),

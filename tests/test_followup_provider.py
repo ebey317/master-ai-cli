@@ -101,3 +101,48 @@ def test_saved_ui_mode_reads_the_toggle_file(tmp_path):
     f.write_text("nonsense")
     assert stt_server._saved_ui_mode(str(f)) == ""
     assert stt_server._saved_ui_mode(str(tmp_path / "missing")) == ""
+
+
+def test_answer_pass_sees_a_whole_repo_listing_not_just_the_first_line():
+    # 17 repos at ~60 chars each (~1000 chars) -- the live listing that the
+    # answer pass used to see only the first 240 characters of.
+    listing = "\n".join(
+        f"repo-{i:02d} | Python | 2026-12-{i:02d} | public" for i in range(1, 18)
+    )
+    block = stt_server._format_server_action_results(
+        [
+            {
+                "kind": "RUN",
+                "target": "gh repo list",
+                "status": "success",
+                "executed": True,
+                "observed_text": listing,
+            }
+        ]
+    )
+    assert "repo-01" in block and "repo-17" in block
+
+
+def test_one_huge_result_is_clipped_with_a_note_and_others_still_fit():
+    huge = "x" * 50000
+    block = stt_server._format_server_action_results(
+        [
+            {
+                "kind": "RUN",
+                "target": "cat big.log",
+                "status": "success",
+                "executed": True,
+                "observed_text": huge,
+            },
+            {
+                "kind": "RUN",
+                "target": "echo tail",
+                "status": "success",
+                "executed": True,
+                "observed_text": "SECOND-RESULT-VISIBLE",
+            },
+        ]
+    )
+    assert "more characters not shown" in block
+    assert "SECOND-RESULT-VISIBLE" in block
+    assert len(block) < 15000
