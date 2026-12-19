@@ -75,6 +75,19 @@ HEADLESS_SYSTEM_PROMPT = (
 )
 
 
+def _workdir_note() -> str:
+    """Tell the model where it is. Without this it guessed the home folder:
+    parity task 5 wrote parse_log.sh to ~ and task 3 searched the disk for a
+    file sitting in the task folder (2026-12-19)."""
+    cwd = os.getcwd()
+    return (
+        f"\nWorking directory: {cwd}\n"
+        "Every RUN and RUNTERM command starts in this directory, and relative "
+        "paths in READ, CREATE and EDIT resolve here. Read and write the task's "
+        "files here unless the task names a different absolute path."
+    )
+
+
 def _load_text(path: str) -> str:
     try:
         return Path(path).read_text(encoding="utf-8")
@@ -437,7 +450,9 @@ class HeadlessRunner:
         # The model cannot emit parseable directives unless it is taught the
         # format: without this system prompt it emits markdown prose, zero
         # actions parse, and the loop silently no-ops.
-        self.history.append({"role": "system", "content": HEADLESS_SYSTEM_PROMPT})
+        self.history.append(
+            {"role": "system", "content": HEADLESS_SYSTEM_PROMPT + _workdir_note()}
+        )
         self.history.append({"role": "user", "content": task})
 
         no_action_streak = 0
