@@ -28,23 +28,23 @@ def test_search_results_keep_enough_text_for_an_answer():
     assert long_text[:900] in block
 
 
-class _FlakyCloud:
-    """First call (full history) gets nothing; a short second call answers."""
+class _PinnedCapCloud:
+    """Answers nothing while a pinned model is set (it is capped); answers once the pin is cleared."""
+
+    PINNED_MODEL = "mimo-pro"
 
     def __init__(self):
         self.sizes = []
 
     def ask_cloud(self, messages, provider="opencode"):
         self.sizes.append(len(messages))
-        return (
-            ""
-            if len(messages) > 2
-            else "A $150 heater plus a 460Wh battery fits under $300."
-        )
+        if self.PINNED_MODEL:
+            return ""
+        return "A $150 heater plus a 460Wh battery fits under $300."
 
 
-def test_empty_answer_is_retried_with_question_and_results_only():
-    cloud = _FlakyCloud()
+def test_empty_answer_is_retried_with_the_pin_cleared_and_pin_restored():
+    cloud = _PinnedCapCloud()
     history = [
         {"role": "user", "content": "diesel heater and battery under $300"},
         {"role": "assistant", "content": "SEARCH: x"},
@@ -57,7 +57,11 @@ def test_empty_answer_is_retried_with_question_and_results_only():
         provider="opencode",
     )
     assert out.startswith("A $150 heater")
-    assert cloud.sizes == [3, 2]
+    assert cloud.sizes == [
+        2,
+        2,
+    ]  # short question+results prompt both times, not the whole history
+    assert cloud.PINNED_MODEL == "mimo-pro"
 
 
 class _SearchThenAnswer:

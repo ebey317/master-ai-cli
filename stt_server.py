@@ -1748,10 +1748,40 @@ def _synthesize_server_followup(module, history, *, reply_with_results, server_r
             print(f"[answer-pass] ask_cloud failed: {type(_e).__name__}: {_e}", flush=True)
             return ""
 
-    out = _ask(messages)
-    # 2026-12-19: the model often answers this pass with MORE `SEARCH:` lines.
-    # Nothing ran them, so the chat ended on raw directives. Run them (twice
-    # at most), hand the model the new results, and ask again; at the end,
+    # 2026-12-19: in the web chat the full history was ~120K characters and
+    # the pinned model (capped for the day) left no working backup, so every
+    # answer came back empty and the user saw the raw search dump. Ask with
+    # just the question and the results first; if that is empty, ask again
+    # with the pin cleared so the backup chain can pick a model that works.
+    last_user = ""
+    for msg in reversed(history):
+        if isinstance(msg, dict) and msg.get("role") == "user" and msg.get("content"):
+            last_user = str(msg.get("content"))[:2000]
+            break
+    if last_user:
+        messages = [
+            {"role": "user", "content": last_user},
+            {"role": "user", "content": synth_prompt},
+        ]
+
+    def _ask_with_fallbacks(msgs):
+        out = _ask(msgs)
+        if out:
+            return out
+        saved_pin = getattr(module, "PINNED_MODEL", None)
+        if saved_pin:
+            print("[answer-pass] empty answer; retrying with the model pin cleared", flush=True)
+            try:
+                module.PINNED_MODEL = None
+                return _ask(msgs)
+            finally:
+                module.PINNED_MODEL = saved_pin
+        return ""
+
+    out = _ask_with_fallbacks(messages)
+    # The model often answers this pass with MORE `SEARCH:` lines. Nothing
+    # ran them, so the chat ended on raw directives. Run them (twice at
+    # most), hand the model the new results, and ask again; at the end,
     # never leave directive lines in the text the user sees.
     for _ in range(2):
         found = _run_search_directives(module, out) if out else []
@@ -1764,29 +1794,12 @@ def _synthesize_server_followup(module, history, *, reply_with_results, server_r
             "content": "[MORE SEARCH RESULTS]\n" + extra
             + "\n\nNow answer the user in plain words from all results so far. No more SEARCH lines.",
         })
-        out = _ask(messages)
+        out = _ask_with_fallbacks(messages)
     if out:
         kept = [ln for ln in out.splitlines()
                 if not ln.lstrip().upper().startswith(("SEARCH:", "MCP_CALL:"))]
-        cleaned = "\n".join(kept).strip()
-        if cleaned:
-            return cleaned
-        return ""
-    # 2026-12-19: the full history (with the raw search dump already in it)
-    # sometimes got no answer from any model in the web chat, so the user
-    # saw raw search output. Retry once with just the question and results.
-    last_user = ""
-    for msg in reversed(history):
-        if isinstance(msg, dict) and msg.get("role") == "user" and msg.get("content"):
-            last_user = str(msg.get("content"))[:2000]
-            break
-    if not last_user:
-        return ""
-    print("[answer-pass] first try empty; retrying with question + results only", flush=True)
-    return _ask([
-        {"role": "user", "content": last_user},
-        {"role": "user", "content": synth_prompt},
-    ])
+        return "\n".join(kept).strip()
+    return ""
 
 
 def _audit_approve_action(action_id, action, verdict, envelope):
