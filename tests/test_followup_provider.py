@@ -28,23 +28,23 @@ def test_search_results_keep_enough_text_for_an_answer():
     assert long_text[:900] in block
 
 
-class _PinnedCapCloud:
-    """Answers nothing while a pinned model is set (it is capped); answers once the pin is cleared."""
-
-    PINNED_MODEL = "mimo-pro"
+class _OnlyNamedLaneAnswers:
+    """The default lane gives nothing; a named lane answers."""
 
     def __init__(self):
-        self.sizes = []
+        self.providers = []
 
     def ask_cloud(self, messages, provider="opencode"):
-        self.sizes.append(len(messages))
-        if self.PINNED_MODEL:
-            return ""
-        return "A $150 heater plus a 460Wh battery fits under $300."
+        self.providers.append(provider)
+        return (
+            "A $150 heater plus a 460Wh battery fits under $300."
+            if provider == "mimo-flash"
+            else ""
+        )
 
 
-def test_empty_answer_is_retried_with_the_pin_cleared_and_pin_restored():
-    cloud = _PinnedCapCloud()
+def test_empty_default_lane_falls_to_a_named_lane():
+    cloud = _OnlyNamedLaneAnswers()
     history = [
         {"role": "user", "content": "diesel heater and battery under $300"},
         {"role": "assistant", "content": "SEARCH: x"},
@@ -57,11 +57,7 @@ def test_empty_answer_is_retried_with_the_pin_cleared_and_pin_restored():
         provider="opencode",
     )
     assert out.startswith("A $150 heater")
-    assert cloud.sizes == [
-        2,
-        2,
-    ]  # short question+results prompt both times, not the whole history
-    assert cloud.PINNED_MODEL == "mimo-pro"
+    assert cloud.providers == ["opencode", "mimo-flash"]
 
 
 class _SearchThenAnswer:

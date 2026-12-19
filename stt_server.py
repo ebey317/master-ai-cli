@@ -1741,18 +1741,17 @@ def _synthesize_server_followup(module, history, *, reply_with_results, server_r
     if messages and messages[-1].get("role") == "assistant":
         messages[-1]["content"] = reply_with_results
     messages.append({"role": "user", "content": synth_prompt})
-    def _ask(msgs):
+    def _ask(msgs, prov):
         try:
-            return module.ask_cloud(msgs, provider=provider) or ""
+            return module.ask_cloud(msgs, provider=prov) or ""
         except Exception as _e:
-            print(f"[answer-pass] ask_cloud failed: {type(_e).__name__}: {_e}", flush=True)
+            print(f"[answer-pass] ask_cloud({prov}) failed: {type(_e).__name__}: {_e}", flush=True)
             return ""
 
-    # 2026-12-19: in the web chat the full history was ~120K characters and
-    # the pinned model (capped for the day) left no working backup, so every
-    # answer came back empty and the user saw the raw search dump. Ask with
-    # just the question and the results first; if that is empty, ask again
-    # with the pin cleared so the backup chain can pick a model that works.
+    # 2026-12-19: in the web chat the default lane chain came back empty for
+    # this prompt every time (the same text answers fine on a named lane), so
+    # the user saw the raw search dump. Ask with just the question and the
+    # results, and walk named lanes until one answers.
     last_user = ""
     for msg in reversed(history):
         if isinstance(msg, dict) and msg.get("role") == "user" and msg.get("content"):
@@ -1765,17 +1764,11 @@ def _synthesize_server_followup(module, history, *, reply_with_results, server_r
         ]
 
     def _ask_with_fallbacks(msgs):
-        out = _ask(msgs)
-        if out:
-            return out
-        saved_pin = getattr(module, "PINNED_MODEL", None)
-        if saved_pin:
-            print("[answer-pass] empty answer; retrying with the model pin cleared", flush=True)
-            try:
-                module.PINNED_MODEL = None
-                return _ask(msgs)
-            finally:
-                module.PINNED_MODEL = saved_pin
+        for prov in (provider, "mimo-flash", "mimo-pro", "ollama-cloud"):
+            out = _ask(msgs, prov)
+            if out:
+                return out
+            print(f"[answer-pass] lane {prov!r} gave nothing; trying the next", flush=True)
         return ""
 
     out = _ask_with_fallbacks(messages)
