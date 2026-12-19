@@ -7,6 +7,8 @@ are filtered out of the picker, and that stale cache entries are filtered too.
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
@@ -75,3 +77,34 @@ class TestFilterGoModels:
             "glm-decision",
         ]
         assert master_ai._filter_go_models(models) == []
+
+
+def test_catalog_matches_live_minus_contributors():
+    """The picker must not hide a usable live Go model.
+
+    The live `opencode models` list is the source of truth. The only allowed
+    gaps are contributor ids, which are blocked on purpose (they train on
+    request data). If a usable model appears live but not in the catalog, this
+    fails until the catalog is refreshed or the model is deliberately blocked.
+    """
+    import subprocess
+
+    try:
+        raw = subprocess.check_output(["opencode", "models"], text=True, timeout=5)
+    except (
+        FileNotFoundError,
+        subprocess.CalledProcessError,
+        subprocess.TimeoutExpired,
+    ):
+        pytest.skip("opencode models unavailable (CLI or network cut)")
+    live = {
+        line.split("/", 1)[1]
+        for line in raw.splitlines()
+        if line.startswith("opencode-go/") and not line.startswith("opencode-go-relay/")
+    }
+    catalog = set(master_ai._opencode_go_model_catalog())
+    blocked = {m for m in live if "contributor" in m.lower()}
+    missing = (live - blocked) - catalog
+    assert not missing, f"usable live Go models missing from catalog: {sorted(missing)}"
+    assert catalog <= live, f"catalog models no longer live: {sorted(catalog - live)}"
+    assert blocked <= live
