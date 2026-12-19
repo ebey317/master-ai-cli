@@ -202,10 +202,6 @@ def _is_payload_command(command: str) -> bool:
         "read",
         "dl",
         "mesh ask",
-        # 2026-09-14: "gdrive" was auto-submitting bare from the
-        # palette, but the dispatcher only matches
-        # lo.startswith("gdrive ") — selecting it did nothing.
-        "gdrive",
     )
 
 

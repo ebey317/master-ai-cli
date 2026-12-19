@@ -553,7 +553,6 @@ try:
         "tutorial",
         "hints on",
         "hints off",
-        "commands",
         "controls",
         "shortcuts",
         "?",
@@ -13681,7 +13680,6 @@ def show_help() -> Any:
                 ("tour", "open the feature walkthrough"),
                 ("new", "full session reset + engine restart"),
                 ("clear", "full session reset (synonym for new)"),
-                ("restart", "restart Sensei"),
             ],
         ),
         (
@@ -13736,7 +13734,6 @@ def show_help() -> Any:
                 ("image latest", "show latest generated image"),
                 ("image status", "fetch/show an image job result"),
                 ("dl <url>", "download a file"),
-                ("gdrive", "Google Drive helper"),
             ],
         ),
         (
@@ -13759,7 +13756,7 @@ def show_help() -> Any:
                 ("load session", "inject full last session transcript"),
                 ("sessions list", "list saved sessions by date + summary preview"),
                 ("sessions resume <N>", "inject a specific past session by number"),
-                ("clear history", "wipe conversation context"),
+                ("clear history", "wipe conversation context (keeps memory + facts)"),
                 ("clear chats", "clear saved chats"),
             ],
         ),
@@ -13786,7 +13783,6 @@ def show_help() -> Any:
                 ("router stats", "routing stats per model — hits, misses, latency"),
                 ("stats", "observability rollup: routes, models, blocked, harvest"),
                 ("cache", "show response cache stats"),
-                ("commands", "print the full alphabetical command list"),
                 ("approved", "show auto-approved command list"),
                 ("few_shot status", "show few-shot toggle state"),
                 ("hints status", "show hint status"),
@@ -14054,7 +14050,7 @@ def show_tips() -> None:
     blank()
     row("save session", "save chat + generate 4-bullet summary now")
     row("project ~/path", "set active project — file tree injected into AI context")
-    row("clear history", "wipe conversation context (keeps memory)")
+    row("clear history", "wipe conversation context (keeps memory + facts)")
     row("clear cache", "wipe cached responses")
     blank()
 
@@ -21641,7 +21637,7 @@ def main() -> None:
             continue
 
         # ── Help (slide show — may return a typed message) ────
-        if lo in ("commands", "command", "?"):
+        if lo == "?":
             show_commands()
             continue
 
@@ -23214,19 +23210,18 @@ def main() -> None:
         _ut_lower = _ut_stripped.lower()
 
         # ── New topic / reset context — isolate the next turn from stale memory + auto-context ──
-        # "restart"/"restart session" and "clear history" are aliases onto the
-        # same mechanism — Elijah 2026-08-27: "restart is supposed to start a
-        # new session," and it turned out neither had a real handler: "restart"
-        # fell through to the LLM (which just talked about it instead of doing
-        # it), and "clear history" was advertised in the help menu/completions
-        # but had no dispatch at all.
+        # "clear history" is an alias onto the same mechanism — Elijah
+        # 2026-08-27: "restart is supposed to start a new session," and it
+        # turned out neither had a real handler: "restart" fell through to
+        # the LLM (which just talked about it instead of doing it), and
+        # "clear history" was advertised in the help menu/completions but
+        # had no dispatch at all. "/restart" and "/commands" were removed in
+        # the 2026-12-19 slash cleanup; /new and /clear remain full resets.
         if _ut_lower in (
             "new topic",
             "newtopic",
             "reset context",
             "resetcontext",
-            "restart",
-            "restart session",
             "clear history",
         ):
             marker = _topic_marker_line("NEW TOPIC")
