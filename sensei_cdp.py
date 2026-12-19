@@ -40,14 +40,22 @@ _network: dict[int, list[dict]] = {}
 
 
 # ── browser lifecycle ───────────────────────────────────────────────────────
+def _mark_closed(*_: Any) -> None:
+    """The window/context went away: forget it so the next call reopens one."""
+    global _ctx, _current
+    _ctx = None
+    _ids.clear()
+    _current = None
+
+
 def _start() -> None:
+    # 2026-12-19: `_ctx.pages` is a cached list -- it does NOT raise after the
+    # browser closes, so a dead context was reused forever and every tool
+    # answered "TargetClosedError: ... browser has been closed" until the MCP
+    # server restarted. The context's own "close" event now clears it.
     global _pw, _ctx
     if _ctx is not None:
-        try:
-            _ctx.pages  # noqa: B018 - raises if the browser was closed
-            return
-        except Exception:
-            _ctx = None
+        return
     from playwright.sync_api import sync_playwright
 
     if _pw is None:
@@ -66,6 +74,7 @@ def _start() -> None:
         _ctx = _pw.chromium.launch_persistent_context(str(PROFILE_DIR), **kwargs)
     _ctx.set_default_timeout(ACTION_TIMEOUT_MS)
     _ctx.on("page", _adopt)
+    _ctx.on("close", _mark_closed)
     _ids.clear()
     for p in _ctx.pages:
         _adopt(p)
@@ -318,10 +327,22 @@ SUPPORTED = {
 }
 
 
+def _is_closed_error(e: BaseException) -> bool:
+    text = f"{type(e).__name__}: {e}"
+    return "TargetClosedError" in text or "has been closed" in text
+
+
 def dispatch(kind: str, payload: dict | None = None) -> dict:
     payload = payload or {}
-    try:
-        result = _run(kind, payload.get("target"), payload)
-        return {"ok": True, "result": result, "backend": "cdp"}
-    except Exception as e:  # report, never raise into the MCP loop
-        return {"ok": False, "reason": f"{type(e).__name__}: {e}", "backend": "cdp"}
+    for attempt in (1, 2):
+        try:
+            result = _run(kind, payload.get("target"), payload)
+            return {"ok": True, "result": result, "backend": "cdp"}
+        except Exception as e:  # report, never raise into the MCP loop
+            if attempt == 1 and _is_closed_error(e):
+                # The browser died under us (closed window, crash): reopen
+                # it once and retry instead of failing every call after.
+                _mark_closed()
+                continue
+            return {"ok": False, "reason": f"{type(e).__name__}: {e}", "backend": "cdp"}
+    return {"ok": False, "reason": "unreachable", "backend": "cdp"}
