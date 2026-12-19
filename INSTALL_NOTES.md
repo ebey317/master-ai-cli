@@ -1,111 +1,110 @@
-# Master AI CLI — Offline-First Setup & Optional Cloud Escalation
+# Master AI CLI — Installation Notes
 
-## What this is
-
-Sensei is a local-first AI agent runtime. It runs on your machine first and only reaches out to cloud providers when you explicitly configure keys. The installer is designed to work without any API keys.
+This is the plain-language setup guide for the buyer bundle. It describes what the installer and the daily commands actually do.
 
 ## What you need
 
-- Linux, macOS, or WSL2 on Windows
-- Python 3
-- ~16 GB RAM recommended (8 GB minimum with smaller models)
-- Ollama (the installer can install it for you)
-- Bash-compatible shell
+- Linux, macOS, or Windows with WSL2
+- Python 3.10 or newer
+- A Bash-compatible terminal
+- About 16 GB of memory is comfortable; 8 GB works with smaller models
+- One way to give the assistant a model: a cloud key, or a local model you install yourself
 
-## Offline-first install
+A cloud key is the usual choice. Free tiers are available from several providers. If you choose a local model, the installer can help install the local model runtime, but it does not download a large model unless you agree.
 
-```bash
-# Download and extract the buyer bundle
-mkdir -p ~/Downloads/master-ai && cd ~/Downloads/master-ai
-tar -xzf master-ai-vYYYYMMDD.tar.gz
+## Install from the bundle
 
-# Run the installer
-bash master-ai-YYYYMMDD/install.sh
-```
-
-The installer:
-- Copies runtime files to `~/scripts/`
-- Installs `master` and `sensei` commands in `~/.local/bin/`
-- Creates required runtime directories under `~/.master_ai_*`
-- Seeds a default profile at `~/.master_ai_profiles/default/config.json`
-- Checks sandbox dependencies (`systemd-run`, `unshare`, `prlimit`, `bash`, `python3`)
-- Optionally installs Ollama and pulls default models
-- Optionally enables user systemd services for 24/7 operation
-
-No keys are required. If you skip the API-key step, Sensei falls back to local Ollama models.
-
-## Optional cloud escalation
-
-Cloud providers are **opt-in**. Add keys after install at any time:
+In the folder where you saved the bundle:
 
 ```bash
-# Edit directly (chmod 600)
-~/.master_ai_keys
+tar -xzf master-ai-v<version>.tar.gz
+cd master-ai-<version>
+bash install.sh
 ```
 
-Supported providers (each independently gated by its own key):
+Use the version in the file name you received. The installer:
 
-| Prefix | Provider |
-|---|---|
-| `gsk_` | Groq |
-| `sk-or-v1-` | OpenRouter |
-| `AIzaSy` | Google Gemini |
-| `sk-ant-` | Anthropic Claude |
-| `sk-proj-` or `sk-` | OpenAI / DeepSeek |
-| `hf_` | HuggingFace |
-| `xai-` | xAI |
-| `nvapi-` | NVIDIA |
+- copies the program into `~/scripts/`
+- installs `sensei` and `master` into `~/.local/bin/`
+- adds `~/.local/bin` to your shell settings so the commands work in new terminals
+- creates settings, memory, skill, log, and appearance folders under `~/.master_ai_*`
+- creates a default profile at `~/.master_ai_profiles/default/`
+- checks that a few basic tools are present
+- offers to install a local model and optional background services
+- writes `~/.master_ai_install.log`
 
-Add a key during install by pasting it when prompted, or write the JSON file manually:
+There is no command named `master-ai`. The two commands are `sensei` (open the assistant) and `master` (open the menu). If `sensei` is not found in a new terminal, run:
 
-```json
-{
-  "openrouter": "sk-or-v1-...",
-  "gemini": "AIzaSy..."
-}
+```bash
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
-## Sandbox safety
+## Add or change a model key
 
-On Linux/WSL, every `RUN` shell command is wrapped with:
-
-```
-systemd-run --user --scope -p TasksMax=200 -p MemoryMax=1G -- \
-  unshare -U -m -p --mount-proc --map-root-user -f -- \
-    prlimit --nofile=512 --as=1073741824 -- \
-      bash -c <command>
+```bash
+bash setup_keys.sh
+bash setup_keys.sh --check
 ```
 
-This contains:
-- Fork bombs via `TasksMax`
-- Memory runaway via `MemoryMax`
-- Secret paths hidden by bind-mount overlay (e.g. `~/.ssh`, `~/.master_ai_keys`)
-- No real root inside the namespace even if the command tries
+Paste one key when prompted and press Enter on a blank line to finish. The file is `~/.master_ai_keys` with private permissions. `--check` contacts the providers to test saved keys; with no keys saved it prints "No keys stored" and finishes.
 
-`RUNTERM` (interactive terminal) is not sandboxed because it opens a visible GUI terminal you watch and control.
+You do not have to add a key during installation. You can add one later with the same command. Without a key or a local model the assistant cannot produce a real answer; a headless run may simply return empty text. Add a model before depending on it for real work.
 
-## Reinstall / update
+## Run without a screen
 
-Re-run the installer from a new bundle:
+```bash
+python3 ~/scripts/master_ai.py --task "Summarize the README" --headless
+python3 ~/scripts/master_ai.py --task "Summarize the README" --headless --json
+python3 ~/scripts/master_ai.py --task-file ~/task.txt --headless --max-turns 5
+MASTER_AI_MAX_STEPS=100 python3 ~/scripts/master_ai.py --task "Review this folder" --headless
+```
+
+These are the commands used by scripts and other programs. `sensei` itself opens an interactive terminal session, so it is not the right command for automation.
+
+## What runs on your machine
+
+`RUN` requests are shell commands on your computer. The checks in the bundle verify that common containment tools (`systemd-run`, `unshare`, and `prlimit`) exist, and the bundled sandbox test runs, but do not treat this as a guarantee that every command is isolated. Read each approval prompt and only allow actions you understand.
+
+## Update
+
+Download a newer bundle, unpack it, and run its installer:
 
 ```bash
 bash ~/scripts/install.sh
 ```
 
-Your profile, keys, skills, and chat history live in `~/.master_ai_*` and are preserved.
+Your profile, keys, saved skills, and chat history under `~/.master_ai_*` are kept.
 
-## Uninstall
+To roll back, install an older bundle. The buyer bundle has no version history inside it, so a source-control command such as `git checkout` is not available.
 
-No global changes are made outside `~/.local/bin`, `~/.config/systemd/user`, and `~/.master_ai_*`. Remove those directories and the `~/scripts/` bundle to clean up.
+## Remove
+
+Delete these items:
+
+- `~/scripts/`
+- `~/.local/bin/master`
+- `~/.local/bin/sensei`
+- `~/.master_ai_*`
+- any Master AI files you chose to install under `~/.config/systemd/user/`
+- the `~/.local/bin` PATH line the installer added to `.bashrc`, `.profile`, or `.zshrc`
 
 ## Verification
 
-After install, run:
+After install:
 
 ```bash
+mkdir -p ~/Desktop
 bash ~/scripts/sensei_selftest.sh
+```
+
+A fresh machine reports **YELLOW** with no failures and a few warnings about services or models that are not set up yet. That is normal. A hard failure at the first phase means the `Desktop` folder was missing; create it and run again.
+
+The deeper checks need Python's test tool:
+
+```bash
+python3 -m pip install pytest
 python3 ~/scripts/test_typed_dispatch_e2e.py
 python3 ~/scripts/test_sandbox_escape.py
 ```
 
-Expected: `agent_standards_score()` at 100/100, 0 WARN, 0 FAIL.
+A clean run of these two files produces no errors. Do not expect a "100/100, zero warnings" report from a fresh install; that is not what the shipped scripts report.

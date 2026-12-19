@@ -1,297 +1,123 @@
 # Master AI CLI
 
-> A local-first AI agent runtime with multi-provider routing, MCP tooling, browser automation, voice/vision, subagents, and a safety layer — running on your own hardware with your own API keys.
+> A personal AI assistant that runs on your computer. Use it in the terminal or run it without a screen for automation. You supply the model access — a cloud key or a local model you install yourself.
 
-[![Python](https://img.shields.io/badge/Python-3.10%2B-blue)](https://python.org)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-64%20files-green)](tests/)
-[![Platform](https://img.shields.io/badge/Platform-Linux-blue)]()
+![Master AI — one assistant runs the whole operation](assets/master-ai-hero.webp)
 
-![Master AI — one controller runs the whole operation](assets/master-ai-hero.webp)
+## What you need
 
-**Two surfaces, one brain:**
+- Linux, macOS, or Windows with WSL2
+- Python 3.10 or newer
+- The buyer bundle (a compressed `.tar.gz` file)
+- **One** way for the assistant to think:
+  - a key from a cloud model provider (free tiers are available), or
+  - a local model installed on your machine.
 
-- **Sensei** — the terminal/TUI agent. Reads, writes, runs commands, manages memory, delegates to subagents.
-- **Pupil** — the browser extension. Same brain, same memory, visual side panel for web work.
+Most buyers choose a cloud key. The assistant does not include a model of its own.
 
-The runtime routes between local models (Ollama) and cloud providers (OpenRouter, Groq, Gemini, Anthropic, OpenAI) based on task need, cost, and availability. It is designed to work offline by default and escalate to cloud only when necessary.
+## Install
 
----
-
-## What It Is
-
-Master AI CLI is a **local-first agent runtime** built from scratch in Python. It implements the core pieces of a modern AI agent — loop, tool dispatch, model routing, memory, safety gating, browser integration, voice I/O, and headless delegation — without depending on a single vendor's cloud service.
-
-Use it as:
-
-- A daily terminal/TUI coding assistant
-- A headless executor for other agents and CI pipelines
-- A browser-aware agent via the Chrome extension
-- A voice-controlled local AI on Linux desktops
-
----
-
-## Capabilities
-
-| Capability | What it does |
-|---|---|
-| **Multi-provider routing** | Auto-selects local Ollama or cloud providers by task, speed, and cost. Falls back across tiers. |
-| **MCP integration** | Real MCP client (stdio + SSE, JSON-RPC, schema-validated) — `mcp add <server>` registers one. Built, not yet run against a live third-party server. |
-| **Browser automation** | Chrome extension with content scripts, CDP wiring, form filling, file uploads, screenshot parsing. |
-| **Memory system** | Persistent cross-session memory for projects, preferences, and user context. |
-| **Subagent system** | Spawns specialized workers: code review, file discovery, test execution, context inspection, spend tracking. |
-| **Safety layer** | Approval queue for destructive actions, irreversible-action heuristics, privacy-cloud guard, permission modes. |
-| **Voice I/O** | TTS server for agent speech output; STT handled by the desktop voice pipeline. |
-| **Vision** | Image understanding via LLaVA and image generation through the image engine. |
-| **Skill runtime** | State-machine execution for reusable skills adapted from existing libraries (4 shipped: Google Workspace, web search, codebase inspection, debugging). Self-authoring a new skill from experience isn't built yet. |
-| **Multi-user profiles** | Up to 4 users per machine with isolated memory and config. |
-| **Systemd services** | TTS, UI, prewarm, deep-clean timers — runs as first-class system services. |
-| **Headless / delegation mode** | Non-interactive task execution with bounded tool turns and JSON output. |
-| **Self-diagnostics** | Scans hardware and reports what models can run locally. |
-
----
-
-## Architecture
-
-```mermaid
-flowchart LR
-    User([User]) -->|voice / text| Sensei[Sensei TUI]
-    User -->|browser| Pupil[Pupil Extension]
-    Sensei <-->|memory + state| Brain[(Memory / State)]
-    Pupil <-->|memory + state| Brain
-    Sensei -->|route| Router[Model Router]
-    Pupil -->|route| Router
-    Router -->|local| Ollama[Ollama / local LLMs]
-    Router -->|cloud| Cloud[OpenRouter / Groq / Gemini / Anthropic / OpenAI]
-    Sensei -->|MCP / tool calls| Tools[(Tools + Subagents)]
-    Pupil -->|CDP / native messaging| Tools
-    Tools -->|file / shell / browser| Linux[(Linux Host)]
-```
-
-**Core modules:**
-
-| File | Lines | Responsibility |
-|---|---|---|
-| `master_ai.py` | ~8K | Thin delegate wrappers; legacy loop entry |
-| `orchestration.py` | ~4K | REPL loop: `handle → orchestrate` |
-| `dispatch.py` | ~2.9K | Reply parsing and typed-action dispatch |
-| `context.py` | ~375 | Compaction, memory, and session summarization |
-| `routing.py` | ~546 | Model routing and provider selection |
-| `runtime_host.py` | ~150 | Thread-local caller binding for lane-isolated copies |
-| `sensei_tui.py` | ~1.1K | Terminal UI |
-| `sensei_reasoning_loop.py` | ~465 | Browser-turn reasoning |
-| `skill_runtime.py` | ~476 | Skill state machine |
-| `approval_queue.py` | ~403 | Safety: destructive-action approval |
-| `hooks.py` | ~428 | Pre/post file-operation guards |
-| `capabilities.py` | ~227 | Hardware capability detection |
-| `observability.py` | ~214 | Monitoring and audit logging |
-| `router.py` | ~111 | Model selection (local vs cloud) |
-| `subagent_registry.py` | ~149 | Subagent registration and dispatch |
-| `tts_server.py` | ~84 | Text-to-speech server |
-
-**Browser extension:** `sensei_extension/` — content scripts, service worker, side panel, native messaging host.
-
-**Subagents:** `subagents/` — code review, context inspector, file finder, test runner, spend reporter, workflow describer, directive simulator.
-
-**Systemd services:** `systemd/` — TTS, UI, prewarm, deep-clean timer.
-
----
-
-## By the Numbers
-
-| Metric | Count |
-|---|---|
-| Python lines | ~43,000 |
-| Shell lines | ~10,000 |
-| JavaScript lines | ~7,900 |
-| HTML lines | ~2,200 |
-| Test files | 64 |
-| Total files | 470 |
-
----
-
-## Quick Start
-
-### First 10 minutes
-
-1. **Install**
-   ```bash
-   git clone https://github.com/ebey317/master-ai-cli
-   cd master-ai-cli
-   bash install.sh
-   ```
-
-2. **Add one key** (a free tier is fine)
-   ```bash
-   bash setup_keys.sh
-   # Pick OpenRouter (free tier) or Groq (free tier) when prompted.
-   ```
-
-3. **First prompt**
-   ```bash
-   master-ai
-   # Then type: "What files are in the current directory?"
-   ```
-
-4. **Run a 100-step job**
-   ```bash
-   MASTER_AI_MAX_STEPS=100 master-ai --task "Review the whole repo for bugs" --headless
-   ```
-   The job runs up to 100 steps; when the conversation fills up, older output is trimmed and the job carries on instead of stopping.
-
-5. **Stop a job**
-   - `activity cancel` — stops the currently running job
-   - `x` — exits Master AI entirely
-
-6. **Go back to the old version**
-   ```bash
-   git checkout <previous-commit>
-   bash install.sh
-   ```
-
-### Full Quick Start
+Open a terminal in the folder that contains the bundle, then run:
 
 ```bash
-# 1. Clone
-git clone https://github.com/ebey317/master-ai-cli
-cd master-ai-cli
-
-# 2. Install (copies to ~/scripts/, sets up systemd, prompts for Ollama/models)
+tar -xzf master-ai-v<version>.tar.gz
+cd master-ai-<version>
 bash install.sh
+```
 
-# 3. Add API keys (Groq and OpenRouter have free tiers)
+Replace `<version>` with the version in the file name you received. The installer asks a few questions; the default answers are safe. It:
+
+- copies the program into `~/scripts/`
+- installs two commands, `sensei` and `master`, into `~/.local/bin/`
+- creates settings and history folders under `~/.master_ai_*`
+- can install a local model if you want one (skip this if you will use a cloud key)
+- writes an install log at `~/.master_ai_install.log`
+
+If a new terminal says `sensei: command not found`, add the commands to your path:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+The installer normally adds this line for you and it takes effect in new terminals.
+
+## Add a model key
+
+```bash
 bash setup_keys.sh
-bash setup_keys.sh --check   # validate keys against live APIs
+bash setup_keys.sh --check
+```
 
-# 4. Run
-master-ai
+Paste one provider key when asked, then press Enter on a blank line to finish. The key is stored in `~/.master_ai_keys` with private permissions. `--check` tests the keys you saved. With no keys saved it prints "No keys stored" and finishes.
 
-# Or launch the TUI directly
+If you use a local model instead, you do not need a key — but the local model must already be installed and running.
+
+## Open the assistant
+
+```bash
 sensei
 ```
 
-### Long jobs
+This opens the terminal assistant. Try typing: `What files are in the current directory?`
 
-A single request can run up to 300 tool steps (set `MASTER_AI_MAX_STEPS` to
-change it), with a 3 hour limit (`MASTER_AI_MAX_JOB_MINUTES`). When the
-conversation fills up, older tool output is trimmed and the job carries on. If
-the model returns nothing it is retried with growing waits, and a job that
-repeats the same action with the same result is stopped.
+For a simple menu of options, run `master` instead.
 
-For headless / CI / delegation:
+Typing `x` in the chat quits the assistant. Typing `activity cancel` stops the job that is currently running. If you close the terminal, `sensei` reattaches to the same conversation.
+
+## Run without a screen
+
+These commands are useful for scripts and scheduled work:
 
 ```bash
-master-ai --task "Review src/auth.py for security issues" --headless
-master-ai --task-file /tmp/task.md --headless --max-turns 5
-master-ai --task "Summarize the README" --headless --json
+python3 ~/scripts/master_ai.py --task "Review README.md for unclear steps" --headless
+python3 ~/scripts/master_ai.py --task "Summarize the README" --headless --json
+python3 ~/scripts/master_ai.py --task-file ~/task.txt --headless --max-turns 5
+MASTER_AI_MAX_STEPS=100 python3 ~/scripts/master_ai.py --task "Review this folder" --headless
 ```
 
----
+Add `MASTER_AI_MAX_STEPS` to allow a longer job. Older output is trimmed as a long job goes on so it can keep working. A job that repeats the same action with the same result is stopped.
 
-## Safety and Threat Model
+A headless run needs a model key or an available local model. Without one it can finish with an empty answer, so check the result before relying on it in automation.
 
-Master AI is designed to operate directly on the user's machine, so safety is part of the architecture, not an afterthought.
+## Where your things are kept
 
-| Concern | Mitigation |
+| Item | Location |
 |---|---|
-| Destructive shell commands | Approval queue + irreversible-action heuristics |
-| Secret exfiltration | Privacy-cloud guard; sensitive paths are gated or denied by default |
-| Runaway loops | Server-authoritative loop termination FSM |
-| Unauthorized file edits | Pre/post hooks with path fencing and denylist |
-| Untrusted model output | Typed action dispatch with schema validation; failed parses are blocked and logged |
-| Multi-user isolation | Per-user memory and config partitions |
+| Program files | `~/scripts/` |
+| Saved key | `~/.master_ai_keys` (private) |
+| Settings and chat history | `~/.master_ai_profiles/` |
+| Install log | `~/.master_ai_install.log` |
+| Start commands | `~/.local/bin/sensei`, `~/.local/bin/master` |
 
-The runtime defaults to **ask-before-execute** for anything that can delete, modify system state, or spend money. Permission modes (`default`, `acceptEdits`, `plan`, `auto`, `bypassPermissions`) let the operator choose their risk level.
+## Update or remove
 
----
+To update, download a newer bundle and run its `bash install.sh`. Your settings, keys, and chat history are kept.
 
-## How I Explain the Architecture — The Nightclub
+To remove the assistant, delete the items in the table above. If you want to remove the optional system services too, delete the Master AI files under `~/.config/systemd/user/`, then remove the `~/.local/bin` PATH line your installer added to your shell settings. The detailed notes are in `INSTALL_NOTES.md`.
 
-I had to understand this in my own words before I could build it. Here's the mental model:
+## Safety
 
-> It's a nightclub.
->
-> **Linux** is the building. He owns the place. His rules, his club.
->
-> **Master AI** is the superintendent. Employee on Linux's payroll. Runs the building, hires the staff, manages operations.
->
-> **MCP** is the promoter. The DJ speaks one language, the building speaks another. Without the promoter, the DJ can't talk to the staff. The promoter walks the room, knows everybody, translates intent into instructions.
->
-> **The AI** is the DJ. Works the booth, picks the vibe, speaks his own language — but can't reach the floor alone. The promoter relays every instruction.
->
-> **The tools** are the staff. Bouncers, bartenders, runners. They do the jobs the promoter relays from the DJ.
->
-> **You** are the operator walking in. Not staff. The one who wanted the party.
+The assistant can read and change files and run commands on your computer. It asks before actions that delete data, change system settings, or spend money. Only approve actions you understand. There is no separate "everything is isolated" guarantee — treat approval prompts as a real decision.
 
-Once you know who Linux is, what the superintendent does, why the promoter is the whole reason any of this works, and which staff do which jobs — you're not at the public party anymore. You're inside.
+## Optional checks
 
----
+For a quick health check after install:
 
-## Origin Story
+```bash
+mkdir -p ~/Desktop
+bash ~/scripts/sensei_selftest.sh
+```
 
-- **April 2026** — Made a GitHub account. Empty profile.
-- **May 13, 2026** — Built the first version of Master AI. Copy-pasting from terminals and chat boxes. No framework, no template.
-- **May 19, 2026** — Published CLAF (Closed-Loop Agent Framework) as the public router layer.
-- **June 2026** — Added browser automation, subagents, systemd services, 57 test files.
-- **Present** — Running on Hermes Agent. The promoter still works. The nightclub is open.
+A fresh machine normally reports **YELLOW**: no failures, with a few warnings about things not set up yet. That is expected. To run the deeper checks you need the Python test tool:
 
-I'm a self-taught developer. HVAC installer by day, building AI systems by night. I started with Anthropic's paid Claude, and it was good — but I couldn't afford it. So I found open models, found free API providers, and built an agent system that runs on my machine, uses my keys, follows my rules, and works whether I'm online or not.
-
----
-
-## API / Service Interfaces
-
-| Interface | Entrypoint | Purpose |
-|---|---|---|
-| CLI / TUI | `master-ai`, `sensei` | Interactive agent session |
-| Headless | `master-ai --task ... --headless` | CI, automation, delegation from other agents |
-| TTS server | `tts_server.py` | Text-to-speech output |
-| Vision | LLaVA / image engine | Image understanding and generation |
-| Browser extension | `sensei_extension/` | Visual surface via Chrome side panel |
-| MCP | Model Context Protocol | Universal tool interoperability |
-
----
-
-## Configuration
-
-- `setup_keys.sh` — interactive API-key setup (stored in `~/.master_ai_keys`, mode `0600`)
-- `install.sh` — system install, systemd services, Ollama/model prompts
-- `pyproject.toml` — Python package configuration
-
----
-
-## Contributing
-
-1. Fork the repository
-2. Create a feature branch: `git checkout -b feature/your-feature-name`
-3. Make changes
-4. Run the test suite: `pytest`
-5. Run linters: `ruff check .` and `ruff format --check .`
-6. Run shellcheck: `shellcheck *.sh`
-7. Commit and push
-8. Open a pull request
-
-### Code style
-
-- PEP 8 with 88-character line length (ruff-format)
-- `ruff` for linting
-- Unit tests for new functionality
-- Docstrings for public APIs
-- Never commit API keys or secrets
-
----
+```bash
+python3 -m pip install pytest
+python3 ~/scripts/test_typed_dispatch_e2e.py
+python3 ~/scripts/test_sandbox_escape.py
+```
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see `LICENSE`.
 
----
-
-## Author
-
-**Elijah Wilkins** — AI systems builder, HVAC engineer, creator of Master AI.
-
-- GitHub: [@ebey317](https://github.com/ebey317)
-- Repository: [ebey317/master-ai-cli](https://github.com/ebey317/master-ai-cli)
-
-> *Working in the gray. Turning words into manifestation.*
+**Elijah Wilkins** — [github.com/ebey317](https://github.com/ebey317)
