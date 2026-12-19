@@ -1627,8 +1627,11 @@ def _format_server_action_results(action_results):
                 continue
             try:
                 observed_text = row.get("observed_text")
-                if isinstance(observed_text, str) and len(observed_text) > 240:
-                    observed_text = observed_text[:240]
+                # Searches need more than 240 chars or the answer pass has
+                # nothing real to say (2026-12-19).
+                _obs_cap = 1500 if str(row.get("kind") or "").upper() in ("SEARCH", "MCP_CALL") else 240
+                if isinstance(observed_text, str) and len(observed_text) > _obs_cap:
+                    observed_text = observed_text[:_obs_cap]
                 env = _ta.ActionResult(
                     action_id=str(row.get("action_id") or f"server-{idx}"),
                     kind=str(row.get("kind") or "").upper(),
@@ -3127,7 +3130,7 @@ def api_handle(payload):
                         history[-1]["content"] = reply_with_results
                     _server_progressed = True
                     _has_run_read = any(
-                        str(_row.get("kind") or "").upper() in ("RUN", "READ", "SEARCH")
+                        str(_row.get("kind") or "").upper() in ("RUN", "READ", "SEARCH", "MCP_CALL")
                         for _row in _server_results
                     )
                     if route in ("cloud", "cloud_fast", "cloud_deep") and not _browser_only and _has_run_read:
