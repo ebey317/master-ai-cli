@@ -174,4 +174,62 @@ def test_command_only_answer_is_skipped_for_a_lane_that_answers_in_words():
         provider="opencode",
     )
     assert out.startswith("You have 17 public repos")
-    assert cloud.providers == ["opencode", "mimo-flash", "mimo-pro"]
+    assert "RUN:" not in out
+    assert "mimo-pro" in cloud.providers
+
+
+class _CountsWhenCutOff:
+    """Answer pass asks for a count, gets it, then answers exactly."""
+
+    def __init__(self):
+        self.calls, self.ran = 0, []
+
+    def ask_cloud(self, messages, provider="opencode"):
+        self.calls += 1
+        if self.calls == 1:
+            return "RUN: gh repo list ebey317 --limit 200 | wc -l"
+        assert "$ gh repo list ebey317 --limit 200 | wc -l" in messages[-1]["content"]
+        return "You have exactly 61 repos on GitHub.\n\nDONE: counted"
+
+    def confirm_run(self, cmd):
+        self.ran.append(cmd)
+        return type("R", (), {"stdout": "61\n", "stderr": ""})()
+
+
+def test_cut_off_result_gets_an_exact_answer_by_running_one_check():
+    cloud = _CountsWhenCutOff()
+    out = stt_server._synthesize_server_followup(
+        cloud,
+        [{"role": "user", "content": "how many repos do I have on github?"}],
+        reply_with_results="RUN: gh repo list\n\nraw listing",
+        server_results_block="[PREVIOUS ROUND RESULTS] ... [... 9000 more characters not shown]",
+        provider="opencode",
+    )
+    assert cloud.ran == ["gh repo list ebey317 --limit 200 | wc -l"]
+    assert out.startswith("You have exactly 61 repos")
+    assert "RUN:" not in out
+
+
+class _RefusedCheckStillAnswers:
+    def __init__(self):
+        self.calls = 0
+
+    def ask_cloud(self, messages, provider="opencode"):
+        self.calls += 1
+        if self.calls <= 3:
+            return "RUN: rm -rf ~/x"
+        return "I could not check that safely; the listing shows at least 17 repos."
+
+    def confirm_run(self, cmd):
+        return None  # refused by the safety gates
+
+
+def test_refused_check_never_leaves_the_user_with_an_empty_turn():
+    out = stt_server._synthesize_server_followup(
+        _RefusedCheckStillAnswers(),
+        [{"role": "user", "content": "how many repos?"}],
+        reply_with_results="x",
+        server_results_block="[PREVIOUS ROUND RESULTS] a",
+        provider="opencode",
+    )
+    assert out.startswith("I could not check that safely")

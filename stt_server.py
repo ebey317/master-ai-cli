@@ -1742,7 +1742,7 @@ def _answer_pass_usable(out):
     if not lines:
         return False
     for ln in lines:
-        if ln.lstrip().upper().startswith(("SEARCH:", "MCP_CALL:")):
+        if ln.lstrip().lstrip("*").upper().startswith(("SEARCH:", "MCP_CALL:", "RUN:")):
             return True
         if not _ANSWER_PASS_COMMAND_RE.match(ln):
             return True
@@ -1764,7 +1764,11 @@ def _synthesize_server_followup(module, history, *, reply_with_results, server_r
         "If the user's goal is satisfied, answer in 1-2 plain-language sentences and end with "
         "`DONE: <one-line summary>`.\n"
         "If browser work is next, emit the needed BROWSER_* directives after a one-line lead-in.\n"
-        "Do NOT emit RUN, RUNTERM, READ, CREATE, or EDIT in this follow-up pass.\n"
+        "Do NOT emit RUNTERM, READ, CREATE, or EDIT in this follow-up pass.\n"
+        "If a result was cut off or you are missing one fact needed to answer exactly (a count, "
+        "a total, one line of a file), do not guess or say 'roughly': emit ONE line "
+        "`RUN: <a short read-only command>` that gets it, and nothing else. You will get its "
+        "output and then answer.\n"
         "Do NOT emit SEARCH: or MCP_CALL: lines either. Answer the user now from the results "
         "you have: name the specific things the results show (names, counts, dates, and prices "
         "when the user is shopping), and say plainly what is still unknown. Never mention a "
@@ -1821,21 +1825,37 @@ def _synthesize_server_followup(module, history, *, reply_with_results, server_r
     # never leave directive lines in the text the user sees.
     for _ in range(2):
         found = _run_search_directives(module, out) if out else []
-        if not found:
+        ran = _run_answer_pass_commands(module, out) if out else []
+        if not found and not ran:
             break
-        extra = "\n\n".join(f"SEARCH {q}:\n{str(r)[:1500]}" for q, r in found)
+        parts = [f"SEARCH {q}:\n{str(r)[:1500]}" for q, r in found]
+        parts += [f"$ {c}\n{str(r)[:4000]}" for c, r in ran]
         messages.append({"role": "assistant", "content": out})
         messages.append({
             "role": "user",
-            "content": "[MORE SEARCH RESULTS]\n" + extra
-            + "\n\nNow answer the user in plain words from all results so far. No more SEARCH lines.",
+            "content": "[MORE RESULTS]\n" + "\n\n".join(parts)
+            + "\n\nNow answer the user in plain words from all results so far. "
+            "No more SEARCH or RUN lines.",
         })
         out = _ask_with_fallbacks(messages)
-    if out:
-        kept = [ln for ln in out.splitlines()
-                if not ln.lstrip().upper().startswith(("SEARCH:", "MCP_CALL:"))]
+    def _words_only(text):
+        kept = [ln for ln in str(text or "").splitlines()
+                if not ln.lstrip().lstrip("*").upper().startswith(("SEARCH:", "MCP_CALL:", "RUN:"))]
         return "\n".join(kept).strip()
-    return ""
+
+    answer = _words_only(out)
+    if out and not answer:
+        # Still only commands after the extra rounds: insist on words once.
+        messages.append({"role": "assistant", "content": out})
+        messages.append({"role": "user", "content": (
+            "Answer the user now in plain words from the results above. "
+            "No commands. Say plainly what is still unknown."
+        )})
+        for prov in (provider, "mimo-flash", "mimo-pro", "ollama-cloud"):
+            answer = _words_only(_ask(messages, prov))
+            if answer:
+                break
+    return answer
 
 
 def _audit_approve_action(action_id, action, verdict, envelope):
@@ -2156,6 +2176,43 @@ def _run_search_directives(m, reply):
             found = f"Search unavailable: {type(e).__name__}: {e}"
         out.append((q, str(found or "No results.")))
         if len(out) >= _MAX_SEARCHES_PER_TURN:
+            break
+    return out
+
+
+_ANSWER_RUN_LINE_RE = re.compile(r"^\s*(?:\*\*)?RUN:(?:\*\*)?\s*(.+?)\s*$", re.M)
+_MAX_ANSWER_PASS_RUNS = 2
+
+
+def _run_answer_pass_commands(m, reply):
+    """(command, output) for each RUN: line the answer pass asked for.
+
+    2026-12-19 (Lijah: "that should be automatic"): when a result was too big
+    the answer pass could only guess ("roughly sixty repos"). Now it may ask
+    for one small checking command, which goes through the agent's own
+    confirm_run -- the same safety gates as every other RUN -- and the output
+    goes back to it before it answers.
+    """
+    out = []
+    confirm = getattr(m, "confirm_run", None)
+    if confirm is None:
+        return out
+    for cmd in _ANSWER_RUN_LINE_RE.findall(reply or ""):
+        cmd = cmd.strip().strip("`").strip()
+        if not cmd or any(cmd == done for done, _ in out):
+            continue
+        try:
+            res = confirm(cmd)
+        except Exception as e:  # a failed check must not kill the turn
+            res, text = None, f"command failed: {type(e).__name__}: {e}"
+        else:
+            text = (
+                "[blocked or refused by safety checks]"
+                if res is None
+                else (getattr(res, "stdout", "") or "") + (getattr(res, "stderr", "") or "")
+            )
+        out.append((cmd, text.strip() or "(no output)"))
+        if len(out) >= _MAX_ANSWER_PASS_RUNS:
             break
     return out
 
