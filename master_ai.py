@@ -23689,6 +23689,19 @@ def _run_with_tui() -> Any:
     - builtins.input() pulls from a submit queue filled by the TUI's Enter key.
     - main() runs in a daemon worker thread; the app owns the main thread.
     """
+    # 2026-12-19 S1: the direct TUI entry point bypassed main()'s startup
+    # gate and first-run wizard, so a fresh install saw an empty TUI with
+    # keys but no default model. Run the same gate before the full-screen
+    # app; it exits(1) if setup still leaves no lane.
+    try:
+        import gate
+
+        gate.ensure_ready()
+    except SystemExit:
+        raise
+    except Exception as e:
+        log(f"TUI_STARTUP_GATE_ERROR: {e}")
+        raise
     _ensure_sensei_app()
     if _SENSEI_APP is None:
         # TUI requested but failed to initialize — fall back to classic mode.

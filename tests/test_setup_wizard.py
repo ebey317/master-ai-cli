@@ -398,6 +398,31 @@ def test_gate_skips_wizard_when_ready_and_complete(monkeypatch):
     assert calls["bash"] == 0
 
 
+def test_tui_entry_runs_startup_gate_before_app(monkeypatch):
+    """Direct TUI launch must run the startup gate (and first-run wizard)."""
+    # The bug: `python master_ai.py` with a usable TUI called `_run_with_tui`
+    # directly, skipping main()'s gate.ensure_ready(), so a fresh install
+    # with keys but no default model never saw the first-run wizard.
+    spec = importlib.util.spec_from_file_location(
+        "master_ai_s1_tui", REPO_ROOT / "master_ai.py"
+    )
+    assert spec and spec.loader
+    ma = importlib.util.module_from_spec(spec)
+    sys.modules["master_ai_s1_tui"] = ma
+    spec.loader.exec_module(ma)
+
+    calls = []
+    monkeypatch.setattr(gate, "ensure_ready", lambda: calls.append("gate"))
+    monkeypatch.setattr(
+        ma, "_ensure_sensei_app", lambda: (calls.append("ensure"), None)[1]
+    )
+    monkeypatch.setattr(ma, "main", lambda: calls.append("main"))
+
+    ma._run_with_tui()
+
+    assert calls == ["gate", "ensure", "main"]
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
 
