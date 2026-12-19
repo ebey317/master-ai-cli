@@ -19528,20 +19528,22 @@ def main() -> None:
 
     if any(arg in ("-h", "--help") for arg in sys.argv[1:]):
         print(
-            "usage: master-ai [-h] [-v] [--setup] [--uninstall] [update]\n\n"
+            "usage: master-ai [-h] [-v] [--setup] [--uninstall] [update|rollback]\n\n"
             "Local-first AI agent CLI with vision, voice, MCP integration, "
             "and multi-provider routing.\n\n"
             "Running with no arguments starts the interactive Sensei session.\n"
             "Use --setup to configure keys and providers.\n"
             "Use --uninstall to remove Master AI.\n"
             "Use update (or --update) to git-pull this repo to the latest "
-            "commit — every machine symlinking to it updates the same way.\n\n"
+            "commit and keep the previous version.\n"
+            "Use rollback to restore that previous version.\n\n"
             "options:\n"
             "  -h, --help     show this help message and exit\n"
             "  -v, --version  print the installed version and exit\n"
             "      --setup    run the interactive setup wizard\n"
             "      --uninstall  run the interactive uninstall wizard\n"
-            "      update, --update  pull the latest version from git"
+            "      update, --update  pull the latest version from git\n"
+            "      rollback, --rollback  restore the previous version"
         )
         sys.exit(0)
 
@@ -19551,13 +19553,25 @@ def main() -> None:
         uninstall_wizard.run_uninstall(use_github="--github" in sys.argv[1:])
         sys.exit(0)
 
+    if any(arg in ("rollback", "--rollback") for arg in sys.argv[1:]):
+        # This file is reached through ~/scripts/master_ai.py, a symlink into
+        # this git repo — rollback restores the last snapshot in place.
+        repo_dir = os.path.dirname(os.path.realpath(__file__))
+        from update_rollback import rollback_release
+
+        ok, msg = rollback_release(repo_dir)
+        print(msg)
+        sys.exit(0 if ok else 1)
+
     if any(arg in ("update", "--update") for arg in sys.argv[1:]):
         # This file is reached through ~/scripts/master_ai.py, a symlink into
         # this git repo — updating the repo updates every machine that
         # symlinks to it the same way, with no separate deploy step.
         repo_dir = os.path.dirname(os.path.realpath(__file__))
         print(f"Updating Master AI / Sensei ({repo_dir}) ...")
-        ok, msg = _run_git_update(repo_dir)
+        from update_rollback import update_with_rollback
+
+        ok, msg = update_with_rollback(repo_dir)
         print(msg)
         sys.exit(0 if ok else 1)
 
@@ -21051,11 +21065,13 @@ def main() -> None:
         # implying they work mid-session, but had zero REPL dispatch; the
         # only real path was the CLI flag (`sensei update`, exits before
         # the TUI even starts). Elijah: "wire update to actually work."
-        # Shares _run_git_update() with that CLI-flag path so there's one
-        # update mechanism, not two copies that can drift.
+        # Shares the same snapshot/rollback path as the CLI-flag update so
+        # there's one mechanism, not two copies that can drift.
         if lo in ("update", "master update"):
             print(f"\n  {C}Checking for updates...{X}", flush=True)
-            ok, msg = _run_git_update()
+            from update_rollback import update_with_rollback
+
+            ok, msg = update_with_rollback()
             # startswith, not ==: "Already up to date with the online
             # copy." (local-only growth report, nothing pulled) must skip
             # the restart below same as the plain "Already up to date." --
@@ -23914,7 +23930,16 @@ if __name__ == "__main__":
         # dispatch even though the TUI launches unconditionally otherwise —
         # without this check they were dead code, silently swallowed by
         # _run_with_tui() starting the interactive session instead.
-        _CLI_FLAGS = ("-h", "--help", "--setup", "--uninstall", "update", "--update")
+        _CLI_FLAGS = (
+            "-h",
+            "--help",
+            "--setup",
+            "--uninstall",
+            "update",
+            "--update",
+            "rollback",
+            "--rollback",
+        )
         # Headless task flags must reach headless_runner even though the TUI
         # launches unconditionally otherwise -- without this check
         # `master_ai.py --task "..." --headless` (the documented headless
