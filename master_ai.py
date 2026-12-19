@@ -7017,7 +7017,11 @@ def ask_cloud_deepseek(messages: Any) -> Any:
     req = urllib.request.Request(
         "https://api.deepseek.com/v1/chat/completions",
         data=data,
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {key}",
+            "User-Agent": "master-ai/1.0",
+        },
     )
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
@@ -7443,7 +7447,11 @@ def _ask_meta(messages: Any, model: Any, label: Any, timeout: int = 240) -> Any:
     req = urllib.request.Request(
         "https://api.meta.ai/v1/chat/completions",
         data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {key}",
+            "User-Agent": "master-ai/1.0",
+        },
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -7751,7 +7759,11 @@ def _ask_registry(
         data=json.dumps(
             {"model": model, "messages": messages, "max_tokens": 8192}
         ).encode(),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {key}",
+            "User-Agent": "master-ai/1.0",
+        },
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:

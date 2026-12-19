@@ -492,6 +492,9 @@ def _http_json(
     headers = {"Accept": "application/json"}
     if key:
         headers["Authorization"] = f"Bearer {key}"
+    # Groq's edge (Cloudflare error 1010) refuses Python's default
+    # "Python-urllib" User-Agent with HTTP 403 even for a valid key.
+    headers = {"User-Agent": "master-ai/1.0", **headers}
     req = urllib.request.Request(url, headers=headers, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
