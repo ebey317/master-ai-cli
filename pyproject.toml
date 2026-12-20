@@ -10,7 +10,7 @@
 # classifiers). The thread-factory console script is preserved below.
 [project]
 name = "master-ai-cli"
-version = "0.1.0"
+version = "0.0.1"
 description = "Local-first AI agent CLI with vision, voice, MCP integration, and multi-provider routing"
 readme = "README.md"
 requires-python = ">=3.10"

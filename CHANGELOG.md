@@ -1,5 +1,13 @@
 # Master AI CLI Changelog
 
+## 0.0.1 — first version point
+
+The first tagged version. Versions move in tiny steps: 0.0.1 now, 0.0.2 about ten
+thousand commits later. The number lives in one place, `pyproject.toml`;
+`master_ai.py --version` (or `-v`) reads it there and prints it without starting
+the chat window. The "1.0" section below is the feature list that came before the
+first version point.
+
 ## 1.0 — what's new
 
 ### Long jobs that finish

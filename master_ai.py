@@ -21093,6 +21093,31 @@ def _handle_profile_cmd(lo: str, cmd: str) -> bool:
     return True
 
 
+def _app_version() -> str:
+    """The version in pyproject.toml when this is a source checkout (the one place
+    a release changes), else the installed package's, else a plainly-unknown value.
+    Installed metadata alone goes stale until someone reinstalls."""
+    try:
+        text = (Path(__file__).resolve().parent / "pyproject.toml").read_text()
+        table = re.search(r"(?ms)^\[project\]\s*$(.*?)(?=^\[|\Z)", text)
+        found = table and re.search(r'(?m)^version\s*=\s*"([^"]+)"', table.group(1))
+        if found:
+            return found.group(1)
+    except OSError:
+        pass
+    try:
+        from importlib.metadata import PackageNotFoundError
+        from importlib.metadata import version as _dist_version
+
+        try:
+            return _dist_version("master-ai-cli")
+        except PackageNotFoundError:
+            pass
+    except ImportError:  # pragma: no cover - Python < 3.8 only
+        pass
+    return "0.0.0+unknown"
+
+
 def main() -> None:
     # 2026-09-29: a buyer who cannot ask "what version am I running?" cannot
     # file a useful bug report, and pack_for_sale.sh was naming every tarball
@@ -21101,16 +21126,7 @@ def main() -> None:
     # single source; importlib.metadata reads it from the installed
     # distribution, and the literal is the fallback when running from a
     # source checkout that was never pip-installed.
-    try:
-        from importlib.metadata import PackageNotFoundError
-        from importlib.metadata import version as _dist_version
-
-        try:
-            __version__ = _dist_version("master-ai-cli")
-        except PackageNotFoundError:
-            __version__ = "0.1.0"
-    except ImportError:  # pragma: no cover - Python < 3.8 only
-        __version__ = "0.1.0"
+    __version__ = _app_version()
 
     if any(arg in ("-v", "--version") for arg in sys.argv[1:]):
         print(f"Master AI CLI {__version__}")
@@ -25851,7 +25867,16 @@ if __name__ == "__main__":
         # dispatch even though the TUI launches unconditionally otherwise —
         # without this check they were dead code, silently swallowed by
         # _run_with_tui() starting the interactive session instead.
-        _CLI_FLAGS = ("-h", "--help", "--setup", "--uninstall", "update", "--update")
+        _CLI_FLAGS = (
+            "-h",
+            "--help",
+            "-v",
+            "--version",
+            "--setup",
+            "--uninstall",
+            "update",
+            "--update",
+        )
         # Headless task flags must reach headless_runner even though the TUI
         # launches unconditionally otherwise -- without this check
         # `master_ai.py --task "..." --headless` (the documented headless

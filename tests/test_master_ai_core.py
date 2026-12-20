@@ -1725,3 +1725,45 @@ def test_a_groq_404_logs_the_servers_reason_and_never_the_key(monkeypatch):
     text = "\n".join(logged)
     assert "does not exist" in text and "HTTP 404" in text
     assert "sk-secret-test" not in text
+
+
+# --- Sensei's version has ONE source: pyproject.toml's version line ---
+# Lijah 2026-12-20: "no version commit points ... send one now. zero point zero one.
+# ten thousand commits later, point zero two." Wrong behaviours caught: `--version`
+# printing a stale number from old installed metadata, the fallback drifting from the
+# project file, and `--version` starting the whole chat window instead of printing.
+# Oracle: the literal first version Lijah named (0.0.1) and a real TOML parser.
+import subprocess as _vsp  # noqa: E402
+import sys as _vsys  # noqa: E402
+from pathlib import Path as _VPath  # noqa: E402
+
+_VROOT = _VPath(__file__).resolve().parent.parent
+
+
+def test_version_project_file_says_the_first_version_point():
+    tomli = __import__("pytest").importorskip(
+        "tomli"
+    )  # a real TOML parser, as the independent check
+    data = tomli.loads((_VROOT / "pyproject.toml").read_text())
+    assert data["project"]["version"] == "0.0.1"
+
+
+def test_version_app_reads_the_project_file_not_stale_install_metadata():
+    assert master_ai._app_version() == "0.0.1"
+
+
+def test_version_flag_prints_it_and_exits_cleanly_without_starting_the_app():
+    # Real failure: `--version` started the whole chat window (and sent the
+    # "Sensei is online" desktop popup), then crashed on a non-terminal stdin.
+    for flag in ("--version", "-v"):
+        out = _vsp.run(
+            [_vsys.executable, str(_VROOT / "master_ai.py"), flag],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            cwd=_VROOT,
+            stdin=_vsp.DEVNULL,
+        )
+        assert out.returncode == 0, out.stderr[-300:]
+        assert out.stdout.strip() == "Master AI CLI 0.0.1"
+        assert "Traceback" not in out.stderr
