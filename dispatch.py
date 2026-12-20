@@ -504,16 +504,43 @@ def _xml_tool_calls_to_directives(reply: str) -> Any:
     # actually just unexecuted raw tool-call markup. Strip the marker from
     # tag names up front so the existing _XML_INVOKE_RE/_XML_PARAM_RE
     # handling below sees the exact same shape it already knows.
-    if "｜｜DSML｜｜" in reply:
-        reply = re.sub(r"[｜]{2}DSML[｜]{2}", "", reply)
+    # 2026-12-20: DeepSeek V4.1 emits the SAME shape with a SINGLE bar on
+    # each side ("｜DSML｜", not "｜｜DSML｜｜"), sometimes with a space after
+    # the marker ("<｜DSML｜ calls>") and an outer wrapper named <calls>.
+    # Match one-or-two bars and normalize the stray tag whitespace so both
+    # spellings reach the same conversion path. Only rewrite when an actual
+    # <invoke> block is present -- a bare marker in prose must come back
+    # byte-identical, never with its marker stripped.
+    _dsml_marker_re = r"[｜]{1,2}DSML[｜]{1,2}"
+    if re.search(_dsml_marker_re, reply):
+        _stripped = re.sub(_dsml_marker_re, "", reply)
+        # Re-attach a tag name separated from its angle bracket by the space
+        # that sat after the marker ("< invoke" / "</ parameter>" -> no gap).
+        _stripped = re.sub(
+            r"<\s*/\s*(tool_calls|calls|invoke|parameter|function)\b",
+            r"</\1",
+            _stripped,
+            flags=re.IGNORECASE,
+        )
+        _stripped = re.sub(
+            r"<\s+(tool_calls|calls|invoke|parameter|function)\b",
+            r"<\1",
+            _stripped,
+            flags=re.IGNORECASE,
+        )
         # The outer <tool_calls>...</tool_calls> wrapper (plural -- distinct
         # from the singular <tool_call>{json} shape handled below) carries no
         # payload of its own. Left in place, it can land on the SAME line as
         # the invoke block's converted RUN:/etc. payload (</tool_calls> right
         # after the command text), silently corrupting what actually gets
         # executed rather than just being harmless clutter. Strip it outright
-        # instead of just forcing a newline around it.
-        reply = re.sub(r"</?tool_calls\s*>", "", reply, flags=re.IGNORECASE)
+        # instead of just forcing a newline around it. V4.1 also names this
+        # wrapper <calls>; strip that spelling too.
+        _stripped = re.sub(
+            r"</?(?:tool_calls|calls)\s*>", "", _stripped, flags=re.IGNORECASE
+        )
+        if re.search(r"<invoke\b", _stripped, re.IGNORECASE):
+            reply = _stripped
 
     if "<invoke" in reply:
 
@@ -531,7 +558,33 @@ def _xml_tool_calls_to_directives(reply: str) -> Any:
                 return ""
             return f"{name}: {payload}"
 
-        reply = _XML_INVOKE_RE.sub(_conv, reply)
+        matches = list(_XML_INVOKE_RE.finditer(reply))
+        if matches:
+            parts = []
+            outside = []
+            pos = 0
+            for i, m in enumerate(matches):
+                gap = reply[pos : m.start()]
+                outside.append(gap)
+                parts.append(gap)
+                converted = _conv(m)
+                if converted and i + 1 < len(matches):
+                    # Back-to-back invokes must land on separate directive
+                    # lines, never fused into one "RUN: aRUN: b".
+                    converted += "\n"
+                parts.append(converted)
+                pos = m.end()
+            tail = reply[pos:]
+            outside.append(tail)
+            parts.append(tail)
+            reply = "".join(parts)
+            if not "".join(outside).strip():
+                # The reply was only the tool-call block (plus spacing left
+                # over from stripped wrappers/markers): return clean
+                # directive lines with no leading/trailing whitespace.
+                reply = "\n".join(
+                    line.strip() for line in reply.splitlines() if line.strip()
+                )
 
     if "<function" in reply.lower():
 

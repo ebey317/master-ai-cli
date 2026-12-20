@@ -7,6 +7,7 @@ import re
 
 import pytest
 
+import dispatch
 import master_ai
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -167,3 +168,80 @@ def test_mcp_does_not_force_a_continuation_when_the_caller_did_not_ask_for_one(m
         continue_after_tools=False,
     )
     assert not any("Continue from the tool output" in m["content"] for m in history)
+
+
+# --- DeepSeek DSML single-bar markup must become real directives (2026-12-20) ---
+# Live failure: DeepSeek V4.1 prints <｜DSML｜tool_calls> blocks with a SINGLE
+# fullwidth bar on each side of DSML, optionally with a space after each
+# marker. Only the older doubled-bar form was stripped, so these printed as
+# raw text and nothing ran.
+
+
+def _directive_lines(out):
+    return [line.strip() for line in out.splitlines() if line.strip()]
+
+
+def test_single_bar_dsml_tool_call_becomes_run_directive():
+    reply = (
+        '<｜DSML｜tool_calls><｜DSML｜invoke name="RUN">'
+        '<｜DSML｜parameter name="command" string="true">ls -1 /home/elijah/packs'
+        "</｜DSML｜parameter></｜DSML｜invoke></｜DSML｜tool_calls>"
+    )
+    out = dispatch._xml_tool_calls_to_directives(reply)
+    assert _directive_lines(out) == ["RUN: ls -1 /home/elijah/packs"]
+
+
+def test_single_bar_dsml_with_spaces_after_markers_becomes_run_directive():
+    reply = (
+        '<｜DSML｜ calls> <｜DSML｜ invoke name="RUN"> '
+        '<｜DSML｜ parameter name="command" string="true">ls -1 /home/elijah/packs'
+        "</｜DSML｜ parameter> </｜DSML｜ invoke> </｜DSML｜ calls>"
+    )
+    out = dispatch._xml_tool_calls_to_directives(reply)
+    assert _directive_lines(out) == ["RUN: ls -1 /home/elijah/packs"]
+
+
+def test_single_bar_dsml_multiple_invokes_become_one_line_each():
+    reply = (
+        "<｜DSML｜tool_calls>"
+        '<｜DSML｜invoke name="RUN">'
+        '<｜DSML｜parameter name="command" string="true">echo one'
+        "</｜DSML｜parameter></｜DSML｜invoke>"
+        '<｜DSML｜invoke name="RUN">'
+        '<｜DSML｜parameter name="command" string="true">echo two'
+        "</｜DSML｜parameter></｜DSML｜invoke>"
+        "</｜DSML｜tool_calls>"
+    )
+    out = dispatch._xml_tool_calls_to_directives(reply)
+    assert _directive_lines(out) == ["RUN: echo one", "RUN: echo two"]
+
+
+def test_doubled_bar_dsml_still_becomes_run_directive():
+    reply = (
+        '<｜｜DSML｜｜tool_calls><｜｜DSML｜｜invoke name="RUN">'
+        '<｜｜DSML｜｜parameter name="command" string="true">ls -1 /home/elijah/packs'
+        "</｜｜DSML｜｜parameter></｜｜DSML｜｜invoke></｜｜DSML｜｜tool_calls>"
+    )
+    out = dispatch._xml_tool_calls_to_directives(reply)
+    assert _directive_lines(out) == ["RUN: ls -1 /home/elijah/packs"]
+
+
+def test_plain_prose_mentioning_dsml_is_untouched():
+    reply = "DeepSeek DSML markers are just text in this sentence."
+    assert dispatch._xml_tool_calls_to_directives(reply) == reply
+
+
+def test_bare_dsml_marker_in_prose_is_byte_identical():
+    reply = "Talking about <｜DSML｜ in prose is fine."
+    assert dispatch._xml_tool_calls_to_directives(reply) == reply
+
+
+def test_single_bar_dsml_with_spaces_is_exactly_one_clean_line():
+    reply = (
+        '<｜DSML｜ calls> <｜DSML｜ invoke name="RUN"> '
+        '<｜DSML｜ parameter name="command" string="true">ls -1 /home/elijah/packs'
+        "</｜DSML｜ parameter> </｜DSML｜ invoke> </｜DSML｜ calls>"
+    )
+    assert (
+        dispatch._xml_tool_calls_to_directives(reply) == "RUN: ls -1 /home/elijah/packs"
+    )
