@@ -21285,6 +21285,16 @@ def main() -> None:
     )
     print()
 
+    try:  # the once-a-day "what changed" digest, if Lijah turned it on (/updates on)
+        import daily_update
+
+        if daily_update.daily_enabled() and daily_update.due_today():
+            print(daily_update.digest("today"))
+            print()
+            daily_update.mark_shown()
+    except Exception:
+        pass
+
     show_last_summary()
 
     # 2026-12-14: these are first-week hints. They used to print on every
@@ -22059,6 +22069,10 @@ def main() -> None:
         # `/theme` with no argument is a status read; a bad name is an error.
         if lo == "theme" or lo.startswith("theme "):
             _handle_theme(cmd, lo)
+            continue
+
+        if lo == "updates" or lo.startswith("updates "):
+            _handle_updates(cmd, lo)
             continue
 
         # ── Mode (execution safety: safe / plan / auto) ──────────────
@@ -25211,6 +25225,26 @@ def _handle_mode_local() -> str:
         f"        {BC}reason:{X} <hard question> → DeepSeek-R1, else local deep reasoning loop"
     )
     print()
+
+
+def _handle_updates(cmd: str, lo: str) -> None:
+    """/updates [today|week|on|off]: what changed, by layer (daily_update.py)."""
+    import daily_update
+
+    arg = lo[len("updates") :].strip()
+    if arg in ("on", "off"):
+        daily_update.set_daily(arg == "on")
+        print(
+            f"  {G}●{X} Daily update is {arg}"
+            + (" — shown once a day when Sensei starts." if arg == "on" else ".")
+        )
+        return
+    if arg in ("", "today"):
+        print(daily_update.digest("today"))
+    elif arg in ("week", "7", "7d"):
+        print(daily_update.digest("week"))
+    else:
+        print(f"  {Y}Usage:{X} /updates [today|week|on|off]")
 
 
 def _handle_theme(cmd: str, lo: str) -> None:

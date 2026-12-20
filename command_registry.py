@@ -165,6 +165,11 @@ COMMANDS = [
     ("tutorial", "replay walkthrough", False, "general"),
     ("up", "scroll chat up", False, "nav"),
     ("update", "update Master AI safely", False, "general"),
+    ("updates", "what changed, by layer: code, notes, conversations", False, "general"),
+    ("updates off", "stop showing it at start", False, "general"),
+    ("updates on", "show it once a day when Sensei starts", False, "general"),
+    ("updates today", "what changed since midnight", False, "general"),
+    ("updates week", "what changed in the last 7 days", False, "general"),
     ("x", "exit / stop", False, "exit"),
 ]
 
