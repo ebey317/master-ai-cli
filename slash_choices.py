@@ -30,6 +30,14 @@ def _drafts() -> list[tuple[str, str]]:
     return [(d.name, _short(d.description)) for d in idle_reflect.list_drafts()]
 
 
+def _reviews() -> list[tuple[str, str]]:
+    import idle_reflect
+
+    return [
+        (f.id, _short(f"{f.target}: {f.reason}")) for f in idle_reflect.list_findings()
+    ]
+
+
 def _notes() -> list[tuple[str, str]]:
     import idle_reflect
 
@@ -74,6 +82,7 @@ SOURCES: dict[str, Callable[[], list[tuple[str, str]]]] = {
     "skill inbox show": _drafts,
     "note inbox drop": _notes,
     "note inbox save": _notes,
+    "review inbox drop": _reviews,
     "agents inspect": _subagents,
     "agents run": _subagents,
     "hooks enable": _hooks(enabled=False),

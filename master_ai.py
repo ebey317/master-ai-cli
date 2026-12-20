@@ -21926,6 +21926,10 @@ def main() -> None:
             _handle_note_inbox(cmd.split()[2:])
             continue
 
+        if lo == "review inbox" or lo.startswith("review inbox "):
+            _handle_review_inbox(cmd.split()[2:])
+            continue
+
         # ── AI Engineering from Scratch tutor commands ─────────────────
         # 2026-09-28. Thin wrapper over aies_tutor.py so Sensei can run
         # the curriculum's prose-based skills (start-learning, learn,
@@ -24134,10 +24138,12 @@ def _memory_lines() -> list:
         return []
 
 
-def _idle_reflect_pass(announce: bool = True) -> Any:
+def _idle_reflect_pass(announce: bool = True, force_review: bool = False) -> Any:
     """One bounded pass over this thread and the last day's chats. Skill drafts and
-    memory-note proposals go to their inboxes only. Safe to call from the idle
-    thread; returns an idle_reflect.PassResult (.skills, .notes)."""
+    memory-note proposals go to their inboxes only. Once a day (or when forced) it
+    also reevaluates saved skills and notes and flags stale ones into the review
+    inbox. Safe to call from the idle thread; returns an idle_reflect.PassResult
+    (.skills, .notes, .reviews)."""
     import idle_reflect as ir
 
     try:
@@ -24149,12 +24155,18 @@ def _idle_reflect_pass(announce: bool = True) -> Any:
     except Exception as e:
         log(f"IDLE_REFLECT_ERROR: {e}")
         return ir.PassResult()
+    try:
+        if force_review or ir.review_due():
+            ir.mark_review()
+            result.reviews = ir.review_pass(_memory_lines(), _idle_reflect_ask)
+    except Exception as e:
+        log(f"IDLE_REVIEW_ERROR: {e}")
     names = result.skills
     log(
         f"IDLE_REFLECT: {len(names)} draft(s): {', '.join(names) or '-'}; "
-        f"{len(result.notes)} note(s)"
+        f"{len(result.notes)} note(s); {len(result.reviews)} to review"
     )
-    if (names or result.notes) and announce:
+    if (names or result.notes or result.reviews) and announce:
         try:
             cols = shutil.get_terminal_size((80, 24)).columns
             bits = []
@@ -24162,6 +24174,8 @@ def _idle_reflect_pass(announce: bool = True) -> Any:
                 bits.append(f"{len(names)} skill draft(s): /skill inbox")
             if result.notes:
                 bits.append(f"{len(result.notes)} note(s): /note inbox")
+            if result.reviews:
+                bits.append(f"{len(result.reviews)} to review: /review inbox")
             msg = "      🥷  waiting: " + "  ·  ".join(bits)
             sys.stdout.write(
                 "\x1b[s\x1b[1A\r\x1b[2K" + msg[: max(0, cols - 2)] + "\x1b[u"
@@ -24212,6 +24226,35 @@ def _handle_note_inbox(rest: list) -> None:
     print(f"\n  {D}/note inbox save <id>  ·  /note inbox drop <id>{X}\n")
 
 
+def _handle_review_inbox(rest: list) -> None:
+    """/review inbox [drop <id>]: saved skills or notes the idle pass thinks are stale.
+    It only flags; nothing is edited or deleted. `drop` dismisses a finding for good."""
+    import idle_reflect as ir
+
+    sub = rest[0].lower() if rest else ""
+    if sub == "drop":
+        fid = rest[1] if len(rest) > 1 else ""
+        if not fid:
+            print(f"  {W}usage: review inbox drop <id>{X}")
+        elif ir.drop_finding(fid):
+            print(f"  {D}dismissed. It will not be raised again.{X}")
+        else:
+            print(f"  {Y}no finding '{fid}'.{X} {D}/review inbox lists them.{X}")
+        return
+    found = ir.list_findings()
+    if not found:
+        print(
+            f"  {D}nothing waiting for review. /reflect now checks your saved skills and notes.{X}"
+        )
+        return
+    print(f"\n  {BC}worth a second look:{X} {len(found)}")
+    for f in found:
+        print(f"    {BW}{f.id}{X}  {f.kind} {BW}{f.target}{X}  {D}{f.reason}{X}")
+    print(
+        f"\n  {D}Nothing was changed. Fix it yourself, or /review inbox drop <id> to dismiss.{X}\n"
+    )
+
+
 def _handle_reflect(rest: list, history: list) -> None:
     """/reflect [on|off|now|status]: the idle skill-drafting pass."""
     import idle_reflect as ir
@@ -24229,7 +24272,7 @@ def _handle_reflect(rest: list, history: list) -> None:
         return
     if sub == "now":
         print(f"  {D}reading this thread and the last 24 hours of chats...{X}")
-        result = _idle_reflect_pass(announce=False)
+        result = _idle_reflect_pass(announce=False, force_review=True)
         names = result.skills
         if names:
             print(
@@ -24238,15 +24281,20 @@ def _handle_reflect(rest: list, history: list) -> None:
         if result.notes:
             word = "note" if len(result.notes) == 1 else "notes"
             print(f"  {G}{len(result.notes)} {word} waiting{X}  {D}(/note inbox){X}")
-        if not names and not result.notes:
-            print(f"  {D}nothing new worth a skill or a note.{X}")
+        if result.reviews:
+            print(f"  {G}{len(result.reviews)} to review{X}  {D}(/review inbox){X}")
+        if not names and not result.notes and not result.reviews:
+            print(f"  {D}nothing new worth a skill, a note or a second look.{X}")
         return
     state = "on" if ir.enabled() else "off"
     print(
         f"  reflect is {BW}{state}{X}  {D}· drafts waiting: {len(ir.list_drafts())}"
-        f" · notes waiting: {len(ir.list_notes())}{X}"
+        f" · notes waiting: {len(ir.list_notes())}"
+        f" · to review: {len(ir.list_findings())}{X}"
     )
-    print(f"  {D}/reflect on | off | now  ·  /skill inbox  ·  /note inbox{X}")
+    print(
+        f"  {D}/reflect on | off | now  ·  /skill inbox  ·  /note inbox  ·  /review inbox{X}"
+    )
 
 
 def _ask_for_skill(messages: list) -> str:

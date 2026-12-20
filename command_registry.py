@@ -151,8 +151,15 @@ COMMANDS = [
         "tools",
     ),
     (
+        "review inbox",
+        "saved skills or notes the idle pass thinks are stale, waiting for a look",
+        False,
+        "tools",
+    ),
+    ("review inbox drop", "dismiss a finding: review inbox drop <id>", True, "tools"),
+    (
         "reflect",
-        "idle pass: draft skills and memory notes from your recent chats",
+        "idle pass: draft skills, memory notes, and a daily check for stale ones",
         False,
         "general",
     ),

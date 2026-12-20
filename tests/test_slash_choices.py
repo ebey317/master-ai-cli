@@ -208,3 +208,21 @@ def test_note_inbox_save_and_drop_offer_the_waiting_notes_by_id(home):
     ((nid, _),) = ir.list_notes()
     for command in ("note inbox save", "note inbox drop"):
         assert sc.choices_for(command) == [(nid, "Prefers plain updates")]
+
+
+def test_review_inbox_drop_offers_the_waiting_findings(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    import idle_reflect as ir
+    import slash_choices
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    d = tmp_path / ".master_ai_skills" / "old-deploy"
+    d.mkdir(parents=True)
+    (d / "SKILL.md").write_text(
+        "---\nname: old-deploy\ndescription: x\n---\ncd ~/projects/retired-app\n"
+    )
+    (fid,) = ir.review_pass(
+        [], lambda m: "", skills_root=tmp_path / ".master_ai_skills"
+    )
+    assert [v for v, _ in slash_choices.choices_for("review inbox drop")] == [fid]
