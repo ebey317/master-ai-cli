@@ -23988,6 +23988,81 @@ def _run_with_tui() -> Any:
         sys.exit(99)
 
 
+def _print_skill_draft(p: Any) -> None:
+    print(f"\n  {BC}draft skill:{X} {BW}{p.name}{X}")
+    print(f"  {D}{p.description}{X}\n")
+    lines = p.body.splitlines()
+    for ln in lines[:28]:
+        print(f"    {ln}")
+    if len(lines) > 28:
+        print(f"    {D}... +{len(lines) - 28} more lines{X}")
+    print(
+        f"\n  {G}/skill learn save{X} keeps it   "
+        f"{Y}/skill learn cancel{X} drops it   "
+        f"{D}/skill learn <what you want> tries again{X}\n"
+    )
+
+
+def _ask_for_skill(messages: list) -> str:
+    """The model that reads the conversation for /skill learn: the one the user
+    chose (same router as a normal turn), then the free cloud lane. Never raises."""
+    try:
+        text = (ask_model_router(messages)[0] or "").strip()
+    except Exception:
+        text = ""
+    return text or (_ask_cloud_for_label(messages) or "")
+
+
+def _handle_skill_learn(rest: list, history: list) -> None:
+    """/skill learn [hint] | save [overwrite] | show | cancel: reflect on this
+    conversation, propose a skill, write it only when the user says save
+    (skill_learning.py holds the rules; this only prints)."""
+    import skill_learning as sl
+
+    sub = rest[0].lower() if rest else ""
+    if sub == "cancel":
+        sl.clear_pending()
+        print(f"  {D}dropped the pending skill draft.{X}")
+        return
+    if sub in ("show", "save"):
+        draft = sl.load_pending()
+        if draft is None:
+            print(f"  {Y}nothing pending.{X} {D}Run /skill learn first.{X}")
+            return
+        if sub == "show":
+            _print_skill_draft(draft)
+            return
+        overwrite = len(rest) > 1 and rest[1].lower() == "overwrite"
+        try:
+            path = sl.save(draft, overwrite=overwrite)
+        except sl.SkillExists as e:
+            print(f"  {Y}'{draft.name}' already exists.{X} What would change:\n")
+            for ln in e.diff.splitlines()[:40]:
+                print(f"    {ln}")
+            print(
+                f"\n  {D}/skill learn save overwrite replaces it; /skill learn cancel keeps the old one.{X}"
+            )
+            return
+        except sl.ProposalError as e:
+            print(f"  {W}not saved: {e}{X}")
+            return
+        sl.clear_pending()
+        log(f"SKILL_LEARN_SAVED: {path}")
+        print(f"  {G}saved{X} {path}")
+        return
+    print(f"  {D}reading this conversation for something worth keeping...{X}")
+    try:
+        result = sl.propose(history, " ".join(rest), _ask_for_skill)
+    except sl.ProposalError as e:
+        print(f"  {W}no skill drafted: {e}{X}")
+        return
+    if isinstance(result, sl.NoSkill):
+        print(f"  {D}nothing here is worth a skill yet: {result.reason}{X}")
+        return
+    sl.save_pending(result)
+    _print_skill_draft(result)
+
+
 def _handle_skill_cmd(cmd: str, history: list) -> str:
     """Extracted from `main()` REPL dispatch.
 
@@ -24137,6 +24212,8 @@ def _handle_skill_cmd(cmd: str, history: list) -> str:
                         f"  {G if _ok else Y}improve edit "
                         f"{'applied' if _ok else 'not applied'}{X}"
                     )
+        elif _sub == "learn":
+            _handle_skill_learn(_rest, history)
         elif _sub == "create":
             # 2026-09-28. Supervised skill creation from a session
             # transcript. Generates SKILL.md + recipe.py, audits them,
