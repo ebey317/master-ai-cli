@@ -72,6 +72,12 @@ from sensei_tables import (
     Y,
 )
 
+# Tool lines Sensei runs as tool steps; never shown as reply text.
+_SHOWN_AS_TOOL_STEP_RE = re.compile(
+    r"^\s*(?:SEARCH|SUBAGENT|SCREENSHOT|TASK_ADD|TASK_DONE|FBPOST|SEND_EMAIL|"
+    r"SEND_TELEGRAM|MCP_CALL|BROWSER_[A-Z_]+)\s*:"
+)
+
 __all__ = [
     "_extract_browser_actions",
     "_join_bare_keyword_lines",
@@ -2090,7 +2096,12 @@ def process_reply(
         for m in re.finditer(r"\b(?:run|runterm|read|create|edit):", l, re.IGNORECASE):
             if l[: m.start()].count("`") % 2 == 0:
                 return True
-        return False
+        # 2026-12-19 (Lijah): SEARCH and the other tool lines were printed as
+        # if they were the answer ("🥋 SEARCH: ... SEARCH: ...") because only
+        # the five names above were hidden. Those run as tool steps with
+        # their own line now. Only a line that STARTS with the capitalised
+        # name counts, so prose like "a quick search: ..." still shows.
+        return bool(_SHOWN_AS_TOOL_STEP_RE.match(l))
 
     skip_prefixes = (
         "<<<content",
@@ -3168,8 +3179,13 @@ def process_reply(
     # so this always has something to feed back, never a chain-abort.
     for query in search_queries:
         _ma()._audit("SEARCH", query)
-        print(f"\n  {BC}[thinking: SEARCH — {query}]{X}")
+        print("\n" + glyphs.tool_step("SEARCH", query), flush=True)
         results = _ma().web_search(query)
+        _failed = str(results or "").lower().startswith("search unavailable")
+        print(
+            glyphs.tool_result(glyphs.search_summary(results), ok=not _failed),
+            flush=True,
+        )
         if continue_after_tools:
             tool_result_feedback.append(
                 _ma()._format_tool_result("SEARCH", query, results)
