@@ -40,8 +40,9 @@ MAX_OLLAMA_PROBES = 60
 CAPABILITIES = {
     "vision": ("input", "image"),
     "image-generation": ("output", "image"),
-    "speech": ("output", "audio"),
-    "listening": ("input", "audio"),
+    # Providers only say "audio", so speech and music cannot be told apart.
+    "audio-generation": ("output", "audio"),
+    "audio-input": ("input", "audio"),
     "video-generation": ("output", "video"),
 }
 _OLLAMA_CAP = {"vision": "vision"}
