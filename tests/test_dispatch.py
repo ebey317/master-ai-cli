@@ -67,3 +67,33 @@ def test_a_run_prints_its_command_once(run, monkeypatch):
     assert "⚡" in shown[0] and "run" in shown[0]
     after = out.split(shown[0], 1)[1].lstrip("\n").splitlines()
     assert after and after[0].lstrip().startswith(("├─", "└─"))  # the card follows
+
+
+LIJAH_STOPPED_TURN = (
+    "Counting skill directories that actually contain a SKILL.md, since one "
+    "entry in that listing is a log file rather than a skill. That log file "
+    "isn't a skill, so I'm verifying the true count before giving you a number."
+)
+
+
+def test_a_promise_to_check_is_sent_back_to_be_done(run):
+    """2026-12-19 (Lijah's screen): this reply ended the turn with no number
+    and nothing run. It is a promise, so Sensei is told to do the work."""
+    out, drawn, history = run(LIJAH_STOPPED_TURN)
+    assert drawn == []  # not shown as a finished answer
+    assert "[Directive repair]" in history[-1]["content"]
+    assert "forcing a retry" in out
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "You have 13 skills in your library.",
+        "I'm seeing 13 entries, and one of them is a log file, so the real count is 12.",
+        "I'm not sure which profile you mean: default or leaktest?",
+    ],
+)
+def test_real_answers_are_not_mistaken_for_promises(run, answer):
+    _, drawn, history = run(answer)
+    assert drawn == [answer]
+    assert "[Directive repair]" not in history[-1]["content"]

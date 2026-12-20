@@ -1139,12 +1139,32 @@ _NOW_ANNOUNCEMENT_RE = re.compile(
 )
 
 
+# 2026-12-19 (Lijah's screen): "That log file isn't a skill, so I'm
+# verifying the true count before giving you a number." ended the turn with
+# no number and nothing run. A last clause in "I'm ...ing" form that holds no
+# result (no number, no "is/are/found/that's") is a promise, not an answer.
+_PROGRESSIVE_PROMISE_RE = re.compile(
+    r"^(?:so\s+|and\s+|now\s+)?(?:i'?m|i am|we'?re|we are)\s+(?:now\s+|still\s+|just\s+)?"
+    r"(?:\w+ly\s+)?\w{3,}ing\b"
+    r"(?!.*\b(?:is|are|was|were|has|have|had|found|shows?|showed|that'?s|it'?s|there'?s|"
+    r"done|complete[d]?|finished)\b)"
+    r"(?!.*\d)[^?]*$",
+    re.IGNORECASE,
+)
+
+
 def _announces_without_acting(narrative: str) -> bool:
     """True if the reply's last sentence promises work that is starting now."""
     sentences = [
         x for x in re.split(r"(?<=[.!?\u2026])\s+|\n+", narrative.strip()) if x
     ]
-    return bool(sentences) and bool(_NOW_ANNOUNCEMENT_RE.match(sentences[-1].strip()))
+    if not sentences:
+        return False
+    last = sentences[-1].strip()
+    if _NOW_ANNOUNCEMENT_RE.match(last):
+        return True
+    clause = re.split(r"[,;:\u2014]\s*(?:so|and|but|then)?\s*", last)[-1].strip()
+    return bool(_PROGRESSIVE_PROMISE_RE.match(clause))
 
 
 def _record_live_typed_action(action: Any, status: str) -> None:
