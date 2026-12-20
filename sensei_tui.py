@@ -168,6 +168,34 @@ PAYLOAD_COMMANDS = {r[0] for r in _REGISTRY_COMMANDS if r[2]}
 
 COMMAND_MENU_GROUPS = {"/": [r[0] for r in _REGISTRY_COMMANDS]}
 
+# 2026-12-19 (Lijah): one command with several options ("mode plan",
+# "mode review", "reason max:" ...) shows once in the slash list; choosing
+# it opens a small menu of its options, each with what it does, like
+# /reasoning. /model keeps its own provider picker.
+_OPTION_MENU_SKIP = {"model"}
+
+
+def _build_option_groups(commands: list[str]) -> dict[str, list[str]]:
+    groups: dict[str, list[str]] = {}
+    for command in commands:
+        base = command.split()[0].rstrip(":")
+        groups.setdefault(base, []).append(command)
+    return {
+        base: sorted(members, key=lambda c: (c != base, c.lower()))
+        for base, members in groups.items()
+        if len(members) > 1 and base not in _OPTION_MENU_SKIP
+    }
+
+
+COMMAND_OPTION_GROUPS = _build_option_groups(COMMAND_MENU_GROUPS["/"])
+
+
+def _option_menu_hint(base: str) -> str:
+    own = COMMAND_MENU_HINTS.get(base, "")
+    n = len(COMMAND_OPTION_GROUPS.get(base, []))
+    return f"{own}  ({n} options)" if own else f"{n} options"
+
+
 COMPLETER_WORDS: list[str] = []
 for _group in COMMAND_MENU_GROUPS.values():
     for _cmd in _group:
@@ -226,9 +254,10 @@ def _menu_command_matches(text: str) -> list[str]:
     # fixed. Sort here at the point of use instead of trusting a second,
     # disconnected list to stay in sync with this one.
     commands = sorted(COMMAND_MENU_GROUPS.get(prefix, []), key=str.lower)
+    raw_query = text[1:].lower()
     query = (query or "").strip().lower()
     if not query:
-        return list(commands)
+        return _collapse_option_groups(list(commands), raw_query)
 
     ranked = []
     for idx, command in enumerate(commands):
@@ -249,7 +278,27 @@ def _menu_command_matches(text: str) -> list[str]:
         else:
             continue
         ranked.append((score, idx, command))
-    return [command for _, _, command in sorted(ranked)]
+    return _collapse_option_groups(
+        [command for _, _, command in sorted(ranked)], raw_query
+    )
+
+
+def _collapse_option_groups(commands: list[str], raw_query: str) -> list[str]:
+    """Show a command with several options once, as its base word. Once the
+    user has typed the base word and a space ("/mode "), its full options
+    show, so typing a command out still works."""
+    typed_base = raw_query.split(" ", 1)[0].rstrip(":") if " " in raw_query else None
+    out: list[str] = []
+    seen: set[str] = set()
+    for command in commands:
+        base = command.split()[0].rstrip(":")
+        if base in COMMAND_OPTION_GROUPS and base != typed_base:
+            if base not in seen:
+                seen.add(base)
+                out.append(base)
+        else:
+            out.append(command)
+    return out
 
 
 class SlashCommandCompleter(Completer):
@@ -291,7 +340,12 @@ class SlashCommandCompleter(Completer):
             return
         narrow = _term_size().columns < 100
         for command in _menu_command_matches(text):
-            hint = "" if narrow else COMMAND_MENU_HINTS.get(command, "")
+            if narrow:
+                hint = ""
+            elif command in COMMAND_OPTION_GROUPS:
+                hint = _option_menu_hint(command)
+            else:
+                hint = COMMAND_MENU_HINTS.get(command, "")
             yield Completion(
                 command,
                 start_position=-len(text),
@@ -999,7 +1053,7 @@ class SenseiApp:
         self._picker_on_select = None  # callback(value) fired on Enter
         # Float-over settings menus (settings_menu.SettingsMenu): rows you
         # change with LEFT/RIGHT. Shares the picker's float container.
-        self._menu = None
+        self._menu: Any = None  # SettingsMenu, ChoiceMenu or OptionsMenu
         self._menu_visible = False
         self._menu_factories: dict[
             str, Any
@@ -1632,6 +1686,15 @@ class SenseiApp:
                 self._input.text = ""
                 self._open_model_picker()
                 return
+            if (
+                _bare.lstrip("/") in COMMAND_OPTION_GROUPS
+                and _bare.lstrip("/") not in self._menu_factories
+            ):
+                self._input.buffer.cancel_completion()
+                self._record_history_entry(self._input.text)
+                self._input.text = ""
+                self._open_options_menu(_bare.lstrip("/"))
+                return
 
             menu_command = self._active_comma_completion()
             if menu_command:
@@ -1645,6 +1708,16 @@ class SenseiApp:
                     self._record_history_entry(self._input.text)
                     self._input.text = ""
                     self._open_model_picker()
+                    return
+                if menu_command in self._menu_factories:
+                    self._input.buffer.cancel_completion()
+                    self._input.text = ""
+                    self.open_menu(menu_command)
+                    return
+                if menu_command in COMMAND_OPTION_GROUPS:
+                    self._input.buffer.cancel_completion()
+                    self._input.text = ""
+                    self._open_options_menu(menu_command)
                     return
                 self._input.buffer.cancel_completion()
                 if self._insert_payload_command(menu_command):
@@ -2582,6 +2655,35 @@ class SenseiApp:
             self._app.invalidate()
         except Exception:
             pass
+
+    def _open_options_menu(self, base: str) -> None:
+        """Float a menu of one command's options (see COMMAND_OPTION_GROUPS).
+        A pick runs like a typed command; one that needs more words is put
+        in the input box, ready to finish."""
+        import settings_menu
+
+        members = COMMAND_OPTION_GROUPS.get(base)
+        if not members:
+            return
+
+        def _pick(command: str) -> None:
+            if self._insert_payload_command(command):
+                return
+            self._run_menu_command(command)
+
+        options = [(c, COMMAND_MENU_HINTS.get(c, "")) for c in members]
+        self._menu = settings_menu.OptionsMenu(f" /{base} ", options, _pick)
+        self._menu_visible = True
+        self._draw_menu()
+
+    def _run_menu_command(self, text: str) -> None:
+        self._record_history_entry(text)
+        self._scroll_offset = 0
+        self.write("\n" + you_line(text, max(20, _term_size().columns - 4)) + "\n")
+        if self._on_submit:
+            threading.Thread(
+                target=self._safe_dispatch, args=(text,), daemon=True
+            ).start()
 
     def _open_model_picker(self):
         """Open the two-step arrow-key /model picker: provider list, then

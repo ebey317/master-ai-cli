@@ -128,6 +128,52 @@ class ChoiceMenu:
         return out
 
 
+@dataclass
+class OptionsMenu:
+    """One command's options, each with what it does (2026-12-19, Lijah:
+    "everything to have a menu like that"). Up/Down move, Enter or Right
+    picks, Left or Esc closes without doing anything."""
+
+    title: str
+    options: list[tuple[str, str]]  # (command, what it does)
+    on_pick: Callable[[str], None]
+    index: int = 0
+    closed: bool = field(default=False, init=False)
+
+    @property
+    def rows(self) -> list[MenuRow]:
+        return [MenuRow(c, c, [(c, c)]) for c, _ in self.options]
+
+    def handle_key(self, key: str) -> None:
+        if self.closed or not self.options:
+            return
+        if key == "down":
+            self.index = (self.index + 1) % len(self.options)
+        elif key == "up":
+            self.index = (self.index - 1) % len(self.options)
+        elif key in ("enter", "right"):
+            self.closed = True
+            self.on_pick(self.options[self.index][0])
+        elif key in ("escape", "left"):
+            self.closed = True
+
+    def render_lines(self) -> list[tuple[str, str]]:
+        width = max((len(c) for c, _ in self.options), default=0) + 3
+        out = []
+        for i, (command, hint) in enumerate(self.options):
+            cur = "> " if i == self.index else "  "
+            out.append(
+                (
+                    "class:menu.row.sel" if i == self.index else "class:menu.row",
+                    f"{cur}/{command:<{width}}{hint}".rstrip(),
+                )
+            )
+        out.append(
+            ("class:menu.hint", "  Up/Down move   Enter or Right choose   Esc back")
+        )
+        return out
+
+
 REASONING_VALUES = [
     ("off", "off"),
     ("low", "low"),
