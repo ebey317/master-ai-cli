@@ -74,6 +74,7 @@ from prompt_toolkit.widgets import Box, Dialog, Frame, RadioList, TextArea
 from prompt_toolkit.widgets.base import Border
 
 import sensei_selection
+import slash_choices
 import subagent_status
 from cli_theme import CLI_THEMES, save_cli_theme
 
@@ -1596,10 +1597,42 @@ class SenseiApp:
         matches = _menu_command_matches(text)
         return matches[0] if matches else None
 
+    def _open_values_menu(self, command: str, values: list) -> None:
+        """Pick the name a command needs from a list instead of typing it
+        (2026-12-20, Lijah: he does not want to type to choose). A command that
+        needs more words after the name ("agents run <name> <task>") gets the
+        name put in the box; every other pick runs."""
+
+        import settings_menu
+
+        def _pick(value: str) -> None:
+            full = f"{command} {value}"
+            if slash_choices.needs_more_text(command):
+                self._input.buffer.document = Document(full + " ", len(full) + 1)
+                try:
+                    self._app.invalidate()
+                except Exception:
+                    pass
+            else:
+                self._run_menu_command(full)
+
+        self._input.text = ""
+        self._menu = settings_menu.OptionsMenu(
+            f" /{command} ", list(values), _pick, prefix=""
+        )
+        self._menu_visible = True
+        self._draw_menu()
+
     def _insert_payload_command(self, command: str) -> bool:
-        """Payload commands wait for user text after the command is inserted."""
+        """Payload commands wait for user text after the command is inserted.
+        When the name they need already exists somewhere (skill drafts,
+        subagents, hooks, open tasks) a pick list opens instead."""
         if not _is_payload_command(command):
             return False
+        values = slash_choices.choices_for(command)
+        if values:
+            self._open_values_menu(command, values)
+            return True
         suffix = "" if command.endswith(":") else " "
         self._input.buffer.document = Document(command + suffix, len(command + suffix))
         try:
@@ -1694,6 +1727,14 @@ class SenseiApp:
                 self._record_history_entry(self._input.text)
                 self._input.text = ""
                 self._open_options_menu(_bare.lstrip("/"))
+                return
+
+            _typed_values = slash_choices.choices_for(_bare)
+            if _typed_values:
+                # "/hooks enable" typed out with no name: pick it, don't type it.
+                self._input.buffer.cancel_completion()
+                self._record_history_entry(self._input.text)
+                self._open_values_menu(_bare.lstrip("/"), _typed_values)
                 return
 
             menu_command = self._active_comma_completion()

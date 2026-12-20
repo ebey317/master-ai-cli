@@ -137,6 +137,7 @@ class OptionsMenu:
     title: str
     options: list[tuple[str, str]]  # (command, what it does)
     on_pick: Callable[[str], None]
+    prefix: str = "/"  # "" for a list of values (names), "/" for commands
     index: int = 0
     closed: bool = field(default=False, init=False)
 
@@ -165,7 +166,7 @@ class OptionsMenu:
             out.append(
                 (
                     "class:menu.row.sel" if i == self.index else "class:menu.row",
-                    f"{cur}/{command:<{width}}{hint}".rstrip(),
+                    f"{cur}{self.prefix}{command:<{width}}{hint}".rstrip(),
                 )
             )
         out.append(
