@@ -346,7 +346,7 @@ def detect_route(text: str, has_image: bool = False) -> tuple:
     if _matches_terms(t, words, WEB_WORDS):
         return "web", None, "web → Gemini + search"
     if _matches_terms(t, words, REASONING_WORDS):
-        return "cloud", "deepseek-r1", "reasoning → DeepSeek R1"
+        return "cloud", "reasoning", "reasoning lane"
     if _matches_terms(t, words, COMPLEX_WORDS):
         return "local", MODELS["qwen3"], "complex → qwen3.5:cloud (397B)"
     return "local", MODELS["master"], f"general → {MODELS['master']}"

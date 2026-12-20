@@ -487,16 +487,8 @@ try:
         "model local",
         "model stats",
         "model master-ai",
-        "model qwen",
-        "model qwen2.5vl:3b",
-        "model qwen3.5:397b",
-        "model kimi-k2.7-code",
         "model nvidia",
-        "model deepseek-r1",
-        "model hermes-405b",
-        "model gpt-oss-120b",
-        "model nemotron",
-        "model qwen3-coder",
+        "model reasoning",
         "model openrouter",
         "model opencode",
         "mode plan",
@@ -1131,32 +1123,24 @@ def _set_pinned_model(value: Any) -> None:
 
 
 # All models with labels for the picker menu
+# The picker lists LANES (a provider, or a capability), never model names:
+# which model answers is read from the provider's live list when the lane
+# runs, so the menu cannot go stale. Specific models are still pinnable by
+# typing their id (`model all` / `model search <term>` show the live lists).
 MODEL_MENU = [
     # ── LOCAL (your machine — private, free, no token limit) ──
-    (DEFAULT_LOCAL_MODEL, f"LOCAL  · Sensei primary · {DEFAULT_LOCAL_MODEL} · VLM"),
-    ("qwen3.5:397b", "CLOUD  · Ollama Cloud · 397B · thinking · tools · vision"),
-    ("kimi-k2.7-code", "CLOUD  · Ollama Cloud · Kimi K2.7 · deep reasoning · code"),
-    ("kimi-k2.6", "CLOUD  · Ollama Cloud · Kimi K2.6 · general"),
-    ("kimi-k3", "CLOUD  · Ollama Cloud · Kimi K3 · newest"),
-    # ── CLOUD (free / key-gated; kept current by live catalog refresh) ──
-    ("opencode", "☁ FREE · OpenCode Zen — keyless, ling-3.0-flash-fin-free"),
-    ("nvidia", "☁ KEY  · NVIDIA NIM direct — Nemotron 3 Super 120B"),
-    ("nemotron", "☁ FREE · OpenRouter /free — Nemotron 3 Super 120B"),
-    (
-        "hermes-405b",
-        "☁ FREE · OpenRouter /free — Nemotron 3 Ultra 550B (larger, slower)",
-    ),
-    ("openrouter", "☁ FREE · OpenRouter /free — auto (tries 120B, then 550B)"),
-    ("opencode-go", "☁ GO   · OpenCode Go $10/mo — kimi-k3 (strongest reasoning)"),
-    ("glm-5.3-flash", "☁ GO   · OpenCode Go — GLM-5.3 Flash (fast, cheap)"),
-    ("poolside-s", "☁ KEY  · Poolside — Laguna S 2.1 · code-tuned · reasoning"),
-    ("poolside-xs", "☁ KEY  · Poolside — Laguna XS 2.1 · fast + cheap"),
-    ("mimo-flash", "KEY - MiMo - Flash - cheap, fast, default"),
-    ("mimo-pro", "KEY - MiMo - Pro - planning and hard fixes"),
-    (
-        "mimo-ultraspeed",
-        "KEY - MiMo - UltraSpeed - Pro at 20x speed, ~10x cost, not on Token Plan",
-    ),
+    (DEFAULT_LOCAL_MODEL, "LOCAL  · Sensei primary · private · sees images"),
+    # ── CAPABILITY LANES (the model is found live) ──
+    ("reasoning", "☁ FREE · best reasoning model found live (`capabilities`)"),
+    # ── PROVIDER LANES (free / key-gated; model comes from the provider list) ──
+    ("opencode", "☁ FREE · OpenCode Zen — keyless"),
+    ("openrouter", "☁ FREE · OpenRouter free pool — newest free models, tried in turn"),
+    ("opencode-go", "☁ GO   · OpenCode Go subscription"),
+    ("nvidia", "☁ KEY  · NVIDIA NIM direct"),
+    ("poolside-s", "☁ KEY  · Poolside — code-tuned, reasoning"),
+    ("poolside-xs", "☁ KEY  · Poolside — fast + cheap"),
+    ("mimo-flash", "☁ KEY  · MiMo — cheap, fast, default"),
+    ("mimo-pro", "☁ KEY  · MiMo — planning and hard fixes"),
 ]
 
 MODEL_COMMAND_ALIASES = {
@@ -1182,7 +1166,10 @@ MODEL_COMMAND_ALIASES = {
     # current default local model so old muscle memory keeps working.
     "llava": DEFAULT_LOCAL_MODEL,
     "master-ai": DEFAULT_LOCAL_MODEL,
-    "deepseek": "deepseek-r1",
+    "reasoning": "reasoning",
+    "reason": "reasoning",
+    "think": "reasoning",
+    "thinking": "reasoning",
     "hermes": "hermes-405b",
     "gptoss": "gpt-oss-120b",
     "gpt-oss": "gpt-oss-120b",
@@ -7334,50 +7321,9 @@ def ask_cloud_anthropic(messages: Any) -> Any:
         return None
 
 
-def ask_cloud_deepseek(messages: Any) -> Any:
-    if not _cloud_allowed("deepseek"):
-        return None
-    key = KEYS.get("deepseek")
-    if not key:
-        return None
-    messages = _inject_identity(messages)
-    log("CLOUD [deepseek/R1-reasoner]")
-    system = next((m["content"] for m in messages if m["role"] == "system"), "")
-    user_msgs = [m for m in messages if m["role"] != "system"]
-    payload = {
-        "model": "deepseek-reasoner",
-        "max_tokens": 16384,
-        "messages": (
-            [{"role": "system", "content": system}] + user_msgs if system else user_msgs
-        ),
-    }
-    data = json.dumps(payload).encode()
-    req = urllib.request.Request(
-        "https://api.deepseek.com/v1/chat/completions",
-        data=data,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {key}",
-            "User-Agent": "master-ai/1.0",
-        },
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            content, _ = _extract_cloud_reply(
-                json.loads(resp.read()), model="deepseek-reasoner"
-            )
-            return content
-    except Exception as e:
-        log(f"DEEPSEEK_ERROR: {e}")
-        if _network_error(e):
-            _cloud_trip_network(e, 60)
-        return None
-
-
 def ask_cloud_fireworks_dsv3(messages: Any) -> Any:
     """Fireworks AI → DeepSeek V3.1 (non-reasoning, long-context chat/coder).
 
-    Distinct from `ask_cloud_deepseek` (DeepSeek's own API → R1 reasoning).
     Fireworks pricing is per-token; opt-in via key in ~/.master_ai_keys
     under 'fireworks'. No free tier.
     """
@@ -8408,8 +8354,22 @@ def ask_cloud_openrouter_qwen3coder(messages: Any) -> Any:
     return ask_cloud_openrouter_generic(messages)
 
 
-def ask_cloud_openrouter_r1(messages: Any) -> Any:
-    # 2026-09-07: OpenRouter /free models only — reasoner lane maps to generic free chain.
+def ask_cloud_reasoning(messages: Any) -> Any:
+    """The reasoning lane. No model is named here: the models come from the
+    provider's own list (capability_models, free + "reasoning"), newest
+    capable first. Falls back to the generic free chain when the list is
+    empty or every found model fails."""
+    import capability_models
+
+    if not _cloud_allowed("openrouter-free-pool"):
+        log("REASONING: free-tier pool circuit open, skipping to next provider")
+        return None
+    for slug in capability_models.find("reasoning", "openrouter", free_only=True)[:4]:
+        r = _ask_openrouter(messages, slug, slug.rsplit("/", 1)[-1][:24], timeout=90)
+        if r:
+            return r
+        if not _cloud_allowed("openrouter-free-pool"):
+            break
     return ask_cloud_openrouter_generic(messages)
 
 
@@ -9479,7 +9439,7 @@ def ask_cloud(messages: Any, provider: str = "opencode") -> Any:
         "gpt-oss-120b": ask_cloud_openrouter_gptoss,
         "nemotron": ask_cloud_openrouter_nemotron,
         "qwen3-coder": ask_cloud_openrouter_qwen3coder,
-        "deepseek-r1": ask_cloud_openrouter_r1,
+        "reasoning": ask_cloud_reasoning,
         "openrouter": ask_cloud_openrouter,
         "poolside-s": lambda msgs: _ask_poolside(
             msgs, "poolside/laguna-s-2.1", "laguna-s-2.1"
@@ -13303,7 +13263,7 @@ def show_model_menu() -> None:
         print(f"{BC}  ║{X}  {C}Routing: {G}AUTO{X}  {D}(smart routing by task type){X}")
     print(f"{BC}  ╚{'═' * width}╝{X}")
     print(
-        f"\n  {D}Direct commands: model local · model groq · model cerebras · model deepseek-r1 · model stats · model auto{X}"
+        f"\n  {D}Direct commands: model local · model groq · model cerebras · model reasoning · model stats · model auto{X}"
     )
     print(
         f"  {D}This list is a shortlist. Full catalog, every provider, unfiltered (paid + free): {W}model all{D}  or  {W}model all <term>{X}"
@@ -13889,7 +13849,10 @@ def show_help() -> Any:
                 ("model stats", "show individual model usage/health"),
                 ("model auto", "back to smart auto-routing"),
                 ("search <query>", "force web search, show results"),
-                ("reason: <question>", "quick deep answer — DeepSeek if available"),
+                (
+                    "reason: <question>",
+                    "quick deep answer — best reasoning model found",
+                ),
                 ("max: <question>", "strongest reasoning — self-critique loop"),
                 ("agent: <task>", "task loop — plan / execute / critique"),
                 ("mode plan", "concrete plan first (default — no execution)"),
@@ -14187,7 +14150,7 @@ def show_tips() -> None:
     row("i ~/photo.jpg", "analyze any image file")
     row("dl <url>", "download a file to ~/Downloads")
     row("search <query>", "force web search and show raw results")
-    row("reason: <ask>", "quick deep answer — DeepSeek if available")
+    row("reason: <ask>", "quick deep answer — best reasoning model found")
     row("max: <ask>", "strongest reasoning — self-critique loop")
     row("agent: <task>", "plan, execute, critique, retry/continue task loop")
     blank()
@@ -14210,7 +14173,7 @@ def show_tips() -> None:
         "Vision / images",
         "→ free cloud vision, then Ollama cloud (glm-5.3-flash), then Gemini",
     )
-    row("Reasoning / math", "→ DeepSeek R1 (cloud)")
+    row("Reasoning / math", "→ best reasoning model found (cloud)")
     row("Web / news", "→ Gemini + DuckDuckGo search")
     row("type 'model'", "open picker — select any model manually")
     row("type 'model stats'", "individual model usage monitor")
@@ -19810,8 +19773,8 @@ def handle_tight_reasoning(
 
     P1.3: ``depth`` selects the cognitive budget:
       fast     — local 4-stage loop in fast mode (planner/solver/finalizer)
-      standard — cloud DeepSeek-R1 if available, else local standard loop
-      deep     — cloud DeepSeek-R1 if available, else local deep loop (legacy)
+      standard — cloud reasoning model if found, else local standard loop
+      deep     — cloud reasoning model if found, else local deep loop (legacy)
       max      — local max loop (mandatory second critic pass; cloud skipped)
 
     Output is always inert text — never feeds the directive executor.
@@ -19831,7 +19794,7 @@ def handle_tight_reasoning(
     use_cloud = depth in ("standard", "deep")
     keys_now = load_keys()
     if use_cloud and (keys_now.get("openrouter") or "").strip():
-        print(f"  {BC}[thinking: tight reasoning ({depth}) → DeepSeek-R1]{X}")
+        print(f"  {BC}[thinking: tight reasoning ({depth}) → reasoning model]{X}")
         system = (
             "You are Sensei's tight reasoning lane. Answer the user's hard "
             "question with careful analysis and a clean final answer. Do not "
@@ -19845,12 +19808,12 @@ def handle_tight_reasoning(
                 {"role": "system", "content": system},
                 {"role": "user", "content": query},
             ],
-            provider="deepseek-r1",
+            provider="reasoning",
         )
         if resp and _display_reasoning_answer(user_text, resp, history):
             return
         print(
-            f"  {Y}DeepSeek-R1 unavailable — falling back to local {depth} reasoning loop.{X}"
+            f"  {Y}No reasoning model answered — falling back to local {depth} reasoning loop.{X}"
         )
 
     try:
@@ -23633,7 +23596,7 @@ def main() -> None:
         #   reason fast|standard|deep|max: <q>
         #   reason fast|standard|deep|max <q>
         #   reason <q>                      → defaults to deep
-        # DeepSeek-R1 via OpenRouter for standard/deep when configured.
+        # A reasoning model found live (OpenRouter) for standard/deep when configured.
         # Fast/max stay local. Pure text; never executes directives.
         _reason_parsed = _parse_reason_command(user_text)
         if _reason_parsed is not None:
@@ -25571,13 +25534,13 @@ def _handle_mode_connected() -> str:
     print(glyphs.tag("·", "Groq Llama 3.3 70B for default asks — ~0.3 second replies."))
     print(
         glyphs.tag(
-            "·", "DeepSeek-R1 for reasoning — closest free path to top-tier quality."
+            "·", "A reasoning model found live — closest free path to top-tier quality."
         )
     )
     print(
         glyphs.tag(
             "·",
-            "`reason:` for careful DeepSeek-R1 reasoning with local deep fallback.",
+            "`reason:` for careful reasoning with a model found live, local deep fallback.",
         )
     )
     print(glyphs.tag("·", "Gemini 2.0 Flash for vision + web-aware questions."))
@@ -25644,10 +25607,10 @@ def _handle_mode_local() -> str:
         f"        {BC}fast:{X} <your message>  → one reply through Groq (fastest free cloud)"
     )
     print(
-        f"        {BC}deep:{X} <your message>  → one reply through DeepSeek-R1 (reasoning)"
+        f"        {BC}deep:{X} <your message>  → one reply through a reasoning model found live"
     )
     print(
-        f"        {BC}reason:{X} <hard question> → DeepSeek-R1, else local deep reasoning loop"
+        f"        {BC}reason:{X} <hard question> → reasoning model found live, else local deep loop"
     )
     print()
 

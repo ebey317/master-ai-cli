@@ -167,7 +167,7 @@ def orchestrate(history: Any, user_text: Any, image_path: Any | None = None) -> 
 
     Explicit prefixes (always win, regardless of mode):
       fast:    → Groq (opt-in speed)
-      deep:    → DeepSeek-R1 or qwen3.5:cloud (opt-in reasoning)
+      deep:    → reasoning model or qwen3.5:cloud (opt-in reasoning)
       local:   → force local 7b (explicit privacy)
       private: → same as local:, intent-flagged
     """
@@ -441,9 +441,9 @@ def orchestrate(history: Any, user_text: Any, image_path: Any | None = None) -> 
         if have_or:
             return {
                 "route": "cloud_deep",
-                "model": "deepseek-r1",
+                "model": "reasoning",
                 "stripped_text": _strip_prefix(5),
-                "reason": "explicit 'deep:' → DeepSeek-R1",
+                "reason": "explicit 'deep:' → reasoning model",
             }
         return {
             "route": "cloud_deep",
@@ -541,7 +541,7 @@ def orchestrate(history: Any, user_text: Any, image_path: Any | None = None) -> 
     generative_video = _is_generative_video_request(low)
     if generative_video:
         if any_cloud:
-            model = "deepseek-r1" if have_or else MODELS["qwen3"]
+            model = "reasoning" if have_or else MODELS["qwen3"]
             return {
                 "route": "cloud_deep",
                 "model": model,
@@ -657,7 +657,7 @@ def orchestrate(history: Any, user_text: Any, image_path: Any | None = None) -> 
 
     # 6. PEACETIME PATH — cloud-first, only when user explicitly chose it.
     #    Two-lane auto-route (no more typing 'fast:' / 'deep:'):
-    #      Alter/code/reasoning → DeepSeek-R1 (deep lane — reasons through changes)
+    #      Alter/code/reasoning → reasoning model (deep lane — reasons through changes)
     #      Chat / quick text    → Groq        (fast lane — banter speed)
     if run_mode == "peacetime" and any_cloud:
         if (
@@ -680,8 +680,8 @@ def orchestrate(history: Any, user_text: Any, image_path: Any | None = None) -> 
             if have_or:
                 return {
                     "route": "cloud_deep",
-                    "model": "deepseek-r1",
-                    "reason": "peacetime alter/code/deep → DeepSeek-R1",
+                    "model": "reasoning",
+                    "reason": "peacetime alter/code/deep → reasoning model",
                 }
             if _have_active:
                 return {
@@ -711,8 +711,8 @@ def orchestrate(history: Any, user_text: Any, image_path: Any | None = None) -> 
         if have_or:
             return {
                 "route": "cloud_deep",
-                "model": "deepseek-r1",
-                "reason": "peacetime default → DeepSeek-R1",
+                "model": "reasoning",
+                "reason": "peacetime default → reasoning model",
             }
 
     # Content-routed chat — plain chat goes to Groq when a key exists,
@@ -874,10 +874,10 @@ def orchestrate(history: Any, user_text: Any, image_path: Any | None = None) -> 
             candidates.append(
                 {
                     "route": "cloud_deep",
-                    "model": "deepseek-r1",
+                    "model": "reasoning",
                     "task_type": "deep",
                     "base_score": 74,
-                    "reason": "deep → DeepSeek-R1 fallback",
+                    "reason": "deep → reasoning model fallback",
                 }
             )
         _big_brain = _local_big_brain_model()
@@ -1481,7 +1481,7 @@ def handle(
                 else "      → quick cloud answer via Groq"
             ),
             f"  deep: {q}",
-            "      → qwen3.5:cloud (free, no key needed) or DeepSeek-R1",
+            "      → qwen3.5:cloud (free, no key needed) or a reasoning model",
             f"  search {q}",
             "      → retry web search",
             "",
@@ -1542,9 +1542,9 @@ def handle(
         # ask_cloud()'s fallback chain instead of dying on the dead Ollama lane.
         # No cloud key → fall back to local master-ai (still useful) rather than
         # the qwen3.5:cloud dead end.
-        if decision["model"] == "deepseek-r1":
-            route, model, reason = "cloud", "deepseek-r1", decision["reason"]
-            print(f"  {BC}[thinking: deep → DeepSeek-R1]{X}")
+        if decision["model"] == "reasoning":
+            route, model, reason = "cloud", "reasoning", decision["reason"]
+            print(f"  {BC}[thinking: deep → reasoning model]{X}")
         elif decision["model"] == MODELS["qwen3"]:
             keys_now = load_keys()
             cloud_pref = next(
@@ -1553,7 +1553,7 @@ def handle(
                     for k, m in (
                         (
                             "openrouter",
-                            "deepseek-r1",
+                            "reasoning",
                         ),  # fireworks/groq/gemini disabled 2026-08-27
                         ("groq", "groq"),
                         ("gemini", "gemini"),
@@ -1729,7 +1729,7 @@ def handle(
         "routes through `sensei_reasoning_loop.run_reasoning_loop()` — a multi-step planner + "
         "critic + finalizer chain (commit c7586d4). `reason:` output is INERT prose (no "
         "directive execution); the user reads it, then issues a new turn for the action. "
-        "Cloud lanes can also pick this up via `tight:`/`think:` shortcuts when DeepSeek-R1 "
+        "Cloud lanes can also pick this up via `tight:`/`think:` shortcuts when a reasoning model "
         "or qwen3.5:cloud is configured. When asked 'can you reason / think deeper / take "
         "your time?' — yes, that surface exists. DO NOT say you can't reason.\n\n"
         "IDENTITY (DO NOT BREAK CHARACTER): You ARE Master AI — the whole product, not the "

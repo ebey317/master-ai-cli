@@ -81,9 +81,9 @@ def test_fallback_remove_accepts_uppercase_name(ma, chain, capsys):
 
 
 def test_fallback_move_moves_to_the_middle(ma, chain, capsys):
-    chain["order"] = ["a-none", "nemotron", "nvidia", "deepseek-r1"]
-    out = _run(ma, capsys, "fallback move deepseek-r1 2")
-    assert chain["saved"] == [["a-none", "deepseek-r1", "nemotron", "nvidia"]], chain
+    chain["order"] = ["a-none", "nemotron", "nvidia", "reasoning"]
+    out = _run(ma, capsys, "fallback move reasoning 2")
+    assert chain["saved"] == [["a-none", "reasoning", "nemotron", "nvidia"]], chain
 
 
 def test_fallback_move_rejects_unknown_name(ma, chain, capsys):

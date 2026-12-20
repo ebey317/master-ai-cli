@@ -213,7 +213,7 @@ class TestOrchestrateRouting(unittest.TestCase):
     def test_deep_prefix_uses_openrouter_key(self):
         d = master_ai.orchestrate([], "deep: reason this out")
         self.assertEqual(d["route"], "cloud_deep")
-        self.assertEqual(d["model"], "deepseek-r1")
+        self.assertEqual(d["model"], "reasoning")
         self.assertEqual(d["stripped_text"], "reason this out")
 
     def test_deep_prefix_without_openrouter_uses_qwen_cloud(self):
@@ -1767,3 +1767,64 @@ def test_version_flag_prints_it_and_exits_cleanly_without_starting_the_app():
         assert out.returncode == 0, out.stderr[-300:]
         assert out.stdout.strip() == "Master AI CLI 0.0.1"
         assert "Traceback" not in out.stderr
+
+
+# --- reasoning lane finds its models live (2026-12-20) ---
+# Lijah's rule: no hard-coded model names; the lane asks the provider's own
+# list for what can reason. Oracle: the lane must try exactly the models the
+# finder returns, in that order, and stop at the first real answer.
+def test_reasoning_lane_tries_the_found_models_in_order(monkeypatch):
+    import capability_models
+    import master_ai
+
+    tried = []
+    monkeypatch.setattr(master_ai, "_cloud_allowed", lambda name: True)
+    monkeypatch.setattr(
+        capability_models,
+        "find",
+        lambda cap, prov, **kw: (
+            ["zz/mind-a:free", "zz/mind-b:free", "zz/mind-c:free"]
+            if (cap, prov, kw.get("free_only")) == ("reasoning", "openrouter", True)
+            else []
+        ),
+    )
+
+    def fake_ask(messages, model, label, timeout=60):
+        tried.append(model)
+        return "the answer" if model == "zz/mind-b:free" else None
+
+    monkeypatch.setattr(master_ai, "_ask_openrouter", fake_ask)
+    assert (
+        master_ai.ask_cloud_reasoning([{"role": "user", "content": "q"}])
+        == "the answer"
+    )
+    assert tried == ["zz/mind-a:free", "zz/mind-b:free"]
+
+
+def test_reasoning_lane_with_nothing_found_uses_the_generic_free_chain(monkeypatch):
+    import capability_models
+    import master_ai
+
+    monkeypatch.setattr(master_ai, "_cloud_allowed", lambda name: True)
+    monkeypatch.setattr(capability_models, "find", lambda *a, **k: [])
+    monkeypatch.setattr(
+        master_ai, "ask_cloud_openrouter_generic", lambda msgs: "generic answer"
+    )
+    assert master_ai.ask_cloud_reasoning([{"role": "user", "content": "q"}]) == (
+        "generic answer"
+    )
+
+
+def test_the_reasoning_lane_is_a_real_pinnable_lane_and_deepseek_is_not_a_name():
+    import master_ai
+
+    assert master_ai._resolve_model_choice("model reasoning") == "reasoning"
+    assert master_ai._model_required_key("reasoning") == "openrouter"
+    assert master_ai._resolve_model_choice("deepseek") in ("", None) or (
+        master_ai._resolve_model_choice("deepseek") != "reasoning"
+    )
+    assert not any(
+        word in name.lower() or word in desc.lower()
+        for name, desc in master_ai.MODEL_MENU
+        for word in ("deepseek", "kimi", "qwen3", "397b", "550b", "120b")
+    )

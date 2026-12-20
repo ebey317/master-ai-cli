@@ -810,7 +810,7 @@ class DirectiveParserTests(unittest.TestCase):
 
         inject_ctx2, meta2 = master_ai.auto_inject_context(
             "deep: explain how the cloud_deep route in orchestration.py "
-            "now picks between deepseek-r1 and qwen3.5:cloud"
+            "now picks between reasoning and qwen3.5:cloud"
         )
         self.assertIn("orchestration.py @ cloud_deep", inject_ctx2)
         self.assertRegex(inject_ctx2, r'\b\d+:.*decision\["route"\] == "cloud_deep"')
@@ -1385,15 +1385,15 @@ class DirectiveParserTests(unittest.TestCase):
         self.assertNotIn(master_ai.MODELS["qwen3"], local_calls)
 
     def test_cloud_deep_deepseek_r1_unchanged(self):
-        # cloud_deep + deepseek-r1 must continue to route through
-        # ask_cloud(deepseek-r1) regardless of the qwen3.5:cloud fix.
+        # cloud_deep + reasoning must continue to route through
+        # ask_cloud(reasoning) regardless of the qwen3.5:cloud fix.
         restore = self._mock_handle_deps()
         captured = []
         try:
             master_ai.orchestrate = lambda history, user_text, image_path=None: {
                 "route": "cloud_deep",
-                "model": "deepseek-r1",
-                "reason": "deep -> DeepSeek-R1",
+                "model": "reasoning",
+                "reason": "deep -> reasoning model",
             }
             master_ai.detect_route = lambda text, has_image=False: (
                 "local",
@@ -1402,12 +1402,12 @@ class DirectiveParserTests(unittest.TestCase):
             )
             master_ai.load_keys = lambda: {"openrouter": "or_test_key"}
             master_ai.ask_local_stream = lambda *args, **kwargs: (_ for _ in ()).throw(
-                AssertionError("deepseek-r1 cloud_deep must NOT call ask_local_stream"),
+                AssertionError("reasoning cloud_deep must NOT call ask_local_stream"),
             )
 
             def _fake_cloud(messages, provider=None):
                 captured.append(provider)
-                return "deep answer via DeepSeek-R1."
+                return "deep answer via the reasoning lane."
 
             master_ai.ask_cloud = _fake_cloud
 
@@ -1416,8 +1416,8 @@ class DirectiveParserTests(unittest.TestCase):
         finally:
             restore()
 
-        self.assertEqual(result, "deep answer via DeepSeek-R1.")
-        self.assertEqual(captured, ["deepseek-r1"])
+        self.assertEqual(result, "deep answer via the reasoning lane.")
+        self.assertEqual(captured, ["reasoning"])
 
     def test_select_memory_context_new_topic_skips_tail(self):
         orig = master_ai.load_memory

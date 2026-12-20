@@ -265,3 +265,81 @@ def test_the_capabilities_command_refuses_an_unknown_name(monkeypatch, capsys):
     monkeypatch.setattr(cm, "find", lambda *a, **k: pytest.fail("must not search"))
     master_ai._handle_capabilities(["teleportation"])
     assert "unknown capability" in capsys.readouterr().out
+
+
+def _or_think(mid, params, created=1, ctx=1000, prompt="0", completion="0"):
+    row = _or(mid, ["text"], ["text"], prompt, completion, created, ctx)
+    row["supported_parameters"] = params
+    return row
+
+
+REASONERS = {
+    "data": [
+        _or_think(
+            "zz/thinker-small:free", ["reasoning", "tools"], created=90, ctx=8000
+        ),
+        _or_think("zz/thinker-big:free", ["reasoning"], created=10, ctx=200000),
+        _or_think(
+            "zz/thinker-paid", ["reasoning"], created=50, ctx=300000, prompt="0.1"
+        ),
+        _or_think(
+            "zz/plain-talker:free", ["tools", "max_tokens"], created=99, ctx=999999
+        ),
+        _or_think("zz/no-params:free", None, created=95, ctx=999999),
+    ]
+}
+
+
+def test_reasoning_means_the_provider_lists_the_reasoning_parameter_biggest_window_first(
+    cache,
+):
+    got = cm.find(
+        "reasoning",
+        "openrouter",
+        fetch=fake_fetch({"openrouter.ai": REASONERS}),
+        now=NOW,
+        cache_path=cache,
+    )
+    # Models that do not list "reasoning" never appear, whatever their size;
+    # of the rest the largest context window comes first.
+    assert got == ["zz/thinker-paid", "zz/thinker-big:free", "zz/thinker-small:free"]
+
+
+def test_reasoning_free_only_drops_priced_models(cache):
+    got = cm.find(
+        "reasoning",
+        "openrouter",
+        free_only=True,
+        fetch=fake_fetch({"openrouter.ai": REASONERS}),
+        now=NOW,
+        cache_path=cache,
+    )
+    assert got == ["zz/thinker-big:free", "zz/thinker-small:free"]
+
+
+def test_ollama_reasoning_comes_from_the_thinking_capability(cache):
+    def show(data):
+        name = json.loads(data)["model"]
+        return {
+            "capabilities": ["completion", "thinking"]
+            if name == "zz-mind:cloud"
+            else ["completion", "vision"]
+        }
+
+    fetch = fake_fetch(
+        {
+            "/api/tags": {
+                "models": [{"name": "zz-mind:cloud"}, {"name": "zz-eyes:latest"}]
+            },
+            "/api/show": show,
+        }
+    )
+    got = cm.find(
+        "reasoning",
+        "ollama",
+        base_url="http://x:1",
+        fetch=fetch,
+        now=NOW,
+        cache_path=cache,
+    )
+    assert got == ["zz-mind:cloud"]

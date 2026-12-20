@@ -38,6 +38,8 @@ MAX_OLLAMA_PROBES = 60
 
 # capability -> (which side of a model, the modality that means it can do it)
 CAPABILITIES = {
+    # ("param", x) = the provider lists x among a model's supported parameters
+    "reasoning": ("param", "reasoning"),
     "vision": ("input", "image"),
     "image-generation": ("output", "image"),
     # Providers only say "audio", so speech and music cannot be told apart.
@@ -45,7 +47,7 @@ CAPABILITIES = {
     "audio-input": ("input", "audio"),
     "video-generation": ("output", "video"),
 }
-_OLLAMA_CAP = {"vision": "vision"}
+_OLLAMA_CAP = {"vision": "vision", "reasoning": "thinking"}
 _GEMINI_NOT_CHAT = re.compile(
     r"embed|tts|image|live|aqa|robot|computer|audio|imagen|veo", re.I
 )
@@ -86,7 +88,12 @@ def _openrouter(cap: str, free_only: bool, fetch: Fetch, now: float) -> list | N
     keep = []
     for m in rows:
         arch = m.get("architecture") or {}
-        if modality not in (arch.get(f"{side}_modalities") or []):
+        have = (
+            m.get("supported_parameters")
+            if side == "param"
+            else arch.get(f"{side}_modalities")
+        )
+        if modality not in (have or []):
             continue
         if cap == "vision" and "text" not in (arch.get("output_modalities") or []):
             continue
@@ -100,10 +107,19 @@ def _openrouter(cap: str, free_only: bool, fetch: Fetch, now: float) -> list | N
         ):
             continue
         keep.append(m)
-    keep.sort(
-        key=lambda m: (m.get("created") or 0, m.get("context_length") or 0),
-        reverse=True,
-    )
+    # Nothing in the list says which reasoning model is strongest; a bigger
+    # context window is the closest honest signal, then the newest.
+    if cap == "reasoning":
+
+        def rank(m: dict) -> tuple:
+            return (m.get("context_length") or 0, m.get("created") or 0)
+
+    else:
+
+        def rank(m: dict) -> tuple:
+            return (m.get("created") or 0, m.get("context_length") or 0)
+
+    keep.sort(key=rank, reverse=True)
     return [m["id"] for m in keep if m.get("id")]
 
 
