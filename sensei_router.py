@@ -9,6 +9,8 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
+from sensei_tables import GROQ_DEFAULT_MODEL
+
 KEYS_FILE = Path.home() / ".master_ai_keys"
 LOG_FILE = Path.home() / "scripts/master.log"
 
@@ -33,10 +35,10 @@ def ask_cloud_groq(messages):
     key = _keys().get("groq")
     if not key:
         return None
-    _log("CLOUD [groq/llama-3.3-70b]")
+    _log(f"CLOUD [groq/{GROQ_DEFAULT_MODEL}]")
     messages = messages[-3:]  # last 3 turns — cap context window
     payload = {
-        "model": "llama-3.3-70b-versatile",
+        "model": GROQ_DEFAULT_MODEL,
         "messages": messages,
         "max_tokens": 1024,
         "stream": False,

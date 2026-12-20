@@ -391,6 +391,7 @@ from sensei_tables import (  # noqa: F401
     DRIFT_REMINDER_CHARS,
     FREE_SUFFIX,
     GLOBAL_HISTORY,
+    GROQ_DEFAULT_MODEL,
     KEYS_FILE,
     LAST_MODEL,
     LAST_ROUTE,
@@ -6144,6 +6145,18 @@ def _trim_groq_messages(messages: Any, max_chars: Any = _GROQ_MAX_INPUT_CHARS) -
     return out
 
 
+def _groq_error_detail(e: Any) -> str:
+    """The server's own reason for an HTTP error (e.g. 'The model X does not exist'),
+    so a retired model reads as that in the log instead of a bare 'HTTP 404'.
+    Never raises; the request (and its key) is not part of the response body."""
+    try:
+        raw = e.read(2000).decode("utf-8", "replace")
+        msg = (json.loads(raw).get("error") or {}).get("message") or ""
+        return str(msg)[:160]
+    except Exception:
+        return ""
+
+
 def ask_cloud_groq(messages: Any) -> Any:
     if not _cloud_allowed("groq"):
         return None
@@ -6152,9 +6165,9 @@ def ask_cloud_groq(messages: Any) -> Any:
         return None
     messages = _inject_identity(messages)
     messages = _trim_groq_messages(messages, _GROQ_MAX_INPUT_CHARS)
-    log("CLOUD [groq/llama-3.3-70b]")
+    log(f"CLOUD [groq/{GROQ_DEFAULT_MODEL}]")
     payload = {
-        "model": "llama-3.3-70b-versatile",
+        "model": GROQ_DEFAULT_MODEL,
         "messages": messages,
         "max_tokens": 8192,
         "stream": False,
@@ -6186,7 +6199,7 @@ def ask_cloud_groq(messages: Any) -> Any:
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
             content, _ = _extract_cloud_reply(
-                json.loads(resp.read()), model="llama-3.3-70b-versatile"
+                json.loads(resp.read()), model=GROQ_DEFAULT_MODEL
             )
             return content
     except urllib.error.HTTPError as e:
@@ -6197,6 +6210,10 @@ def ask_cloud_groq(messages: Any) -> Any:
             429: "RATE LIMIT hit",
             402: "OUT OF CREDITS",
         }.get(code, f"HTTP {code}")
+        if code not in (401, 402, 403, 429):
+            _why = _groq_error_detail(e)
+            if _why:
+                label = f"{label}: {_why}"
         log(f"GROQ_ERROR: {label}")
         if code == 429:
             _cloud_trip("groq", "rate limit", 30)
@@ -6249,6 +6266,10 @@ def _ask_groq(messages: Any, model: Any, label: Any, timeout: int = 60) -> Any:
             429: "RATE LIMIT hit",
             402: "OUT OF CREDITS",
         }.get(code, f"HTTP {code}")
+        if code not in (401, 402, 403, 429):
+            _why = _groq_error_detail(e)
+            if _why:
+                diag = f"{diag}: {_why}"
         log(f"GROQ_ERROR [{label}]: {diag}")
         if code == 429:
             _cloud_trip(provider_key, "rate limit", 30)

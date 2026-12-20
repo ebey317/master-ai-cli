@@ -369,7 +369,7 @@ def _model_choices(keys: dict) -> list[tuple[str, str]]:
         )
     if keys.get("groq"):
         choices.append(
-            ("groq::llama-3.3-70b-versatile", "CLOUD  · Groq free · Llama 3.3 70B")
+            ("groq::openai/gpt-oss-120b", "CLOUD  · Groq free · GPT-OSS 120B")
         )
     if keys.get("nvidia"):
         choices.append(("nvidia", "CLOUD  · NVIDIA NIM · Nemotron 3 Super 120B"))

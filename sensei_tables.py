@@ -195,6 +195,7 @@ __all__ = [
     "_GREETINGS",
     "_GROQ_MAX_INPUT_CHARS",
     "_GROQ_MODELS_CACHE",
+    "GROQ_DEFAULT_MODEL",
     "_HELP_HIDDEN_FILE",
     "_IMAGE_PATH_RE",
     "_INSTRUCTION_VERB_BLACKLIST",
@@ -1970,6 +1971,9 @@ _POOLSIDE_MODELS_CACHE = Path.home() / ".master_ai_poolside_models_cache.json"
 _QWEN_MODELS_CACHE = Path.home() / ".master_ai_qwen_models_cache.json"
 
 _GROQ_MODELS_CACHE = Path.home() / ".master_ai_groq_models_cache.json"
+# The Groq model the default lane asks for. llama-3.3-70b-versatile was retired by Groq
+# (HTTP 404 on every call, 2026-12); gpt-oss-120b answered a live test on 2026-12-20.
+GROQ_DEFAULT_MODEL = "openai/gpt-oss-120b"
 
 _OLLAMA_CLOUD_MODELS_CACHE = Path.home() / ".master_ai_ollama_cloud_models_cache.json"
 

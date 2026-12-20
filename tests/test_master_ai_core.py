@@ -1670,3 +1670,58 @@ class TestMetaCatalogReviewRound3(unittest.TestCase):
 
         general = [c[0] for c in command_registry.COMMANDS if c[3] == "general"]
         self.assertEqual(general, sorted(general, key=str.lower))
+
+
+# --- Groq default lane: must ask for a model Groq serves, and say why a call failed ---
+# Oracle: ids from GET api.groq.com/openai/v1/models on 2026-12-20 (external contract).
+_GROQ_SERVES_2026_12_20 = {
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+    "openai/gpt-oss-safeguard-20b",
+    "qwen/qwen3.8-27b",
+}
+
+
+def test_default_groq_lane_requests_a_model_groq_serves(monkeypatch):
+    import io
+
+    seen = {}
+
+    class _R(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=0):
+        seen["body"] = json.loads(req.data)
+        return _R(json.dumps({"choices": [{"message": {"content": "hi"}}]}).encode())
+
+    monkeypatch.setitem(master_ai.KEYS, "groq", "sk-secret-test")
+    monkeypatch.setattr(master_ai, "_cloud_allowed", lambda *_a, **_k: True)
+    monkeypatch.setattr(master_ai.urllib.request, "urlopen", fake_urlopen)
+    assert master_ai.ask_cloud_groq([{"role": "user", "content": "x"}]) == "hi"
+    assert seen["body"]["model"] in _GROQ_SERVES_2026_12_20
+
+
+def test_a_groq_404_logs_the_servers_reason_and_never_the_key(monkeypatch):
+    import io
+    import urllib.error
+
+    body = b'{"error":{"message":"The model `retired-model` does not exist","type":"invalid_request_error"}}'
+
+    def fake_urlopen(req, timeout=0):
+        raise urllib.error.HTTPError(
+            req.full_url, 404, "Not Found", {}, io.BytesIO(body)
+        )
+
+    logged = []
+    monkeypatch.setitem(master_ai.KEYS, "groq", "sk-secret-test")
+    monkeypatch.setattr(master_ai, "_cloud_allowed", lambda *_a, **_k: True)
+    monkeypatch.setattr(master_ai.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(master_ai, "log", lambda m: logged.append(str(m)))
+    assert master_ai.ask_cloud_groq([{"role": "user", "content": "x"}]) is None
+    text = "\n".join(logged)
+    assert "does not exist" in text and "HTTP 404" in text
+    assert "sk-secret-test" not in text
