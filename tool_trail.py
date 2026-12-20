@@ -70,6 +70,36 @@ def _fit(text: str, room: int) -> str:
     return text if len(text) <= room else text[: max(room - 1, 1)] + "…"
 
 
+# 2026-12-19 (Lijah): every tool had the same generic "●". Each now has its
+# own icon; change one here and every call of that tool follows. All are
+# plain wide emoji (no U+FE0F selector) so every terminal lines them up.
+ICONS = {
+    "run": "⚡",
+    "terminal": "⚡",
+    "search": "🌐",
+    "page": "🌍",
+    "browser": "🧭",
+    "read": "📜",
+    "edit": "📝",
+    "create": "✨",
+    "task": "📌",
+    "done": "✅",
+}
+
+
+def icon_for(verb: str) -> str:
+    return ICONS.get((verb or "").strip().lower(), "●")
+
+
+def search_titles(results: str) -> list[str]:
+    """The numbered result titles from web_search() text ("1. Title")."""
+    return [
+        ln.strip()
+        for ln in str(results or "").splitlines()
+        if re.match(r"\s*\d+\.\s", ln)
+    ]
+
+
 def start(verb: str, target: str, width: int | None = None, colorize=None) -> str:
     """Header printed the moment the call begins. `colorize` (e.g. the shell
     syntax colouring) runs after the target is cut to fit, so colour codes
@@ -79,7 +109,7 @@ def start(verb: str, target: str, width: int | None = None, colorize=None) -> st
     if colorize:
         shown = colorize(shown)
     return "\n" + glyphs.tag(
-        "●", f"{VERB}{glyphs.label(verb)}{RESET}{shown}", colour=TOOL
+        icon_for(verb), f"{VERB}{glyphs.label(verb)}{RESET}{shown}", colour=TOOL
     )
 
 
@@ -91,6 +121,7 @@ def finish(
     seconds: float,
     note: str = "",
     width: int | None = None,
+    count_lines: bool = True,
 ) -> str:
     """Collapsed output on rails + the result line."""
     w = _width(width)
@@ -128,7 +159,7 @@ def finish(
     elif exit_code is not None:
         bits.append(f"exit {exit_code}")
     bits.append(fmt_seconds(seconds))
-    if rows:
+    if rows and count_lines:
         bits.append(f"{len(rows)} line{'s' if len(rows) != 1 else ''}")
     result = _fit(" · ".join(bits), rail_room - 2)
     out.append(f"{RAIL}{FAINT}└─{RESET} {colour}{mark}{RESET} {MUTED}{result}{RESET}")

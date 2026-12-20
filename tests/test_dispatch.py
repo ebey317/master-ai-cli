@@ -36,9 +36,10 @@ def run(tmp_path, monkeypatch, capsys):
 def test_search_shows_one_clean_step_with_its_result(run):
     out, _, _ = run("SEARCH: best self-improving agent harness")
     assert "[thinking: SEARCH" not in out
-    step = next(ln for ln in out.splitlines() if "Search" in ln)
-    assert "🌐" in step and "best self-improving agent harness" in step
-    assert "⎿  3 results" in out
+    step = next(ln for ln in out.splitlines() if "🌐" in ln)
+    assert "search" in step and "best self-improving agent harness" in step
+    assert "1. one for best self-improving agent harness" in out  # titles on rails
+    assert "3 results" in out.splitlines()[-1] or "3 results" in out
 
 
 def test_tool_lines_are_never_drawn_as_the_answer(run):

@@ -9,7 +9,36 @@ def plain(s):
 
 def test_header_has_marker_verb_and_target():
     h = plain(tt.start("run", "git status"))
-    assert "●" in h and "run" in h and "git status" in h
+    assert "⚡" in h and "run" in h and "git status" in h
+
+
+def test_each_tool_has_its_own_icon_and_unknown_tools_keep_the_dot():
+    # 2026-12-19 (Lijah): one generic marker for every tool looked like a template
+    assert "🌐" in plain(tt.start("search", "agent harness"))
+    assert "📜" in plain(tt.start("read", "plan.md"))
+    assert "●" in plain(tt.start("weird", "x"))
+    # every icon draws two columns wide, so the names line up
+    import glyphs
+
+    assert all(glyphs.cols(i) == 2 for i in tt.ICONS.values())
+
+
+def test_search_titles_and_a_result_line_without_a_line_count():
+    titles = tt.search_titles("[Search]\n1. One\n   https://a\n2. Two\n3. Three")
+    assert titles == ["1. One", "2. Two", "3. Three"]
+    block = plain(
+        tt.finish(
+            "search",
+            "\n".join(titles),
+            ok=True,
+            exit_code=None,
+            seconds=0.5,
+            note="3 results",
+            count_lines=False,
+        )
+    )
+    assert "1. One" in block and "3 results" in block.splitlines()[-1]
+    assert "lines" not in block.splitlines()[-1]
 
 
 def test_success_block_shows_few_lines_then_a_check_result_with_timing():

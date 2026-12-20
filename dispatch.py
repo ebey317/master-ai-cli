@@ -40,6 +40,7 @@ from typing import Any
 
 import glyphs
 import todo_view
+import tool_trail
 from directive_xml_noise import strip_arg_xml_noise as _strip_arg_xml_noise
 from sensei_tables import (
     _ARG_XML_TAG_RE,
@@ -3179,11 +3180,27 @@ def process_reply(
     # so this always has something to feed back, never a chain-abort.
     for query in search_queries:
         _ma()._audit("SEARCH", query)
-        print("\n" + glyphs.tool_step("SEARCH", query), flush=True)
+        print(tool_trail.start("search", query), flush=True)
+        _t0 = time.monotonic()
         results = _ma().web_search(query)
-        _failed = str(results or "").lower().startswith("search unavailable")
+        _text = str(results or "").strip()
+        _failed = not _text or _text.lower().startswith("search unavailable")
+        _titles = tool_trail.search_titles(_text)
+        _n = len(_titles)
+        if _failed:
+            _note = _text.splitlines()[0][:80] if _text else "no results"
+        else:
+            _note = f"{_n} result{'s' if _n != 1 else ''}"
         print(
-            glyphs.tool_result(glyphs.search_summary(results), ok=not _failed),
+            tool_trail.finish(
+                "search",
+                "\n".join(_titles),
+                ok=not _failed,
+                exit_code=None,
+                seconds=time.monotonic() - _t0,
+                note=_note,
+                count_lines=False,
+            ),
             flush=True,
         )
         if continue_after_tools:
