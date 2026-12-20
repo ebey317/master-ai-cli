@@ -55,3 +55,14 @@ def test_tool_lines_are_never_drawn_as_the_answer(run):
 def test_prose_that_mentions_a_search_still_shows(run):
     _, drawn, _ = run("I did a quick search: nothing new came up.")
     assert drawn == ["I did a quick search: nothing new came up."]
+
+
+def test_a_run_prints_its_command_once(run, monkeypatch):
+    """2026-12-19 (Lijah, on screen): every command showed twice, as
+    "⚡ auto-flow <cmd>" and then the "⚡ run <cmd>" card."""
+    monkeypatch.setitem(master_ai.__dict__, "MODE", "auto")
+    out, _, _ = run("RUN: echo onecard_marker_7")
+    shown = [ln for ln in out.splitlines() if "echo onecard_marker_7" in ln]
+    assert len(shown) == 1, out
+    assert "⚡" in shown[0] and "run" in shown[0]
+    assert "onecard_marker_7" in out.split(shown[0], 1)[1]  # its output is on the card

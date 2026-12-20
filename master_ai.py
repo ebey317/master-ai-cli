@@ -17395,11 +17395,7 @@ def confirm_browser_action(kind: Any, target: Any, value: Any) -> Any:
         )
         return None
     if globals().get("MODE", "plan") == "auto":
-        print(
-            glyphs.tag(
-                "⚡", f"{C}{glyphs.label('auto-flow')}{X}{Y}{label}{X}", colour=C
-            )
-        )
+        print(tool_trail.start("browser", label))  # 🧭, like every tool card
         _audit("BROWSER-AUTO", label)
         return _dispatch_browser_action(kind, target, value)
     print(f"\n{D}╔══════════════════════════════════════════════════════╗{X}")
@@ -17640,9 +17636,8 @@ def confirm_run(cmd: str, *, _externally_approved: bool = False) -> Any:
         return run_command(cmd)
 
     if is_approved(cmd, cwd=os.getcwd()):
-        print(
-            glyphs.tag("⚡", f"{C}{glyphs.label('approved')}{X}{Y}{cmd}{X}", colour=C)
-        )
+        # 2026-12-19 (Lijah): this line printed the command a second time,
+        # right above run_command()'s own ⚡ run card. The card is the one line.
         _audit("RUN", cmd)
         if _fire_hook_or_block("pre_run", cmd):
             _record_blocked_action(
@@ -17662,9 +17657,8 @@ def confirm_run(cmd: str, *, _externally_approved: bool = False) -> Any:
     # user would want to catch before they fire. Sudo already handed
     # off above; blocked already refused above.
     if globals().get("MODE", "plan") == "auto" and not _is_destructive(cmd):
-        print(
-            glyphs.tag("⚡", f"{C}{glyphs.label('auto-flow')}{X}{Y}{cmd}{X}", colour=C)
-        )
+        # 2026-12-19 (Lijah): this line printed the command a second time,
+        # right above run_command()'s own ⚡ run card. The card is the one line.
         _audit("RUN-AUTO", cmd)
         if _fire_hook_or_block("pre_run", cmd):
             _record_blocked_action(
