@@ -6659,6 +6659,20 @@ def _reasoning_effort_param(request: str | None = None) -> str:
     return lvl if lvl in ("low", "medium", "high") else ""
 
 
+def _reasoning_openrouter_param(request: str | None = None) -> dict | None:
+    """The `reasoning` object OpenRouter's chat API takes (documented:
+    effort none|minimal|low|medium|high|xhigh|max, or enabled:false).
+    off -> enabled:false, max -> effort:max, low/medium/high and auto
+    (resolved per request) -> that effort. None means "send nothing"."""
+    lvl = _reasoning_level()
+    if lvl == "off":
+        return {"enabled": False}
+    if lvl == "max":
+        return {"effort": "max"}
+    eff = _reasoning_effort_param(request)
+    return {"effort": eff} if eff else None
+
+
 def _reasoning_think_value() -> bool:
     """Binary thinking lanes (qwen enable_thinking, local think): off → False,
     everything else → True (auto keeps the model's default-on behavior)."""
@@ -7609,7 +7623,13 @@ def ask_cloud_vision(messages: Any, image_path: Any, timeout: int = 90) -> Any:
     return _ollama_vision(messages, raw) or _gemini_vision(messages, raw, mime)
 
 
-def _ask_openrouter(messages: Any, model: Any, label: Any, timeout: int = 60) -> Any:
+def _ask_openrouter(
+    messages: Any,
+    model: Any,
+    label: Any,
+    timeout: int = 60,
+    _with_reasoning: bool = True,
+) -> Any:
     """Generic OpenRouter caller with token tracking.
 
     2026-08-27: HARD free-only gate. Operator: "we're using only the slash
@@ -7642,9 +7662,18 @@ def _ask_openrouter(messages: Any, model: Any, label: Any, timeout: int = 60) ->
             f"openrouter/{label}: no OPENROUTER_API_KEY found"
         )
         return None
+    _orig_messages = messages
     messages = _inject_identity(messages)
     log(f"CLOUD [openrouter/{label}]")
-    payload = {"model": model, "messages": messages}
+    payload: dict[str, Any] = {"model": model, "messages": messages}
+    # /reasoning knob: OpenRouter lanes used to ignore it entirely.
+    _rp = (
+        _reasoning_openrouter_param(_last_user_text_from_messages(messages))
+        if _with_reasoning
+        else None
+    )
+    if _rp:
+        payload["reasoning"] = _rp
     data = json.dumps(payload).encode()
     req = urllib.request.Request(
         "https://openrouter.ai/api/v1/chat/completions",
@@ -7682,6 +7711,13 @@ def _ask_openrouter(messages: Any, model: Any, label: Any, timeout: int = 60) ->
         return result["choices"][0]["message"]["content"]
     except urllib.error.HTTPError as e:
         code = e.code
+        if code == 400 and _rp:
+            # Some models reject a reasoning setting they do not support
+            # (or cannot turn off). Try once more without it.
+            log(f"OPENROUTER [{label}]: HTTP 400 with reasoning, retrying without")
+            return _ask_openrouter(
+                _orig_messages, model, label, timeout, _with_reasoning=False
+            )
         diag = {
             401: "AUTH FAIL — check API key",
             403: "AUTH FAIL — check API key",

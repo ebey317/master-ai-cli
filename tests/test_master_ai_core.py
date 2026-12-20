@@ -1828,3 +1828,58 @@ def test_the_reasoning_lane_is_a_real_pinnable_lane_and_deepseek_is_not_a_name()
         for name, desc in master_ai.MODEL_MENU
         for word in ("deepseek", "kimi", "qwen3", "397b", "550b", "120b")
     )
+
+
+# --- /reasoning level reaches OpenRouter lanes (2026-12-20) ---
+# Oracle: OpenRouter's documented chat request shape -- a `reasoning` object
+# with effort (none|minimal|low|medium|high|xhigh|max) or enabled:false.
+# Before this, the OpenRouter caller never sent anything, so the /reasoning
+# switch did nothing on every OpenRouter lane.
+def _or_setup(monkeypatch, level, seen, fail_first_with_400=False):
+    import json as _json
+    import urllib.error
+
+    import master_ai
+
+    monkeypatch.setattr(master_ai, "_reasoning_level", lambda force=False: level)
+    monkeypatch.setattr(master_ai, "_cloud_allowed", lambda name: True)
+    monkeypatch.setitem(master_ai.KEYS, "openrouter", "test-key-not-real")
+
+    def fake_json(req, timeout):
+        body = _json.loads(req.data)
+        seen.append(body)
+        if fail_first_with_400 and len(seen) == 1:
+            raise urllib.error.HTTPError(req.full_url, 400, "bad", {}, None)  # type: ignore[arg-type]
+        return {"choices": [{"message": {"content": "ok-answer"}}]}
+
+    monkeypatch.setattr(master_ai, "_chat_completion_json", fake_json)
+    return master_ai
+
+
+def _ask(master_ai):
+    return master_ai._ask_openrouter(
+        [{"role": "user", "content": "hello"}], "zz/thinker:free", "thinker"
+    )
+
+
+def test_openrouter_sends_the_chosen_reasoning_effort(monkeypatch):
+    for level, want in (
+        ("low", {"effort": "low"}),
+        ("medium", {"effort": "medium"}),
+        ("high", {"effort": "high"}),
+        ("max", {"effort": "max"}),
+        ("off", {"enabled": False}),
+    ):
+        seen: list = []
+        ma = _or_setup(monkeypatch, level, seen)
+        assert _ask(ma) == "ok-answer"
+        assert seen[0]["reasoning"] == want, (level, seen[0])
+
+
+def test_openrouter_a_400_with_reasoning_is_retried_once_without_it(monkeypatch):
+    seen: list = []
+    ma = _or_setup(monkeypatch, "high", seen, fail_first_with_400=True)
+    assert _ask(ma) == "ok-answer"
+    assert len(seen) == 2
+    assert "reasoning" in seen[0]
+    assert "reasoning" not in seen[1]
