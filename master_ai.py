@@ -6212,7 +6212,13 @@ def ask_cloud_groq(messages: Any) -> Any:
         return None
 
 
-def _ask_groq(messages: Any, model: Any, label: Any, timeout: int = 60) -> Any:
+def _ask_groq(
+    messages: Any,
+    model: Any,
+    label: Any,
+    timeout: int = 60,
+    _with_reasoning: bool = True,
+) -> Any:
     """Generic Groq caller — takes an explicit model id so the live picker
     (any of Groq's models, not just the hardcoded llama-3.3-70b default
     lane in ask_cloud_groq) can dispatch through this instead."""
@@ -6222,6 +6228,7 @@ def _ask_groq(messages: Any, model: Any, label: Any, timeout: int = 60) -> Any:
     key = KEYS.get("groq")
     if not key:
         return None
+    _orig_messages = messages
     messages = _inject_identity(messages)
     messages = _trim_groq_messages(messages, _GROQ_MAX_INPUT_CHARS)
     log(f"CLOUD [groq/{label}]")
@@ -6231,6 +6238,10 @@ def _ask_groq(messages: Any, model: Any, label: Any, timeout: int = 60) -> Any:
         "max_tokens": 8192,
         "stream": False,
     }
+    if _with_reasoning:
+        _eff = _reasoning_groq_effort_param(_last_user_text_from_messages(messages))
+        if _eff:
+            payload["reasoning_effort"] = _eff
     data = json.dumps(payload).encode()
     req = urllib.request.Request(
         "https://api.groq.com/openai/v1/chat/completions",
@@ -6247,6 +6258,11 @@ def _ask_groq(messages: Any, model: Any, label: Any, timeout: int = 60) -> Any:
             return content
     except urllib.error.HTTPError as e:
         code = e.code
+        if code == 400 and payload.get("reasoning_effort"):
+            log(f"GROQ [{label}]: HTTP 400 with reasoning, retrying without")
+            return _ask_groq(
+                _orig_messages, model, label, timeout, _with_reasoning=False
+            )
         diag = {
             401: "AUTH FAIL — check API key",
             403: "AUTH FAIL — check API key",
@@ -6268,7 +6284,13 @@ def _ask_groq(messages: Any, model: Any, label: Any, timeout: int = 60) -> Any:
         return None
 
 
-def _ask_nvidia(messages: Any, model: Any, label: Any, timeout: int = 90) -> Any:
+def _ask_nvidia(
+    messages: Any,
+    model: Any,
+    label: Any,
+    timeout: int = 90,
+    _with_reasoning: bool = True,
+) -> Any:
     """Generic NVIDIA NIM caller — takes an explicit model id so the live
     picker (any of NVIDIA's 100+ models, not just the one default lane)
     can dispatch through this instead of a hardcoded model string.
@@ -6295,6 +6317,7 @@ def _ask_nvidia(messages: Any, model: Any, label: Any, timeout: int = 90) -> Any
     if not keys:
         globals()["_LAST_CLOUD_ERROR"] = f"nvidia/{label}: no NVIDIA_API_KEY found"
         return None
+    _orig_messages = messages
     messages = _inject_identity(messages)
     payload = {
         "model": model,
@@ -6302,6 +6325,13 @@ def _ask_nvidia(messages: Any, model: Any, label: Any, timeout: int = 90) -> Any
         "max_tokens": 8192,
         "stream": False,
     }
+    # NVIDIA NIM documents top-level reasoning_effort (none/low/high/xhigh/max;
+    # some models accept medium too): docs.nvidia.com/nim model-specific
+    # deployment considerations. Unsupported values 400 and retry without.
+    if _with_reasoning:
+        _eff = _reasoning_effort_param(_last_user_text_from_messages(messages))
+        if _eff:
+            payload["reasoning_effort"] = _eff
     data = json.dumps(payload).encode()
     for key in keys:
         log(f"CLOUD [nvidia/{label}]")
@@ -6320,6 +6350,11 @@ def _ask_nvidia(messages: Any, model: Any, label: Any, timeout: int = 90) -> Any
             return content
         except urllib.error.HTTPError as e:
             code = e.code
+            if code == 400 and payload.get("reasoning_effort"):
+                log(f"NVIDIA [{label}]: HTTP 400 with reasoning, retrying without")
+                return _ask_nvidia(
+                    _orig_messages, model, label, timeout, _with_reasoning=False
+                )
             diag = {
                 401: "AUTH FAIL — check API key",
                 403: "AUTH FAIL — check API key",
@@ -6367,7 +6402,13 @@ def _ask_nvidia(messages: Any, model: Any, label: Any, timeout: int = 90) -> Any
     return None
 
 
-def _ask_qwen(messages: Any, model: Any, label: Any, timeout: int = 90) -> Any:
+def _ask_qwen(
+    messages: Any,
+    model: Any,
+    label: Any,
+    timeout: int = 90,
+    _with_reasoning: bool = True,
+) -> Any:
     """QwenCloud Token Plan direct caller — mirrors _ask_nvidia's shape.
     Only QWEN_TOKENPLAN_API_KEY (the 'sp' key) is ever used here; the 'ws'
     key is tracked in KEYS for visibility but confirmed dead (401) as of
@@ -6379,16 +6420,18 @@ def _ask_qwen(messages: Any, model: Any, label: Any, timeout: int = 90) -> Any:
     key = KEYS.get("qwen")
     if not key:
         return None
+    _orig_messages = messages
     messages = _inject_identity(messages)
     payload = {
         "model": model,
         "messages": messages,
         "max_tokens": 8192,
         "stream": False,
+    }
+    if _with_reasoning:
         # /reasoning knob (2026-10-22): QwenCloud toggle is binary —
         # off disables thinking entirely, every other level keeps it on.
-        "chat_template_kwargs": {"enable_thinking": _reasoning_think_value()},
-    }
+        payload["chat_template_kwargs"] = {"enable_thinking": _reasoning_think_value()}
     data = json.dumps(payload).encode()
     log(f"CLOUD [qwen/{label}]")
     req = urllib.request.Request(
@@ -6406,6 +6449,11 @@ def _ask_qwen(messages: Any, model: Any, label: Any, timeout: int = 90) -> Any:
             return content
     except urllib.error.HTTPError as e:
         code = e.code
+        if code == 400 and payload.get("chat_template_kwargs"):
+            log(f"QWEN [{label}]: HTTP 400 with thinking, retrying without")
+            return _ask_qwen(
+                _orig_messages, model, label, timeout, _with_reasoning=False
+            )
         diag = {
             401: "AUTH FAIL — check API key",
             403: "AUTH FAIL — check API key",
@@ -6652,10 +6700,27 @@ def _reasoning_status_label() -> str:
 
 def _reasoning_effort_param(request: str | None = None) -> str:
     """Value for lanes that accept `reasoning_effort` (opencode Go/Zen,
-    ollama-cloud) — empty string means "send nothing", for off/max/auto.
-    Auto resolves to low/medium/high per request; the model is not sent a
-    max/off value because those lanes do not accept it."""
+    ollama-cloud, NVIDIA, Cerebras). off -> none, max -> max; low/medium/
+    high pass through; auto resolves per request. Ollama documents `none`
+    to disable thinking and `max` as its highest level, and OpenCode
+    advertises the same OpenAI-style effort names for its models."""
     lvl = _resolve_reasoning_level(request)
+    if lvl == "off":
+        return "none"
+    if lvl == "max":
+        return "max"
+    return lvl if lvl in ("low", "medium", "high") else ""
+
+
+def _reasoning_groq_effort_param(request: str | None = None) -> str:
+    """Groq's documented reasoning_effort values are none/low/medium/high,
+    with xhigh as the highest level where offered (console.groq.com/docs/reasoning).
+    Map max to xhigh; models that reject it hit the 400 retry path."""
+    lvl = _resolve_reasoning_level(request)
+    if lvl == "off":
+        return "none"
+    if lvl == "max":
+        return "xhigh"
     return lvl if lvl in ("low", "medium", "high") else ""
 
 
@@ -6793,7 +6858,13 @@ def _pin_model_clear_permanent(model: Any, reason: Any = "") -> None:
         log(f"PIN_CLEAR_ERROR: {e}")
 
 
-def _ask_opencode_zen(messages: Any, model: Any, label: Any, timeout: int = 60) -> Any:
+def _ask_opencode_zen(
+    messages: Any,
+    model: Any,
+    label: Any,
+    timeout: int = 60,
+    _with_reasoning: bool = True,
+) -> Any:
     """Generic OpenCode Zen relay caller — keyless, takes an explicit model id
     so the plan-debate fallback can reach mimo-v2.5-free (a clean
     instruction-follower) instead of only the hardcoded laguna-s-2.1-free.
@@ -6809,11 +6880,12 @@ def _ask_opencode_zen(messages: Any, model: Any, label: Any, timeout: int = 60) 
         "max_tokens": 8192,
         "stream": False,
     }
-    # /reasoning knob (2026-10-22): relay accepts reasoning_effort
-    # low|medium|high; off/max/auto send nothing.
-    _eff = _reasoning_effort_param(_last_user_text_from_messages(messages))
-    if _eff:
-        payload["reasoning_effort"] = _eff
+    # /reasoning knob (2026-10-22): relay accepts reasoning_effort; off is
+    # "none" and max is "max" (opencode.ai/v2/docs/console/api/inference).
+    if _with_reasoning:
+        _eff = _reasoning_effort_param(_last_user_text_from_messages(messages))
+        if _eff:
+            payload["reasoning_effort"] = _eff
     data = json.dumps(payload).encode()
     req = urllib.request.Request(
         "https://opencode.ai/zen/v1/chat/completions",
@@ -6849,6 +6921,11 @@ def _ask_opencode_zen(messages: Any, model: Any, label: Any, timeout: int = 60) 
         _record_real_ctx_tokens(model, (result.get("usage") or {}).get("total_tokens"))
         return content
     except urllib.error.HTTPError as e:
+        if e.code == 400 and payload.get("reasoning_effort"):
+            log(f"OPENCODE_FREE [{label}]: HTTP 400 with reasoning, retrying without")
+            return _ask_opencode_zen(
+                messages, model, label, timeout, _with_reasoning=False
+            )
         body = ""
         try:
             body = e.read().decode("utf-8", errors="replace")[:200]
@@ -7106,7 +7183,13 @@ def _opencode_zen_model_catalog() -> Any:
             return []
 
 
-def _ask_opencode_go(messages: Any, model: Any, label: Any, timeout: int = 120) -> Any:
+def _ask_opencode_go(
+    messages: Any,
+    model: Any,
+    label: Any,
+    timeout: int = 120,
+    _with_reasoning: bool = True,
+) -> Any:
     """OpenCode Go relay — paid $10/mo subscription lane. Authenticated
     via Bearer key; failure paths mirror the Zen free relay (rate-limit
     trips, network-error backoff) so the fallback chain treats it
@@ -7153,11 +7236,12 @@ def _ask_opencode_go(messages: Any, model: Any, label: Any, timeout: int = 120) 
             "max_tokens": budget,
             "stream": False,
         }
-        # /reasoning knob (2026-10-22): relay accepts reasoning_effort
-        # low|medium|high; off/max/auto send nothing.
-        _eff = _reasoning_effort_param(_last_user_text_from_messages(messages))
-        if _eff:
-            payload["reasoning_effort"] = _eff
+        # /reasoning knob (2026-10-22): relay accepts reasoning_effort; off is
+        # "none" and max is "max" (opencode.ai/v2/docs/console/api/inference).
+        if _with_reasoning:
+            _eff = _reasoning_effort_param(_last_user_text_from_messages(messages))
+            if _eff:
+                payload["reasoning_effort"] = _eff
         data = json.dumps(payload).encode()
         req = urllib.request.Request(
             "https://opencode.ai/zen/go/v1/chat/completions",
@@ -7212,6 +7296,11 @@ def _ask_opencode_go(messages: Any, model: Any, label: Any, timeout: int = 120) 
                 return None
             # finish_reason=length with zero content → retry once, bigger budget.
         except urllib.error.HTTPError as e:
+            if e.code == 400 and payload.get("reasoning_effort"):
+                log(f"OPENCODE_GO [{label}]: HTTP 400 with reasoning, retrying without")
+                return _ask_opencode_go(
+                    messages, model, label, timeout, _with_reasoning=False
+                )
             body = ""
             try:
                 body = e.read().decode("utf-8", errors="replace")[:200]
@@ -7962,7 +8051,13 @@ def _ask_meta(messages: Any, model: Any, label: Any, timeout: int = 240) -> Any:
     return message.get("content") or None
 
 
-def _ask_poolside(messages: Any, model: Any, label: Any, timeout: int = 90) -> Any:
+def _ask_poolside(
+    messages: Any,
+    model: Any,
+    label: Any,
+    timeout: int = 90,
+    _with_reasoning: bool = True,
+) -> Any:
     """Poolside direct (OpenAI-compatible), Laguna agentic-coding models.
     Verified against docs.poolside.ai (2026-09-25) before wiring in: base
     URL, Bearer auth, GET /v1/models catalog support, and the
@@ -7980,9 +8075,14 @@ def _ask_poolside(messages: Any, model: Any, label: Any, timeout: int = 90) -> A
     key = KEYS.get("poolside")
     if not key:
         return None
+    _orig_messages = messages
     messages = _inject_identity(messages)
     log(f"CLOUD [{provider_key}]")
     payload = {"model": model, "messages": messages, "max_tokens": 8192}
+    if _with_reasoning:
+        # docs.poolside.ai/api/openai-api-examples documents the binary
+        # chat_template_kwargs.enable_thinking toggle (thinking on by default).
+        payload["chat_template_kwargs"] = {"enable_thinking": _reasoning_think_value()}
     data = json.dumps(payload).encode()
     req = urllib.request.Request(
         "https://inference.poolside.ai/v1/chat/completions",
@@ -7995,6 +8095,11 @@ def _ask_poolside(messages: Any, model: Any, label: Any, timeout: int = 90) -> A
     try:
         result = _chat_completion_json(req, timeout)
     except urllib.error.HTTPError as e:
+        if e.code == 400 and payload.get("chat_template_kwargs"):
+            log(f"POOLSIDE [{label}]: HTTP 400 with thinking, retrying without")
+            return _ask_poolside(
+                _orig_messages, model, label, timeout, _with_reasoning=False
+            )
         body = ""
         try:
             body = e.read().decode()[:300]
@@ -8098,6 +8203,7 @@ def _ask_mimo(
     timeout: int = 90,
     key_name: str | None = None,
     base_url: str | None = None,
+    _with_reasoning: bool = True,
 ) -> Any:
     """MiMo (Xiaomi) direct, OpenAI-compatible.
 
@@ -8122,9 +8228,16 @@ def _ask_mimo(
             if key.startswith("tp-")
             else "https://api.xiaomimimo.com/v1"
         )
+    _orig_messages = messages
     messages = _inject_identity(messages)
     log(f"CLOUD [{provider_key}]")
     payload = {"model": model, "messages": messages, "max_tokens": 8192}
+    if _with_reasoning:
+        # MiMo's Deep Thinking guide documents thinking.type enabled|disabled
+        # (default enabled): mimo.mi.com/docs/.../text-generation/deep-thinking.
+        payload["thinking"] = {
+            "type": "enabled" if _reasoning_think_value() else "disabled"
+        }
     data = json.dumps(payload).encode()
     req = urllib.request.Request(
         base + "/chat/completions",
@@ -8137,6 +8250,17 @@ def _ask_mimo(
     try:
         result = _chat_completion_json(req, timeout)
     except urllib.error.HTTPError as e:
+        if e.code == 400 and payload.get("thinking"):
+            log(f"MIMO [{label}]: HTTP 400 with thinking, retrying without")
+            return _ask_mimo(
+                _orig_messages,
+                model,
+                label,
+                timeout,
+                key_name=key_name,
+                base_url=base_url,
+                _with_reasoning=False,
+            )
         body = ""
         try:
             body = e.read().decode()[:300]
@@ -8284,7 +8408,13 @@ def _try_provider_setup_intent(user_text: str) -> Any:
     return secret_redact.redact_secrets(message) or "I could not set that up."
 
 
-def _ask_cerebras(messages: Any, model: Any, label: Any, timeout: int = 60) -> Any:
+def _ask_cerebras(
+    messages: Any,
+    model: Any,
+    label: Any,
+    timeout: int = 60,
+    _with_reasoning: bool = True,
+) -> Any:
     """Generic Cerebras caller with token tracking."""
     provider_key = f"cerebras/{label}"
     if not _cloud_allowed(provider_key):
@@ -8292,9 +8422,16 @@ def _ask_cerebras(messages: Any, model: Any, label: Any, timeout: int = 60) -> A
     key = KEYS.get("cerebras")
     if not key:
         return None
+    _orig_messages = messages
     messages = _inject_identity(messages)
     log(f"CLOUD [cerebras/{label}]")
     payload = {"model": model, "messages": messages}
+    # Cerebras documents top-level reasoning_effort (none/low/medium/high/max,
+    # model-specific): inference-docs.cerebras.ai/capabilities/reasoning.
+    if _with_reasoning:
+        _eff = _reasoning_effort_param(_last_user_text_from_messages(messages))
+        if _eff:
+            payload["reasoning_effort"] = _eff
     data = json.dumps(payload).encode()
     req = urllib.request.Request(
         "https://api.cerebras.ai/v1/chat/completions",
@@ -8331,6 +8468,11 @@ def _ask_cerebras(messages: Any, model: Any, label: Any, timeout: int = 60) -> A
         return result["choices"][0]["message"]["content"]
     except urllib.error.HTTPError as e:
         code = e.code
+        if code == 400 and payload.get("reasoning_effort"):
+            log(f"CEREBRAS [{label}]: HTTP 400 with reasoning, retrying without")
+            return _ask_cerebras(
+                _orig_messages, model, label, timeout, _with_reasoning=False
+            )
         diag = {
             401: "AUTH FAIL — check API key",
             403: "AUTH FAIL — check API key",
@@ -8478,7 +8620,13 @@ def _ollama_cloud_key() -> Any:
     return ""
 
 
-def _ask_ollama_cloud(messages: Any, model: str, label: Any, timeout: int = 120) -> Any:
+def _ask_ollama_cloud(
+    messages: Any,
+    model: str,
+    label: Any,
+    timeout: int = 120,
+    _with_reasoning: bool = True,
+) -> Any:
     """Ollama Cloud (https://ollama.com/v1) — the operator's paid
     subscription. OpenAI-compatible endpoint. Key lives in ~/.hermes/.env
     as OLLAMA_API_KEY (NOT the keychain). Used for plan-debate generation
@@ -8517,6 +8665,7 @@ def _ask_ollama_cloud(messages: Any, model: str, label: Any, timeout: int = 120)
             )
         )
         return None
+    _orig_messages = messages
     messages = _inject_identity(messages)
     log(f"CLOUD [ollama-cloud/{label}]")
     payload = {
@@ -8525,11 +8674,12 @@ def _ask_ollama_cloud(messages: Any, model: str, label: Any, timeout: int = 120)
         "max_tokens": 8192,
         "stream": False,
     }
-    # /reasoning knob (2026-10-22): ollama-cloud /v1 accepts reasoning_effort
-    # (verified 200); off/max/auto send nothing.
-    _eff = _reasoning_effort_param(_last_user_text_from_messages(messages))
-    if _eff:
-        payload["reasoning_effort"] = _eff
+    # /reasoning knob (2026-10-22): ollama-cloud /v1 accepts reasoning_effort;
+    # docs.ollama.com/api/openai-compatibility documents none (off) and max.
+    if _with_reasoning:
+        _eff = _reasoning_effort_param(_last_user_text_from_messages(messages))
+        if _eff:
+            payload["reasoning_effort"] = _eff
     data = json.dumps(payload).encode()
     req = urllib.request.Request(
         "https://ollama.com/v1/chat/completions",
@@ -8555,6 +8705,11 @@ def _ask_ollama_cloud(messages: Any, model: str, label: Any, timeout: int = 120)
         return content
     except urllib.error.HTTPError as e:
         code = e.code
+        if code == 400 and payload.get("reasoning_effort"):
+            log(f"OLLAMA_CLOUD [{label}]: HTTP 400 with reasoning, retrying without")
+            return _ask_ollama_cloud(
+                _orig_messages, model, label, timeout, _with_reasoning=False
+            )
         diag = {
             401: "AUTH FAIL — check OLLAMA_API_KEY",
             402: "OUT OF CREDITS",

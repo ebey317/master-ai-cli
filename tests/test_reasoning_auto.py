@@ -1,8 +1,22 @@
+import importlib.util
 import json
+import sys
+from pathlib import Path
 
 import pytest
 
-import master_ai  # noqa: E402
+# Load master_ai from this worktree (the full suite may already have cached
+# ~/scripts/master_ai.py, which is the live symlink, under the name master_ai).
+_ROOT = Path(__file__).resolve().parents[1]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+_spec = importlib.util.spec_from_file_location(
+    "master_ai_reasoning_auto_under_test", _ROOT / "master_ai.py"
+)
+assert _spec is not None and _spec.loader is not None
+master_ai = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = master_ai
+_spec.loader.exec_module(master_ai)
 
 
 @pytest.fixture(autouse=True)
@@ -49,11 +63,11 @@ def test_explicit_level_wins(monkeypatch):
     assert master_ai._resolve_reasoning_level("what time is it") == "max"
 
 
-def test_effort_param_is_blank_for_off_max(monkeypatch):
+def test_effort_param_maps_off_and_max(monkeypatch):
     monkeypatch.setattr(master_ai, "_reasoning_level", lambda force=False: "off")
-    assert master_ai._reasoning_effort_param("debug this traceback") == ""
+    assert master_ai._reasoning_effort_param("debug this traceback") == "none"
     monkeypatch.setattr(master_ai, "_reasoning_level", lambda force=False: "max")
-    assert master_ai._reasoning_effort_param("plan the migration") == ""
+    assert master_ai._reasoning_effort_param("plan the migration") == "max"
 
 
 def test_effort_param_resolves_auto(monkeypatch):

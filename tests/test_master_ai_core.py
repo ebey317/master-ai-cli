@@ -40,6 +40,8 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import action_validation  # noqa: E402
@@ -1883,3 +1885,264 @@ def test_openrouter_a_400_with_reasoning_is_retried_once_without_it(monkeypatch)
     assert len(seen) == 2
     assert "reasoning" in seen[0]
     assert "reasoning" not in seen[1]
+
+
+# --- /reasoning level reaches every provider lane (2026-12-20) ---
+# Oracle for each lane is that provider's OWN docs:
+# - NVIDIA NIM: top-level reasoning_effort none|low|high|xhigh|max
+#   https://docs.nvidia.com/nim/large-language-models/latest/get-started/advanced/model-specific-deployment-considerations.html
+# - Poolside: chat_template_kwargs.enable_thinking boolean
+#   https://docs.poolside.ai/api/openai-api-examples
+# - MiMo: thinking.type enabled|disabled
+#   https://mimo.mi.com/docs/en-US/quick-start/usage-guide/text-generation/deep-thinking
+# - Groq: reasoning_effort none|low|medium|high|xhigh
+#   https://console.groq.com/docs/reasoning
+# - Cerebras: reasoning_effort none|low|medium|high|max
+#   https://inference-docs.cerebras.ai/capabilities/reasoning
+# - OpenCode Go/Zen: provider-specific reasoning_effort
+#   https://opencode.ai/v2/docs/console/api/inference
+# - Ollama Cloud: reasoning_effort (none to disable, max highest)
+#   https://docs.ollama.com/api/openai-compatibility
+# Before this, all five new lanes sent nothing and OpenCode/Ollama dropped
+# off and max. Tests capture the real request body via urlopen.
+class _LaneResponse:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self):
+        import json as _json
+
+        return _json.dumps(
+            {"choices": [{"message": {"content": "ok-answer"}}]}
+        ).encode()
+
+
+_LANE_MODULE = None
+
+
+def _worktree_master_ai():
+    """Load master_ai.py from THIS worktree even if another test already
+    cached ~/scripts/master_ai.py (the live symlink) under that name."""
+    global _LANE_MODULE
+    if _LANE_MODULE is not None:
+        return _LANE_MODULE
+    import importlib.util
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location(
+        "master_ai_reasoning_lanes_under_test", root / "master_ai.py"
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    _LANE_MODULE = mod
+    return mod
+
+
+def _lane_setup(monkeypatch, level):
+    import json as _json
+    import urllib.error
+
+    master_ai = _worktree_master_ai()
+
+    monkeypatch.setattr(master_ai, "_reasoning_level", lambda force=False: level)
+    monkeypatch.setattr(master_ai, "_cloud_allowed", lambda name: True)
+    monkeypatch.setattr(master_ai, "log", lambda *a, **k: None)
+    monkeypatch.setattr(master_ai, "_inject_identity", lambda messages: messages)
+    monkeypatch.setattr(master_ai, "_record_real_ctx_tokens", lambda *a, **k: None)
+    monkeypatch.setattr(master_ai, "_tombstone_is_dead", lambda *a, **k: False)
+    monkeypatch.setattr(master_ai, "_opencode_session_id", lambda: "test-session")
+    seen: list = []
+    state = {"fail_first_400": False}
+
+    def fake_urlopen(req, timeout=None):
+        seen.append(_json.loads(req.data))
+        if state["fail_first_400"] and len(seen) == 1:
+            raise urllib.error.HTTPError(req.full_url, 400, "bad", {}, None)  # type: ignore[arg-type]
+        return _LaneResponse()
+
+    monkeypatch.setattr(master_ai.urllib.request, "urlopen", fake_urlopen)
+    return master_ai, seen, state
+
+
+def _lane_call(monkeypatch, ma, provider, messages):
+    if provider == "groq":
+        monkeypatch.setitem(ma.KEYS, "groq", "test-key-not-real")
+        return ma._ask_groq(messages, "zz/lane-model", "lane")
+    if provider == "nvidia":
+        monkeypatch.setitem(ma.KEYS, "nvidia", "test-key-not-real")
+        return ma._ask_nvidia(messages, "zz/lane-model", "lane")
+    if provider == "poolside":
+        monkeypatch.setitem(ma.KEYS, "poolside", "test-key-not-real")
+        return ma._ask_poolside(messages, "zz/lane-model", "lane")
+    if provider == "mimo":
+        monkeypatch.delitem(ma.KEYS, "mimo_plan", raising=False)
+        monkeypatch.setitem(ma.KEYS, "mimo", "test-key-not-real")
+        return ma._ask_mimo(
+            messages, "zz/lane-model", "lane", base_url="https://zz.example/v1"
+        )
+    if provider == "cerebras":
+        monkeypatch.setitem(ma.KEYS, "cerebras", "test-key-not-real")
+        return ma._ask_cerebras(messages, "zz/lane-model", "lane")
+    if provider == "opencode_go":
+        monkeypatch.setattr(ma, "_opencode_go_key", lambda: "test-key-not-real")
+        return ma._ask_opencode_go(messages, "zz/lane-model", "lane")
+    if provider == "opencode_zen":
+        return ma._ask_opencode_zen(messages, "zz/lane-model", "lane")
+    if provider == "ollama_cloud":
+        monkeypatch.setattr(ma, "_ollama_cloud_key", lambda: "test-key-not-real")
+        monkeypatch.setattr(ma, "_ollama_cloud_model_catalog", lambda: None)
+        return ma._ask_ollama_cloud(messages, "zz/lane-model", "lane")
+    if provider == "qwen":
+        monkeypatch.setitem(ma.KEYS, "qwen", "test-key-not-real")
+        return ma._ask_qwen(messages, "zz/lane-model", "lane")
+    raise AssertionError(provider)
+
+
+_LANE_MSG = [{"role": "user", "content": "hello"}]
+
+
+@pytest.mark.parametrize(
+    ("level", "want"),
+    [
+        ("off", "none"),
+        ("low", "low"),
+        ("medium", "medium"),
+        ("high", "high"),
+        ("max", "max"),
+    ],
+)
+def test_nvidia_sends_documented_reasoning_effort(monkeypatch, level, want):
+    ma, seen, _ = _lane_setup(monkeypatch, level)
+    assert _lane_call(monkeypatch, ma, "nvidia", _LANE_MSG) == "ok-answer"
+    assert seen[0]["reasoning_effort"] == want
+
+
+@pytest.mark.parametrize(
+    ("level", "want"),
+    [
+        ("off", "none"),
+        ("low", "low"),
+        ("medium", "medium"),
+        ("high", "high"),
+        ("max", "max"),
+    ],
+)
+def test_cerebras_sends_documented_reasoning_effort(monkeypatch, level, want):
+    ma, seen, _ = _lane_setup(monkeypatch, level)
+    assert _lane_call(monkeypatch, ma, "cerebras", _LANE_MSG) == "ok-answer"
+    assert seen[0]["reasoning_effort"] == want
+
+
+@pytest.mark.parametrize(
+    ("level", "want"),
+    [
+        ("off", "none"),
+        ("low", "low"),
+        ("medium", "medium"),
+        ("high", "high"),
+        ("max", "xhigh"),
+    ],
+)
+def test_groq_sends_documented_reasoning_effort(monkeypatch, level, want):
+    ma, seen, _ = _lane_setup(monkeypatch, level)
+    assert _lane_call(monkeypatch, ma, "groq", _LANE_MSG) == "ok-answer"
+    assert seen[0]["reasoning_effort"] == want
+
+
+@pytest.mark.parametrize(
+    ("level", "want"),
+    [
+        ("off", False),
+        ("low", True),
+        ("medium", True),
+        ("high", True),
+        ("max", True),
+    ],
+)
+def test_poolside_sends_documented_thinking_toggle(monkeypatch, level, want):
+    ma, seen, _ = _lane_setup(monkeypatch, level)
+    assert _lane_call(monkeypatch, ma, "poolside", _LANE_MSG) == "ok-answer"
+    assert seen[0]["chat_template_kwargs"] == {"enable_thinking": want}
+
+
+@pytest.mark.parametrize(
+    ("level", "want"),
+    [
+        ("off", "disabled"),
+        ("low", "enabled"),
+        ("medium", "enabled"),
+        ("high", "enabled"),
+        ("max", "enabled"),
+    ],
+)
+def test_mimo_sends_documented_thinking_type(monkeypatch, level, want):
+    ma, seen, _ = _lane_setup(monkeypatch, level)
+    assert _lane_call(monkeypatch, ma, "mimo", _LANE_MSG) == "ok-answer"
+    assert seen[0]["thinking"] == {"type": want}
+
+
+@pytest.mark.parametrize("provider", ["opencode_go", "opencode_zen", "ollama_cloud"])
+@pytest.mark.parametrize(
+    ("level", "want"),
+    [
+        ("off", "none"),
+        ("low", "low"),
+        ("medium", "medium"),
+        ("high", "high"),
+        ("max", "max"),
+    ],
+)
+def test_opencode_and_ollama_send_reasoning_effort_including_off_and_max(
+    monkeypatch, provider, level, want
+):
+    ma, seen, _ = _lane_setup(monkeypatch, level)
+    assert _lane_call(monkeypatch, ma, provider, _LANE_MSG) == "ok-answer"
+    assert seen[0]["reasoning_effort"] == want
+
+
+@pytest.mark.parametrize(
+    "provider",
+    [
+        "groq",
+        "nvidia",
+        "poolside",
+        "mimo",
+        "cerebras",
+        "opencode_go",
+        "opencode_zen",
+        "ollama_cloud",
+    ],
+)
+def test_every_lane_retries_once_without_reasoning_on_400(monkeypatch, provider):
+    ma, seen, state = _lane_setup(monkeypatch, "high")
+    state["fail_first_400"] = True
+    assert _lane_call(monkeypatch, ma, provider, _LANE_MSG) == "ok-answer"
+    assert len(seen) == 2
+    keys = ("reasoning_effort", "chat_template_kwargs", "thinking")
+    assert any(k in seen[0] for k in keys), (provider, seen[0])
+    assert all(k not in seen[1] for k in keys), (provider, seen[1])
+
+
+@pytest.mark.parametrize(
+    ("level", "want"),
+    [("off", False), ("low", True), ("high", True)],
+)
+def test_qwen_sends_enable_thinking_toggle(monkeypatch, level, want):
+    ma, seen, _ = _lane_setup(monkeypatch, level)
+    assert _lane_call(monkeypatch, ma, "qwen", _LANE_MSG) == "ok-answer"
+    assert seen[0]["chat_template_kwargs"] == {"enable_thinking": want}
+
+
+def test_qwen_a_400_with_thinking_is_retried_once_without_it(monkeypatch):
+    ma, seen, state = _lane_setup(monkeypatch, "high")
+    state["fail_first_400"] = True
+    assert _lane_call(monkeypatch, ma, "qwen", _LANE_MSG) == "ok-answer"
+    assert len(seen) == 2
+    assert "chat_template_kwargs" in seen[0]
+    assert "chat_template_kwargs" not in seen[1]
