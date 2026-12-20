@@ -323,7 +323,28 @@ def _predict_api_handle_lane(history, api_user_text, requested_model=""):
 
 _API_HISTORY_LOCK = threading.Lock()
 _API_HISTORIES: dict[str, Any] = {}
-_API_MAX_HISTORY_MESSAGES = 24
+# 2026-12-19: was 24, which silently dropped everything older than ~12
+# exchanges. 200 matches context.compact_history(); handle() still trims to
+# each model's budget per route.
+_API_MAX_HISTORY_MESSAGES = 200
+_CLIENT_HISTORY_MAX_CHARS = 20000  # per message sent by a client
+
+
+def _client_history(raw):
+    """A client's own saved conversation (the web app sends it with each new
+    message), cleaned to plain user/assistant turns. Returns None when the
+    client sent nothing usable, so the server's memory is used instead."""
+    if not isinstance(raw, list) or not raw:
+        return None
+    out = []
+    for m in raw[-_API_MAX_HISTORY_MESSAGES:]:
+        if not isinstance(m, dict) or m.get("role") not in ("user", "assistant"):
+            continue
+        content = m.get("content")
+        if not isinstance(content, str) or not content.strip():
+            continue
+        out.append({"role": m["role"], "content": content[:_CLIENT_HISTORY_MAX_CHARS]})
+    return out or None
 
 # M9 — Agentic Continuation Loop (scaffold 2026-05-12).
 # Each /chat call mints a turn_id. /chat/continue references it via parent_turn_id
@@ -2819,6 +2840,14 @@ def api_handle(payload):
     session_key = _api_session_key(source, session_id)
     with _API_HISTORY_LOCK:
         history = list(_API_HISTORIES.get(session_key, [])) if session_key else []
+    # The client's saved conversation is the truth for a new message: it
+    # survives server restarts and is what the person sees on screen.
+    # Continuation rounds (tool results; they name a parent turn) keep the
+    # server's in-flight history, which holds the intermediate turns.
+    if not parent_turn_id:
+        sent = _client_history(payload.get("history"))
+        if sent is not None:
+            history = sent
 
     api_user_text = _api_prompt(
         prompt,
