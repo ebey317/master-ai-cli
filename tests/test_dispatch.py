@@ -65,4 +65,5 @@ def test_a_run_prints_its_command_once(run, monkeypatch):
     shown = [ln for ln in out.splitlines() if "echo onecard_marker_7" in ln]
     assert len(shown) == 1, out
     assert "⚡" in shown[0] and "run" in shown[0]
-    assert "onecard_marker_7" in out.split(shown[0], 1)[1]  # its output is on the card
+    after = out.split(shown[0], 1)[1].lstrip("\n").splitlines()
+    assert after and after[0].lstrip().startswith(("├─", "└─"))  # the card follows
