@@ -1034,7 +1034,7 @@ def _completion_claim_has_evidence(claim: str, tools: list) -> bool:
     return any(t.get("kind") in ("RUN", "EDIT_CREATE") for t in tools)
 
 
-def _run_mcp_call_spec(spec: Any, history: list) -> None:
+def _run_mcp_call_spec(spec: Any, history: list) -> str | None:
     """Invoke one `MCP_CALL: <server> <tool> {json}` and feed back the result.
 
     The spec has already been through _validation_gate, so the server is
@@ -1042,6 +1042,9 @@ def _run_mcp_call_spec(spec: Any, history: list) -> None:
     back into history either way, success or failure, so the model can react
     instead of silently reporting a step it never performed -- the same
     contract as every other tool dispatch here.
+
+    Returns "server/tool" when a result (or a failure note) was added to history,
+    so the caller can keep the chain going; None when nothing was added.
 
     Never raises: a broken MCP call must not take down the turn.
     """
@@ -1052,7 +1055,7 @@ def _run_mcp_call_spec(spec: Any, history: list) -> None:
 
         parts = (spec or "").split(None, 2)
         if len(parts) < 2:
-            return
+            return None
         server, tool = parts[0], parts[1]
         args = _json.loads(parts[2].strip() or "{}") if len(parts) > 2 else {}
 
@@ -1076,7 +1079,7 @@ def _run_mcp_call_spec(spec: Any, history: list) -> None:
                     ),
                 }
             )
-            return
+            return f"{server}/{tool}"
         result = _mcp.call_tool(server, tool, args)
 
         if result.get("ok"):
@@ -1107,6 +1110,7 @@ def _run_mcp_call_spec(spec: Any, history: list) -> None:
                     ),
                 }
             )
+        return f"{server}/{tool}"
     except Exception as e:  # noqa: BLE001
         _ma().log(f"MCP_CALL_ERROR: {e}")
         try:
@@ -1116,8 +1120,10 @@ def _run_mcp_call_spec(spec: Any, history: list) -> None:
                     "content": f"[MCP BLOCKED] call could not be made: {e}",
                 }
             )
+            return "call could not be made"
         except Exception:
-            pass
+            return None
+    return None
 
 
 # "Appending findings to HANDOFF.md now." -- a last sentence that opens on an
@@ -2107,8 +2113,15 @@ def process_reply(
     # Runs after the validation gate above has already checked that the
     # server is registered+enabled and the tool is one it exposes, so this
     # only has to invoke and report.
+    # 2026-12-20: a reply made only of MCP calls used to end the turn with the
+    # results unread -- unlike RUN/SEARCH/READ, nothing here fed the chain's
+    # "continue from the tool output" step. Note each call that ran so the
+    # continuation below fires for them too.
+    _mcp_ran: list[str] = []
     for _spec in mcp_call_specs:
-        _run_mcp_call_spec(_spec, history)
+        _done = _run_mcp_call_spec(_spec, history)
+        if _done:
+            _mcp_ran.append(_done)
 
     # Print non-directive narrative text. Backtick-wrapped directive names
     # (e.g. "use `RUN:` for shell commands") are prose and must stay in the
@@ -3392,6 +3405,15 @@ def process_reply(
             return None
         if continue_after_tools:
             tool_result_feedback.append(_ma()._format_tool_result(kind, label, result))
+
+    if continue_after_tools and _mcp_ran:
+        # The full output is already in history as [MCP RESULT]/[MCP BLOCKED]
+        # messages; this note only keeps the chain going without repeating it.
+        tool_result_feedback.append(
+            "[MCP DONE] "
+            + ", ".join(_mcp_ran)
+            + " -- the output is in the [MCP RESULT] / [MCP BLOCKED] message(s) above."
+        )
 
     if tool_result_feedback:
         # 2026-09-02: operator's own words: "it should always refer to the task

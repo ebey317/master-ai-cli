@@ -97,3 +97,73 @@ def test_real_answers_are_not_mistaken_for_promises(run, answer):
     _, drawn, history = run(answer)
     assert drawn == [answer]
     assert "[Directive repair]" not in history[-1]["content"]
+
+
+# --- A reply made only of MCP calls must go on to read the result (2026-12-20) ---
+# Live failure: Sensei fetched two skill pages with MCP_CALL, the results went into
+# history, and the turn then ended as if the model had given its final answer. Nothing
+# ever read the pages; the next message had to restart the work. RUN/SEARCH/READ already
+# continue; MCP_CALL did not.
+# Oracle: the contract every other tool step here already keeps -- after a tool ran
+# with continue_after_tools, process_reply returns None (= "call the model again") and
+# the last history message tells the model to continue from the output.
+
+
+@pytest.fixture()
+def mcp_run(tmp_path, monkeypatch, capsys):
+    import sys
+    import types
+
+    monkeypatch.chdir(tmp_path)
+    calls = []
+    fake = types.ModuleType("sensei_mcp_client")
+
+    def call_tool(server, tool, args):
+        calls.append((server, tool))
+        if args.get("url") == "https://down.test":
+            return {"ok": False, "error": "server down"}
+        return {"ok": True, "result": {"page": "the page text"}}
+
+    fake.call_tool = call_tool
+    monkeypatch.setitem(sys.modules, "sensei_mcp_client", fake)
+    monkeypatch.setattr(master_ai, "render_reply", lambda *a, **k: None)
+    monkeypatch.setattr(
+        master_ai, "_validation_gate", lambda gate_input, *a, **k: (gate_input, [])
+    )
+
+    def go(reply, continue_after_tools=True):
+        history = [{"role": "system", "content": "s"}]
+        out = master_ai.process_reply(
+            reply, history, continue_after_tools=continue_after_tools
+        )
+        capsys.readouterr()
+        return out, history, calls
+
+    return go
+
+
+def test_mcp_only_reply_asks_the_model_to_continue_from_the_result(mcp_run):
+    out, history, calls = mcp_run(
+        'MCP_CALL: websearch scrape_page {"url": "https://a.test"}'
+    )
+    assert calls == [("websearch", "scrape_page")]
+    assert out is None  # None = go back to the model, not "final answer"
+    assert any("the page text" in m["content"] for m in history)
+    assert "Continue from the tool output" in history[-1]["content"]
+
+
+def test_a_failed_mcp_call_also_continues_so_the_model_can_react(mcp_run):
+    out, history, calls = mcp_run(
+        'MCP_CALL: websearch scrape_page {"url": "https://down.test"}'
+    )
+    assert calls == [("websearch", "scrape_page")]
+    assert out is None
+    assert "Continue from the tool output" in history[-1]["content"]
+
+
+def test_mcp_does_not_force_a_continuation_when_the_caller_did_not_ask_for_one(mcp_run):
+    out, history, _ = mcp_run(
+        'MCP_CALL: websearch scrape_page {"url": "https://a.test"}',
+        continue_after_tools=False,
+    )
+    assert not any("Continue from the tool output" in m["content"] for m in history)
