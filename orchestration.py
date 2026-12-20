@@ -234,6 +234,9 @@ def orchestrate(history: Any, user_text: Any, image_path: Any | None = None) -> 
         )
     else:
         user_section = stripped
+    # Emoji are tone, not meaning: every decision below reads a copy with
+    # them removed, so a 🤔 or ✅ in dictation never changes the route.
+    user_section = _ma_mod.strip_emoji_for_intent(user_section)
     user_section_low = user_section.lower()
     user_section_words = user_section.split()
     user_section_word_set = set(w.lower().strip(".,!?") for w in user_section_words)

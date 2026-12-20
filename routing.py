@@ -9,13 +9,18 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import time
 import urllib.request
 from typing import Any
 
 from sensei_tables import (
     _ACKNOWLEDGMENT_RESPONSES,
+    _FILE_INTENT_PATTERNS,
+    _FILE_LOCAL_CONTEXT_PHRASES,
+    _FILEISH_WORD_HINTS,
     _IMAGE_PATH_RE,
+    _STRAY_EMOJI_RE,
     _VISION_INTENT_RE,
     _VISION_NEGATION_LOOKBACK,
     _VISION_NEGATION_RE,
@@ -504,34 +509,90 @@ def _route_from_fast_classifier(user_text: Any) -> dict | None:
     return None
 
 
+def strip_emoji_for_intent(text: Any) -> str:
+    """Remove emoji so they never change what Sensei thinks was asked.
+
+    Lijah dictates by voice and adds emoji as tone (🤔 ✅ 🧰). They stay in
+    the chat as written, but every routing/intent decision reads this
+    cleaned copy. Returns the original text when it is nothing but emoji
+    (a lone 👍 still means something)."""
+    raw = str(text or "")
+    cleaned = re.sub(r"[ \t]{2,}", " ", _STRAY_EMOJI_RE.sub("", raw)).strip()
+    return cleaned or raw.strip()
+
+
+# One plain token a shell can't misread: letters, digits, _ . - + ~ /
+_SAFE_TOKEN_RE = re.compile(r"^[a-z0-9_.+~/-]{1,80}$")
+_GENERIC_TARGET_WORDS = {"file", "files", "folder", "folders", "directory", "dir"}
+
+
+def _file_lookup_glob(low: str) -> str | None:
+    """Turn a real file question into a find glob, or None for anything else.
+
+    A real lookup names a file or folder ("where is notes.md", "find the
+    libreoffice templates folder on disk"). A question ABOUT something
+    ("where is my thinking layer located? is it a script?") is not a file
+    name and must reach a model, not become `find / -name '*whole
+    sentence*'` (seen live 2026-12-20)."""
+    text = low.strip().rstrip("?.!")
+    if "?" in text or "," in text or ";" in text:
+        return None  # more than one question / a clause list: conversation
+    target = None
+    for pat in _FILE_INTENT_PATTERNS:
+        m = pat.match(text)
+        if m:
+            target = m.group(1)
+            break
+    if not target:
+        return None
+    local_ctx = any(p in text for p in _FILE_LOCAL_CONTEXT_PHRASES)
+    for p in _FILE_LOCAL_CONTEXT_PHRASES:
+        target = target.replace(p, " ")
+    target = re.sub(r"\s+(?:located|saved|stored|kept)$", "", target.strip())
+    words = [w for w in target.split() if w not in {"the", "my", "a", "an"}]
+    if not words or len(words) > 4:
+        return None
+    if not all(_SAFE_TOKEN_RE.match(w) for w in words):
+        return None
+    fileish = len(words) == 1 and (
+        "." in words[0] or "_" in words[0] or "/" in words[0] or "*" in words[0]
+    )
+    if not (local_ctx or fileish or set(words) & _FILEISH_WORD_HINTS):
+        return None
+    core = [w for w in words if w not in _GENERIC_TARGET_WORDS] or words
+    return "*" + "*".join(core) + "*"
+
+
 def _deterministic_intent_to_directive(normalized: str) -> str | None:
-    """Map normalized intent prompts to deterministic directive strings.
-    Returns None if no match — caller should fall back to normal routing."""
-    low = normalized.lower().strip()
+    """Map plain local-machine questions to a directive, no model call.
+
+    Returns None for anything that is not clearly one of these shapes;
+    the caller then sends the message to a model. Only checked plain
+    tokens ever reach a shell command, always quoted."""
+    low = strip_emoji_for_intent(normalized).lower().strip()
     if low.startswith("what") and "port" in low:
-        m = re.search(r"port\s+(\d+)", low)
+        m = re.search(r"port\s+(\d{1,5})\b", low)
         if m:
             return f"RUNTERM: lsof -i :{m.group(1)}"
-    if low.startswith("where is") or low.startswith("find "):
-        target = low.replace("where is", "").replace("find", "").strip()
-        if target:
-            return f"RUNTERM: find / -name '*{target}*' 2>/dev/null | head -20"
-    if low.startswith("list files in") or low.startswith("ls "):
-        path = low.replace("list files in", "").replace("ls", "").strip() or "."
-        return f"RUNTERM: ls -la {path}"
-    if low.startswith("open file "):
-        path = low.replace("open file", "").strip()
-        if path:
-            return f"READ: {path}"
-    if low.startswith("is ") and ("running" in low or "installed" in low):
-        name = (
-            low.replace("is", "")
-            .replace("running", "")
-            .replace("installed", "")
-            .strip()
-        )
-        if name:
-            return f"RUNTERM: which {name} || dpkg -l | grep {name} || rpm -q {name}"
+    if re.match(r"^(?:where|find|locate)\b", low):
+        glob = _file_lookup_glob(low)
+        if glob:
+            return f"RUNTERM: find / -iname {shlex.quote(glob)} 2>/dev/null | head -20"
+        return None
+    m = re.match(r"^(?:list files in|ls)\s+(\S+)$", low)
+    if m and _SAFE_TOKEN_RE.match(m.group(1)):
+        return f"RUNTERM: ls -la {shlex.quote(m.group(1))}"
+    if low in {"ls", "list files"}:
+        return "RUNTERM: ls -la ."
+    m = re.match(r"^open file\s+(\S+)$", low)
+    if m and _SAFE_TOKEN_RE.match(m.group(1)):
+        return f"READ: {m.group(1)}"
+    m = re.match(
+        r"^is\s+([a-z0-9_.+-]{1,40})\s+(running|installed)$", low.rstrip("?.! ")
+    )
+    if m:
+        q = shlex.quote(m.group(1))
+        return f"RUNTERM: which {q} || dpkg -l | grep {q} || rpm -q {q}"
     return None
 
 

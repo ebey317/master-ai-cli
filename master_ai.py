@@ -4111,6 +4111,7 @@ def _quote_home_path(path_text: Any) -> Any:
 from routing import (
     _deterministic_intent_to_directive,  # noqa: F401 — accessed by orchestration via _ma_mod
     _route_from_fast_classifier,  # noqa: F401 — accessed by orchestration via _ma_mod
+    strip_emoji_for_intent,  # noqa: F401 — accessed by orchestration via _ma_mod
 )
 
 
