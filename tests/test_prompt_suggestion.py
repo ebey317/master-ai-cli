@@ -103,3 +103,57 @@ def test_tui_never_puts_a_guess_over_typed_text():
     app._input.text = "my own words"
     assert not app.set_suggestion("a different guess", app.suggestion_token())
     assert app._input.text == "my own words"
+
+
+def test_asks_the_sessions_own_model_first_then_free_lanes(monkeypatch):
+    # Seen live 2026-12-20: the shared free lanes were rate-limited (the
+    # session label hits them at the same moment), so no guess ever showed.
+    # Hermes asks the session's own model; so does Sensei now.
+    import master_ai
+
+    calls = []
+    monkeypatch.setattr(
+        master_ai, "PINNED_MODEL", "opencode-go::some-model", raising=False
+    )
+    monkeypatch.setattr(
+        master_ai,
+        "_ask_opencode_go",
+        lambda m, a, b: calls.append(("own", a)) or "yes do it",
+    )
+    monkeypatch.setattr(
+        master_ai,
+        "_ask_cloud_for_label",
+        lambda m: calls.append(("free", None)) or "free guess",
+    )
+    assert (
+        master_ai._ask_for_suggestion([{"role": "user", "content": "x"}]) == "yes do it"
+    )
+    assert calls == [("own", "some-model")]
+
+    calls.clear()
+    monkeypatch.setattr(
+        master_ai, "_ask_opencode_go", lambda m, a, b: calls.append(("own", a)) or ""
+    )
+    assert (
+        master_ai._ask_for_suggestion([{"role": "user", "content": "x"}])
+        == "free guess"
+    )
+    assert calls == [("own", "some-model"), ("free", None)]
+
+
+def test_private_turn_never_sends_a_guess_request(monkeypatch):
+    import master_ai
+
+    class App:
+        def suggestion_token(self):
+            raise AssertionError("must not even start a guess on a private turn")
+
+    monkeypatch.setattr(master_ai, "_SENSEI_APP", App(), raising=False)
+    monkeypatch.setattr(master_ai, "_TURN_PRIVATE", True, raising=False)
+    monkeypatch.setattr(
+        master_ai,
+        "_ask_for_suggestion",
+        lambda m: (_ for _ in ()).throw(AssertionError("sent")),
+        raising=False,
+    )
+    master_ai.maybe_suggest_next_prompt(CHAT)  # returns quietly

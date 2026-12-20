@@ -1458,6 +1458,37 @@ def _auto_label_bg(history_snapshot: Any) -> None:
 _SUGGEST_BACKOFF = prompt_suggestion.Backoff()
 
 
+def _active_model_asker() -> Any:
+    """The call for the model this session already uses, like Hermes does,
+    or None when the pin is not a direct cloud lane. No prompts, no race."""
+    pin = str(globals().get("PINNED_MODEL") or "")
+    if pin.startswith("opencode-go::"):
+        m = pin[len("opencode-go::") :]
+        return lambda msgs: _ask_opencode_go(msgs, m, m)
+    if pin.startswith("opencode::"):
+        m = pin[len("opencode::") :]
+        return lambda msgs: _ask_opencode_zen(msgs, m, m)
+    if "::" in pin and provider_registry.get_provider_record(pin.split("::", 1)[0]):
+        prov, m = pin.split("::", 1)
+        return lambda msgs: _ask_registry(msgs, prov, m, m)
+    return None
+
+
+def _ask_for_suggestion(messages: Any) -> Any:
+    """Ask the session's own model first; the shared free lanes only as a
+    fallback (they are rate-limited and the session label uses them too)."""
+    asker = _active_model_asker()
+    if asker is not None:
+        try:
+            got = _call_with_hard_timeout(asker, messages, timeout=20)
+            if got:
+                return got
+            log("SUGGEST: active model gave no answer, trying free lanes")
+        except Exception as e:
+            log(f"SUGGEST: active model failed ({e}), trying free lanes")
+    return _ask_cloud_for_label(messages)
+
+
 def maybe_suggest_next_prompt(history: Any) -> None:
     """After a finished turn, guess the user's next message and show it as
     ghost text in the TUI input (Tab takes it). Runs in the background on
@@ -1473,13 +1504,21 @@ def maybe_suggest_next_prompt(history: Any) -> None:
     _SUGGEST_BACKOFF.score(last_user if isinstance(last_user, str) else "")
     if not prompt_suggestion.worth_predicting(history) or not _SUGGEST_BACKOFF.due():
         return
+    if globals().get("_TURN_PRIVATE"):
+        log("SUGGEST: skipped (private turn stays off the cloud)")
+        return
     token = app.suggestion_token()
     snapshot = list(history)
 
     def _bg() -> None:
-        text = prompt_suggestion.predict(snapshot, _ask_cloud_for_label)
-        if text and app.set_suggestion(text, token):
+        text = prompt_suggestion.predict(snapshot, _ask_for_suggestion)
+        if not text:
+            log("SUGGEST: no usable guess (every lane failed or answered NONE)")
+        elif app.set_suggestion(text, token):
             _SUGGEST_BACKOFF.offered = text
+            log(f"SUGGEST: shown {text!r}")
+        else:
+            log("SUGGEST: dropped (user typed or sent something first)")
 
     threading.Thread(target=_bg, daemon=True).start()
 
