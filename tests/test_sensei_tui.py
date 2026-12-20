@@ -4,7 +4,7 @@ arrow-key menu of its options, each with what it does (2026-12-19, Lijah).
 The unit tests drive the real menu and the real slash-list filter. The pty
 test runs the real SenseiApp in a terminal, types /mode, moves with the
 arrow keys and checks the command it actually sends.
-Run the pty part with: SENSEI_PTY_TESTS=1 pytest tests/test_slash_option_menus.py
+Run the pty part with: SENSEI_PTY_TESTS=1 pytest tests/test_sensei_tui.py
 """
 
 import fcntl
