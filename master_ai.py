@@ -161,6 +161,7 @@ import glyphs
 import orchestration as _orchestration_mod  # noqa: E402 — after sensei_tables
 import perpetual_review
 import plan_letter
+import prompt_suggestion
 import provider_registry
 import runtime_host
 
@@ -1452,6 +1453,35 @@ def _auto_label_bg(history_snapshot: Any) -> None:
             save_thread_label(suggested)
     except Exception as e:
         log(f"AUTO_LABEL_ERROR: {e}")
+
+
+_SUGGEST_BACKOFF = prompt_suggestion.Backoff()
+
+
+def maybe_suggest_next_prompt(history: Any) -> None:
+    """After a finished turn, guess the user's next message and show it as
+    ghost text in the TUI input (Tab takes it). Runs in the background on
+    whichever free cloud lane is live; never blocks the prompt, never adds
+    to history, never runs anything. See prompt_suggestion.py."""
+    app = _SENSEI_APP
+    if app is None or not prompt_suggestion.enabled():
+        return
+    last_user = next(
+        (m.get("content", "") for m in reversed(history) if m.get("role") == "user"),
+        "",
+    )
+    _SUGGEST_BACKOFF.score(last_user if isinstance(last_user, str) else "")
+    if not prompt_suggestion.worth_predicting(history) or not _SUGGEST_BACKOFF.due():
+        return
+    token = app.suggestion_token()
+    snapshot = list(history)
+
+    def _bg() -> None:
+        text = prompt_suggestion.predict(snapshot, _ask_cloud_for_label)
+        if text and app.set_suggestion(text, token):
+            _SUGGEST_BACKOFF.offered = text
+
+    threading.Thread(target=_bg, daemon=True).start()
 
 
 def maybe_auto_label(history: Any) -> None:
@@ -21817,6 +21847,7 @@ def main() -> None:
             globals()["_QUIET_AFTER_RESTART"] = False
             draw_status_bar(history)
             maybe_auto_label(history)
+            maybe_suggest_next_prompt(history)
             if _SENSEI_APP is None:
                 print_thread_box_top()
                 print_legend()

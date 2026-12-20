@@ -1733,6 +1733,12 @@ class SenseiApp:
         )
         def _tab_accept(event):
             buf = event.current_buffer
+            # Empty box + a suggested next prompt showing: Tab fills it in
+            # (Enter then sends it) -- the same Tab-to-take Hermes offers.
+            if not buf.text and buf.suggestion is not None and buf.suggestion.text:
+                take = buf.suggestion.text
+                buf.document = Document(take, len(take))
+                return
             state = buf.complete_state
             chosen = (
                 state.current_completion.text
@@ -2349,6 +2355,7 @@ class SenseiApp:
         return settings_menu.ChoiceMenu("Rewind", options, choose)
 
     def _safe_dispatch(self, text: str) -> None:
+        self.clear_suggestion()
         try:
             if self._on_submit:
                 self._on_submit(text)
@@ -2361,6 +2368,38 @@ class SenseiApp:
             self.write(f"\n[tui handler error: {e}]\n")
 
     # ── public API ─────────────────────────────────────────────
+
+    def suggestion_token(self) -> int:
+        """Current turn token for a next-prompt guess (see set_suggestion)."""
+        return getattr(self, "_suggest_token", 0)
+
+    def clear_suggestion(self) -> None:
+        """Drop any shown next-prompt guess and void guesses still in flight."""
+        self._suggest_token = self.suggestion_token() + 1
+        try:
+            self._input.buffer.suggestion = None
+        except Exception:
+            pass
+
+    def set_suggestion(self, text: str, token: int) -> bool:
+        """Show `text` as faint ghost text in the EMPTY input box.
+
+        Ignored when the user has sent something since `token` was taken or
+        has already started typing -- a late guess never lands on top of the
+        next turn. Typing replaces it; Tab on the empty box fills it in."""
+        from prompt_toolkit.auto_suggest import Suggestion
+
+        if not text or token != self.suggestion_token():
+            return False
+        buf = self._input.buffer
+        if buf.text:
+            return False
+        buf.suggestion = Suggestion(text)
+        try:
+            self._app.invalidate()
+        except Exception:
+            pass
+        return True
 
     def start_thinking(self) -> None:
         """Switch the tip line into rotating [thinking] mode."""
