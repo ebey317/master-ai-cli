@@ -21906,6 +21906,10 @@ def main() -> None:
             _handle_reflect(cmd.split()[1:], history)
             continue
 
+        if lo == "note inbox" or lo.startswith("note inbox "):
+            _handle_note_inbox(cmd.split()[2:])
+            continue
+
         # ── AI Engineering from Scratch tutor commands ─────────────────
         # 2026-09-28. Thin wrapper over aies_tutor.py so Sensei can run
         # the curriculum's prose-based skills (start-learning, learn,
@@ -24107,30 +24111,89 @@ def _idle_reflect_ask(messages: list) -> str:
     return text or (_ask_cloud_for_label(messages) or "")
 
 
-def _idle_reflect_pass(announce: bool = True) -> list:
-    """One bounded pass over this thread and the last day's chats. Drafts go to
-    the inbox only. Safe to call from the idle thread; returns the saved names."""
+def _memory_lines() -> list:
+    try:
+        return MEMORY_FILE.read_text().splitlines() if MEMORY_FILE.exists() else []
+    except Exception:
+        return []
+
+
+def _idle_reflect_pass(announce: bool = True) -> Any:
+    """One bounded pass over this thread and the last day's chats. Skill drafts and
+    memory-note proposals go to their inboxes only. Safe to call from the idle
+    thread; returns an idle_reflect.PassResult (.skills, .notes)."""
     import idle_reflect as ir
 
     try:
         history = list(globals().get("GLOBAL_HISTORY") or [])
         ir.mark_run()
-        names = ir.reflect(history, _idle_reflect_ask)
+        result = ir.reflect_pass(
+            history, _idle_reflect_ask, memory_lines=_memory_lines()
+        )
     except Exception as e:
         log(f"IDLE_REFLECT_ERROR: {e}")
-        return []
-    log(f"IDLE_REFLECT: {len(names)} draft(s): {', '.join(names) or '-'}")
-    if names and announce:
+        return ir.PassResult()
+    names = result.skills
+    log(
+        f"IDLE_REFLECT: {len(names)} draft(s): {', '.join(names) or '-'}; "
+        f"{len(result.notes)} note(s)"
+    )
+    if (names or result.notes) and announce:
         try:
             cols = shutil.get_terminal_size((80, 24)).columns
-            msg = f"      🥷  {len(names)} skill draft(s) waiting: /skill inbox"
+            bits = []
+            if names:
+                bits.append(f"{len(names)} skill draft(s): /skill inbox")
+            if result.notes:
+                bits.append(f"{len(result.notes)} note(s): /note inbox")
+            msg = "      🥷  waiting: " + "  ·  ".join(bits)
             sys.stdout.write(
                 "\x1b[s\x1b[1A\r\x1b[2K" + msg[: max(0, cols - 2)] + "\x1b[u"
             )
             sys.stdout.flush()
         except Exception:
             pass
-    return names
+    return result
+
+
+def _handle_note_inbox(rest: list) -> None:
+    """/note inbox [save|drop <id>]: memory notes the idle pass proposed. Nothing
+    reaches memory until `save`, which uses the same guarded writer as `remember:`."""
+    import idle_reflect as ir
+
+    sub = rest[0].lower() if rest else ""
+    nid = rest[1] if len(rest) > 1 else ""
+    if sub in ("save", "drop"):
+        if not nid:
+            print(f"  {W}usage: note inbox {sub} <id>{X}")
+            return
+        fact = ir.load_note(nid)
+        if fact is None:
+            print(f"  {Y}no note '{nid}'.{X} {D}/note inbox lists them.{X}")
+            return
+        if sub == "drop":
+            ir.drop_note(nid)
+            print(f"  {D}dropped the note.{X}")
+            return
+        if confirm_remember(fact):
+            ir.drop_note(nid)
+            log(f"NOTE_INBOX_SAVED: {fact[:80]}")
+        else:
+            print(
+                f"  {Y}not saved{X} {D}(memory refused it or already has it). "
+                f"/note inbox drop {nid} removes it.{X}"
+            )
+        return
+    notes = ir.list_notes()
+    if not notes:
+        print(
+            f"  {D}no memory notes waiting. /reflect now looks through your recent chats.{X}"
+        )
+        return
+    print(f"\n  {BC}memory notes waiting:{X} {len(notes)}")
+    for note_id, fact in notes:
+        print(f"    {BW}{note_id}{X}  {fact}")
+    print(f"\n  {D}/note inbox save <id>  ·  /note inbox drop <id>{X}\n")
 
 
 def _handle_reflect(rest: list, history: list) -> None:
@@ -24150,19 +24213,24 @@ def _handle_reflect(rest: list, history: list) -> None:
         return
     if sub == "now":
         print(f"  {D}reading this thread and the last 24 hours of chats...{X}")
-        names = _idle_reflect_pass(announce=False)
+        result = _idle_reflect_pass(announce=False)
+        names = result.skills
         if names:
             print(
                 f"  {G}{len(names)} draft(s) waiting:{X} {', '.join(names)}  {D}(/skill inbox){X}"
             )
-        else:
-            print(f"  {D}nothing new worth a skill.{X}")
+        if result.notes:
+            word = "note" if len(result.notes) == 1 else "notes"
+            print(f"  {G}{len(result.notes)} {word} waiting{X}  {D}(/note inbox){X}")
+        if not names and not result.notes:
+            print(f"  {D}nothing new worth a skill or a note.{X}")
         return
     state = "on" if ir.enabled() else "off"
     print(
-        f"  reflect is {BW}{state}{X}  {D}· drafts waiting: {len(ir.list_drafts())}{X}"
+        f"  reflect is {BW}{state}{X}  {D}· drafts waiting: {len(ir.list_drafts())}"
+        f" · notes waiting: {len(ir.list_notes())}{X}"
     )
-    print(f"  {D}/reflect on | off | now  ·  /skill inbox{X}")
+    print(f"  {D}/reflect on | off | now  ·  /skill inbox  ·  /note inbox{X}")
 
 
 def _ask_for_skill(messages: list) -> str:

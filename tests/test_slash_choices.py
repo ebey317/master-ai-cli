@@ -201,3 +201,10 @@ def test_agents_run_puts_the_picked_name_in_the_box_for_the_task(monkeypatch):
     app._menu.handle_key("enter")
     assert ran == []  # not run yet: it still needs a task
     assert app._input.buffer.document.text == "agents run code_reviewer "
+
+
+def test_note_inbox_save_and_drop_offer_the_waiting_notes_by_id(home):
+    ir.reflect_pass([], lambda m: "=== NOTE ===\nFACT: Prefers plain updates\n")
+    ((nid, _),) = ir.list_notes()
+    for command in ("note inbox save", "note inbox drop"):
+        assert sc.choices_for(command) == [(nid, "Prefers plain updates")]
