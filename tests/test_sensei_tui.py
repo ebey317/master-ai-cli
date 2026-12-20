@@ -145,3 +145,19 @@ class TestOptionsMenuInRealTerminal(unittest.TestCase):
     def test_escape_closes_the_menu_and_sends_nothing(self):
         submitted, screen = self._run([(b"/mode", 1), (b"\r", 2), (b"\x1b", 2)])
         self.assertEqual(submitted.strip(), "", screen[-1500:])
+
+
+# --- type-to-filter and Tab in the options menu (Hermes parity, Lijah 2026-12-20) ---
+# Oracle: Hermes' own ranking (command prefix/word/substring, then description) and its
+# Tab rule (accept the highlighted choice, then open the next level).
+
+
+def test_tab_keeps_the_slash_and_opens_the_next_level_for_a_command_with_options():
+    assert sensei_tui.tab_accept_text("mode") == ("/mode ", True)
+    assert sensei_tui.tab_accept_text("reason") == ("/reason ", True)
+
+
+def test_tab_on_a_payload_command_waits_for_text_and_on_a_plain_one_just_completes():
+    assert sensei_tui.tab_accept_text("remember:") == ("/remember:", False)
+    assert sensei_tui.tab_accept_text("read") == ("/read ", False)
+    assert sensei_tui.tab_accept_text("doctor") == ("/doctor", False)

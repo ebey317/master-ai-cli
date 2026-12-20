@@ -34,6 +34,7 @@ import math
 import os
 import re
 import shutil
+import string
 import threading
 import time
 from collections.abc import Callable
@@ -49,6 +50,7 @@ from prompt_toolkit.filters import Condition, has_focus
 from prompt_toolkit.formatted_text import ANSI, FormattedText
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.key_binding.bindings.completion import generate_completions
 from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout import Layout
 from prompt_toolkit.layout.containers import (
@@ -232,6 +234,20 @@ def _is_payload_command(command: str) -> bool:
         "dl",
         "mesh ask",
     )
+
+
+def tab_accept_text(command: str) -> tuple[str, bool]:
+    """(input text, open the next level?) after Tab accepts a slash-popup choice.
+    The slash stays, so the popup keeps working; a command with options, or one
+    that wants a typed value, gets a trailing space so its next level opens."""
+    base = command.strip()
+    if base.endswith(":"):
+        return "/" + base, False  # "remember:" waits right at the colon
+    if base in COMMAND_OPTION_GROUPS:
+        return "/" + base + " ", True
+    if _is_payload_command(base):
+        return "/" + base + " ", False
+    return "/" + base, False
 
 
 def _menu_prefix(text: str) -> str | None:
@@ -1681,11 +1697,66 @@ class SenseiApp:
         def _picker_cancel(event):
             self._close_picker()
 
-        for _k in ("up", "down", "left", "right", "enter", "escape", "c-c"):
+        for _k in (
+            "up",
+            "down",
+            "left",
+            "right",
+            "enter",
+            "tab",
+            "backspace",
+            "escape",
+            "c-c",
+        ):
 
             @kb.add(_k, filter=Condition(lambda: self._menu_visible), eager=True)
             def _menu_key(event, _k=_k):
                 self._menu_key("escape" if _k == "c-c" else _k)
+
+        # Typing in an open menu filters it (Hermes-style) instead of landing in
+        # the input box hidden behind it.
+        for _ch in string.ascii_letters + string.digits + string.punctuation + " ":
+
+            @kb.add(_ch, filter=Condition(lambda: self._menu_visible), eager=True)
+            def _menu_char(event, _ch=_ch):
+                self._menu_key(_ch)
+
+        # Tab in the slash popup: accept the highlighted command, keep the slash,
+        # and open its options (or its pick list) straight away -- Hermes'
+        # "accept, then show the next level". Any other text keeps the stock Tab
+        # (including @file completion).
+        @kb.add(
+            "tab",
+            filter=has_focus(self._input)
+            & Condition(lambda: not self._menu_visible and not self._picker_visible),
+            eager=True,
+        )
+        def _tab_accept(event):
+            buf = event.current_buffer
+            state = buf.complete_state
+            chosen = (
+                state.current_completion.text
+                if state and state.current_completion is not None
+                else None
+            )
+            if chosen is None:
+                text = buf.text
+                if not text.startswith("/") or "\n" in text:
+                    generate_completions(event)
+                    return
+                matches = _menu_command_matches(text)
+                if not matches:
+                    return
+                chosen = matches[0]
+            if state:
+                buf.cancel_completion()
+            if slash_choices.choices_for(chosen):
+                self._open_values_menu(chosen, slash_choices.choices_for(chosen))
+                return
+            new_text, goes_on = tab_accept_text(chosen)
+            buf.document = Document(new_text, len(new_text))
+            if goes_on:
+                buf.start_completion(select_first=False)
 
         @kb.add("enter", filter=has_focus(self._input))
         def _submit(event):
@@ -2633,7 +2704,7 @@ class SenseiApp:
         )
         dialog = Dialog(
             title=m.title,
-            body=Box(Window(control, height=len(m.rows) + 1), padding=0),
+            body=Box(Window(control, height=max(1, len(m.rows)) + 1), padding=0),
             buttons=[],
             width=Dimension(preferred=74),
             with_background=True,

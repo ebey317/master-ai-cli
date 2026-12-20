@@ -6,6 +6,7 @@ Pure logic, no terminal code, so it can be tested directly. The TUI draws
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -131,8 +132,12 @@ class ChoiceMenu:
 @dataclass
 class OptionsMenu:
     """One command's options, each with what it does (2026-12-19, Lijah:
-    "everything to have a menu like that"). Up/Down move, Enter or Right
-    picks, Left or Esc closes without doing anything."""
+    "everything to have a menu like that"). Up/Down move, Enter, Right or Tab
+    picks, Left or Esc closes without doing anything.
+
+    2026-12-20 (Lijah, after looking at Hermes' palette): typing filters the
+    list. A match in the command name ranks above one in the description, so
+    the likely row is on top; Backspace widens it again."""
 
     title: str
     options: list[tuple[str, str]]  # (command, what it does)
@@ -140,28 +145,64 @@ class OptionsMenu:
     prefix: str = "/"  # "" for a list of values (names), "/" for commands
     index: int = 0
     closed: bool = field(default=False, init=False)
+    filter: str = field(default="", init=False)
+
+    @property
+    def visible(self) -> list[tuple[str, str]]:
+        """The options that match what has been typed, best match first."""
+        q = self.filter.strip().lower()
+        if not q:
+            return list(self.options)
+        ranked = []
+        for order, (command, hint) in enumerate(self.options):
+            name = command.lower()
+            if name.startswith(q):
+                rank = 0
+            elif any(w.startswith(q) for w in re.split(r"[\s:/_-]+", name) if w):
+                rank = 1
+            elif q in name:
+                rank = 2
+            elif q in hint.lower():
+                rank = 3
+            else:
+                continue
+            ranked.append((rank, order, (command, hint)))
+        ranked.sort(key=lambda t: (t[0], t[1]))
+        return [row for _, _, row in ranked]
 
     @property
     def rows(self) -> list[MenuRow]:
-        return [MenuRow(c, c, [(c, c)]) for c, _ in self.options]
+        return [MenuRow(c, c, [(c, c)]) for c, _ in self.visible]
+
+    def _set_filter(self, text: str) -> None:
+        self.filter = text
+        self.index = 0
 
     def handle_key(self, key: str) -> None:
-        if self.closed or not self.options:
+        if self.closed:
             return
-        if key == "down":
-            self.index = (self.index + 1) % len(self.options)
+        shown = self.visible
+        if key in ("escape", "left"):
+            self.closed = True
+        elif key == "backspace":
+            self._set_filter(self.filter[:-1])
+        elif len(key) == 1 and key.isprintable():
+            self._set_filter(self.filter + key)
+        elif not shown:
+            return  # nothing is listed: only Esc/Left/Backspace/typing do anything
+        elif key == "down":
+            self.index = (self.index + 1) % len(shown)
         elif key == "up":
-            self.index = (self.index - 1) % len(self.options)
-        elif key in ("enter", "right"):
+            self.index = (self.index - 1) % len(shown)
+        elif key in ("enter", "right", "tab"):
             self.closed = True
-            self.on_pick(self.options[self.index][0])
-        elif key in ("escape", "left"):
-            self.closed = True
+            self.on_pick(shown[self.index][0])
 
     def render_lines(self) -> list[tuple[str, str]]:
-        width = max((len(c) for c, _ in self.options), default=0) + 3
+        shown = self.visible
+        width = max((len(c) for c, _ in shown), default=0) + 3
         out = []
-        for i, (command, hint) in enumerate(self.options):
+        for i, (command, hint) in enumerate(shown):
             cur = "> " if i == self.index else "  "
             out.append(
                 (
@@ -169,9 +210,13 @@ class OptionsMenu:
                     f"{cur}{self.prefix}{command:<{width}}{hint}".rstrip(),
                 )
             )
-        out.append(
-            ("class:menu.hint", "  Up/Down move   Enter or Right choose   Esc back")
-        )
+        if not shown:
+            out.append(("class:menu.row", "  no match"))
+        if self.filter:
+            footer = f"  filter: {self.filter}   Backspace erases   Esc back"
+        else:
+            footer = "  Up/Down move   type to filter   Enter or Tab choose   Esc back"
+        out.append(("class:menu.hint", footer))
         return out
 
 
