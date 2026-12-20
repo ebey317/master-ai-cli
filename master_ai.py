@@ -13363,6 +13363,7 @@ def _idle_tips_runner() -> bool:
     GRACE_SEC = 30.0
     ROTATE_SEC = 5.0
     last_rotate = 0.0
+    reflected = False  # one idle pass per stretch away
 
     def _buffer_has_text() -> bool:
         try:
@@ -13386,6 +13387,7 @@ def _idle_tips_runner() -> bool:
                 tip_on_screen = False
             idle_since = time.time()
             last_rotate = 0.0
+            reflected = False
             if _IDLE_STOP.wait(0.4):
                 break
             continue
@@ -13401,6 +13403,7 @@ def _idle_tips_runner() -> bool:
                 tip_on_screen = False
             idle_since = time.time()  # whenever they clear the line, 30s starts fresh
             last_rotate = 0.0
+            reflected = False
             if _IDLE_STOP.wait(0.4):
                 break
             continue
@@ -13411,6 +13414,17 @@ def _idle_tips_runner() -> bool:
             if _IDLE_STOP.wait(0.4):
                 break
             continue
+
+        # Away long enough: one bounded skill-drafting pass (off by default).
+        if not reflected:
+            try:
+                import idle_reflect as _ir
+
+                if _ir.should_run(idle_for):
+                    reflected = True
+                    threading.Thread(target=_idle_reflect_pass, daemon=True).start()
+            except Exception:
+                pass
 
         # We're past the grace period. Show or rotate tip.
         now = time.time()
@@ -21867,6 +21881,10 @@ def main() -> None:
             _handle_skill_cmd(cmd, history)
             continue
 
+        if lo == "reflect" or lo.startswith("reflect "):
+            _handle_reflect(cmd.split()[1:], history)
+            continue
+
         # ── AI Engineering from Scratch tutor commands ─────────────────
         # 2026-09-28. Thin wrapper over aies_tutor.py so Sensei can run
         # the curriculum's prose-based skills (start-learning, learn,
@@ -24003,6 +24021,129 @@ def _print_skill_draft(p: Any) -> None:
     )
 
 
+def _handle_skill_inbox(rest: list) -> None:
+    """/skill inbox [show|save|drop <name>]: drafts the idle pass wrote. Nothing
+    becomes a real skill until `save`, which uses the guarded writer."""
+    import idle_reflect as ir
+    import skill_learning as sl
+
+    sub = rest[0].lower() if rest else ""
+    name = rest[1] if len(rest) > 1 else ""
+    if sub in ("show", "save", "drop"):
+        if not name:
+            print(f"  {W}usage: skill inbox {sub} <name>{X}")
+            return
+        draft = ir.load_draft(name)
+        if draft is None:
+            print(f"  {Y}no draft called '{name}'.{X} {D}/skill inbox lists them.{X}")
+            return
+        if sub == "show":
+            _print_skill_draft(draft)
+        elif sub == "drop":
+            ir.drop_draft(name)
+            print(f"  {D}dropped the draft '{name}'.{X}")
+        else:
+            overwrite = len(rest) > 2 and rest[2].lower() == "overwrite"
+            try:
+                path = sl.save(draft, overwrite=overwrite)
+            except sl.SkillExists as e:
+                print(f"  {Y}'{name}' already exists.{X} What would change:\n")
+                for ln in e.diff.splitlines()[:40]:
+                    print(f"    {ln}")
+                print(
+                    f"\n  {D}/skill inbox save {name} overwrite replaces it; /skill inbox drop {name} keeps the old one.{X}"
+                )
+                return
+            except sl.ProposalError as e:
+                print(f"  {W}not saved: {e}{X}")
+                return
+            ir.drop_draft(name)
+            log(f"SKILL_INBOX_SAVED: {path}")
+            print(f"  {G}saved{X} {path}")
+        return
+    drafts = ir.list_drafts()
+    if not drafts:
+        print(
+            f"  {D}no skill drafts waiting. /reflect now looks through your recent chats.{X}"
+        )
+        return
+    print(f"\n  {BC}skill drafts waiting:{X} {len(drafts)}")
+    for d in drafts:
+        print(f"    {BW}{d.name}{X}  {D}{d.description[:90]}{X}")
+    print(
+        f"\n  {D}/skill inbox show <name>  ·  /skill inbox save <name>  ·  /skill inbox drop <name>{X}\n"
+    )
+
+
+def _idle_reflect_ask(messages: list) -> str:
+    """The cheap model for the idle pass (REFLECT_MODEL, default mimo-flash), then
+    the free cloud lane. Never raises."""
+    model = (_settings_get("REFLECT_MODEL", "mimo-flash") or "mimo-flash").strip()
+    try:
+        text = (ask_model_router(messages, model=model)[0] or "").strip()
+    except Exception:
+        text = ""
+    return text or (_ask_cloud_for_label(messages) or "")
+
+
+def _idle_reflect_pass(announce: bool = True) -> list:
+    """One bounded pass over this thread and the last day's chats. Drafts go to
+    the inbox only. Safe to call from the idle thread; returns the saved names."""
+    import idle_reflect as ir
+
+    try:
+        history = list(globals().get("GLOBAL_HISTORY") or [])
+        ir.mark_run()
+        names = ir.reflect(history, _idle_reflect_ask)
+    except Exception as e:
+        log(f"IDLE_REFLECT_ERROR: {e}")
+        return []
+    log(f"IDLE_REFLECT: {len(names)} draft(s): {', '.join(names) or '-'}")
+    if names and announce:
+        try:
+            cols = shutil.get_terminal_size((80, 24)).columns
+            msg = f"      🥷  {len(names)} skill draft(s) waiting: /skill inbox"
+            sys.stdout.write(
+                "\x1b[s\x1b[1A\r\x1b[2K" + msg[: max(0, cols - 2)] + "\x1b[u"
+            )
+            sys.stdout.flush()
+        except Exception:
+            pass
+    return names
+
+
+def _handle_reflect(rest: list, history: list) -> None:
+    """/reflect [on|off|now|status]: the idle skill-drafting pass."""
+    import idle_reflect as ir
+
+    sub = rest[0].lower() if rest else "status"
+    if sub in ("on", "off"):
+        ir.set_enabled(sub == "on")
+        state = "on" if sub == "on" else "off"
+        extra = (
+            " It runs after about 2 minutes away, at most once an hour, and only writes drafts."
+            if sub == "on"
+            else ""
+        )
+        print(f"  {G}reflect is {state}.{X}{D}{extra}{X}")
+        return
+    if sub == "now":
+        print(f"  {D}reading this thread and the last 24 hours of chats...{X}")
+        names = _idle_reflect_pass(announce=False)
+        if names:
+            print(
+                f"  {G}{len(names)} draft(s) waiting:{X} {', '.join(names)}  {D}(/skill inbox){X}"
+            )
+        else:
+            print(f"  {D}nothing new worth a skill.{X}")
+        return
+    state = "on" if ir.enabled() else "off"
+    print(
+        f"  reflect is {BW}{state}{X}  {D}· drafts waiting: {len(ir.list_drafts())}{X}"
+    )
+    print(f"  {D}/reflect on | off | now  ·  /skill inbox{X}")
+
+
 def _ask_for_skill(messages: list) -> str:
     """The model that reads the conversation for /skill learn: the one the user
     chose (same router as a normal turn), then the free cloud lane. Never raises."""
@@ -24214,6 +24355,8 @@ def _handle_skill_cmd(cmd: str, history: list) -> str:
                     )
         elif _sub == "learn":
             _handle_skill_learn(_rest, history)
+        elif _sub == "inbox":
+            _handle_skill_inbox(_rest)
         elif _sub == "create":
             # 2026-09-28. Supervised skill creation from a session
             # transcript. Generates SKILL.md + recipe.py, audits them,
