@@ -24371,10 +24371,13 @@ def _handle_skill_cmd(cmd: str, history: list) -> str:
         _sub = _parts[1].lower() if len(_parts) > 1 else ""
         _rest = _parts[2:]
         if _sub in ("", "list"):
-            # bare `skill` = marketplace browse (source listing
-            # lives in `skill browse`; no legacy conflict — the
-            # old `skills`-style command family is untouched)
-            print(f"  {_sk.browse(None)}")
+            # bare `skill` = the skills you already have (2026-12-20). It used
+            # to run the marketplace browse, which failed with two sources
+            # registered; `skill browse <source>` still does that.
+            import skill_library as _lib
+
+            for _line in _lib.format_library().splitlines():
+                print(f"  {_line}" if _line else "")
         elif _sub == "browse":
             _src = _rest[0] if _rest else None
             print(f"  {_sk.browse(_src)}")

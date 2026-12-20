@@ -173,7 +173,9 @@ COMMANDS = [
     ("router stats", "routing stats per model — hits, misses, latency", False, "tools"),
     ("save session", "save current chat", False, "general"),
     ("search", "web search route", True, "tools"),
-    ("skill", "skills: browse, learn from this chat, create, audit", False, "tools"),
+    ("skill", "your skills, with what each one does", False, "tools"),
+    ("skill list", "your skills, with what each one does", False, "tools"),
+    ("skill browse", "find more skills: skill browse <source>", True, "tools"),
     (
         "skill inbox",
         "skill drafts the idle pass wrote, waiting for you",
