@@ -7468,22 +7468,18 @@ def ask_cloud_fireworks_dsv3(messages: Any) -> Any:
         return None
 
 
-_VISION_FREE_MODELS = (
-    "nvidia/nemotron-3.5-super-vl:free",
-    "google/gemma-4-31b-it:free",
-    "google/gemma-4-26b-a4b-it:free",
-)
-
-
 def _vision_models() -> list[str]:
-    """Free OpenRouter models that can read images, in try order.
+    """Free OpenRouter models that can read images, best first, found from
+    OpenRouter's own live list (capability_models) so no name goes stale.
     MASTER_AI_VISION_MODELS (comma list) overrides; non-:free slugs are
     dropped so the free-only policy still holds."""
     raw = os.environ.get("MASTER_AI_VISION_MODELS", "")
-    slugs = [m.strip() for m in raw.split(",") if m.strip()] or list(
-        _VISION_FREE_MODELS
-    )
-    return [m for m in slugs if m.endswith(":free")]
+    slugs = [m.strip() for m in raw.split(",") if m.strip()]
+    if slugs:
+        return [m for m in slugs if m.endswith(":free")]
+    import capability_models
+
+    return capability_models.find("vision", "openrouter", free_only=True)
 
 
 def _gemini_vision(messages: Any, raw: bytes, mime: str, timeout: int = 60) -> Any:
@@ -7513,7 +7509,9 @@ def _gemini_vision(messages: Any, raw: bytes, mime: str, timeout: int = 60) -> A
             }
         ]
     }
-    for model in _GEMINI_MODEL_CHAIN:
+    import capability_models
+
+    for model in capability_models.find("vision", "gemini", keys=KEYS)[:3]:
         log(f"CLOUD [gemini/vision {model}]")
         req = urllib.request.Request(
             f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
@@ -7532,7 +7530,9 @@ def _gemini_vision(messages: Any, raw: bytes, mime: str, timeout: int = 60) -> A
     return None
 
 
-_OLLAMA_VISION_MODELS = ["glm-5.3-flash:cloud", "gemma4:cloud"]
+# Successors Ollama named in a "retired" reply, remembered for this run. The
+# starting list is found from Ollama itself (capability_models), never typed here.
+_OLLAMA_VISION_MODELS: list[str] = []
 _OLLAMA_RETIRED_RE = re.compile(
     r"retired.*?Try\s+([A-Za-z0-9._:/-]+?)\.?\s*(?:\(|$)", re.S
 )
@@ -7549,9 +7549,20 @@ def _ollama_vision(messages: Any, raw: bytes, timeout: int = 60) -> Any:
     (comma list) overrides the starting list.
     """
     raw_env = os.environ.get("MASTER_AI_OLLAMA_VISION_MODELS", "")
-    models = [
-        m.strip() for m in raw_env.split(",") if m.strip()
-    ] or _OLLAMA_VISION_MODELS
+    import capability_models
+
+    models = [m.strip() for m in raw_env.split(",") if m.strip()]
+    if not models:
+        found = capability_models.find(
+            "vision",
+            "ollama",
+            base_url=OLLAMA_URL
+            if "OLLAMA_URL" in globals()
+            else "http://127.0.0.1:11434",
+        )
+        models = list(_OLLAMA_VISION_MODELS) + [
+            m for m in found if m not in _OLLAMA_VISION_MODELS
+        ]
     convo = _inject_identity(messages)
     text = "\n".join(str(m.get("content", "")) for m in convo if m.get("content"))
     img = base64.b64encode(raw).decode()
@@ -21914,6 +21925,10 @@ def main() -> None:
         #                                      silent write.
         # Existing `skill list/load` style commands elsewhere in this file
         # are untouched; these are new subcommands alongside them.
+        if lo == "capabilities" or lo.startswith("capabilities "):
+            _handle_capabilities(cmd.split()[1:])
+            continue
+
         if lo == "skill" or lo.startswith("skill "):
             _handle_skill_cmd(cmd, history)
             continue
@@ -24355,6 +24370,40 @@ def _handle_skill_learn(rest: list, history: list) -> None:
         return
     sl.save_pending(result)
     _print_skill_draft(result)
+
+
+def _handle_capabilities(rest: list) -> None:
+    """`capabilities [name]`: what the providers you can reach can do right now,
+    found from their own live lists (capability_models), never from a typed-in
+    model name. Read-only; answers are cached for six hours."""
+    import capability_models as cm
+
+    want = rest[0].lower() if rest else ""
+    if want and want not in cm.CAPABILITIES:
+        print(f"  {W}unknown capability. try: {', '.join(cm.CAPABILITIES)}{X}")
+        return
+    ollama = OLLAMA_URL if "OLLAMA_URL" in globals() else "http://127.0.0.1:11434"
+    lanes: tuple[tuple[str, str, dict[str, Any]], ...] = (
+        ("OpenRouter, free", "openrouter", {"free_only": True}),
+        ("OpenRouter, any price", "openrouter", {}),
+        ("Ollama, this machine", "ollama", {"base_url": ollama}),
+        ("Gemini", "gemini", {"keys": KEYS}),
+    )
+    for cap in [want] if want else list(cm.CAPABILITIES):
+        print(f"  {cap}")
+        shown = False
+        for label, provider, kw in lanes:
+            found = cm.find(cap, provider, **kw)
+            if found:
+                shown = True
+                more = f" (+{len(found) - 3} more)" if len(found) > 3 else ""
+                print(
+                    f"    {label:<22} {len(found):>3} found: {', '.join(found[:3])}{more}"
+                )
+        if not shown:
+            print(
+                f"    {D}none found: no provider offers it, or its list could not be reached{X}"
+            )
 
 
 def _handle_skill_cmd(cmd: str, history: list) -> str:

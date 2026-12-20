@@ -4,6 +4,7 @@ import io
 import json
 import urllib.error
 
+import capability_models
 import master_ai
 
 
@@ -37,7 +38,11 @@ def test_retired_ollama_model_is_replaced_by_the_named_successor(monkeypatch):
         )
 
     monkeypatch.setattr(master_ai.urllib.request, "urlopen", fake_urlopen)
-    monkeypatch.setattr(master_ai, "_OLLAMA_VISION_MODELS", ["old-vision:cloud"])
+    # The starting model comes from Ollama's own list (found, never typed in).
+    monkeypatch.setattr(master_ai, "_OLLAMA_VISION_MODELS", [])
+    monkeypatch.setattr(
+        capability_models, "find", lambda cap, provider, **kw: ["old-vision:cloud"]
+    )
     monkeypatch.delenv("MASTER_AI_OLLAMA_VISION_MODELS", raising=False)
     out = master_ai._ollama_vision(
         [{"role": "user", "content": "what is this?"}], b"png"
@@ -60,6 +65,14 @@ def test_openrouter_failures_fall_through_to_ollama_vision(monkeypatch, tmp_path
 
     monkeypatch.setattr(master_ai.urllib.request, "urlopen", fake_urlopen)
     monkeypatch.setitem(master_ai.KEYS, "openrouter", "x")
+    monkeypatch.setattr(master_ai, "_OLLAMA_VISION_MODELS", [])
+    monkeypatch.setattr(
+        capability_models,
+        "find",
+        lambda cap, provider, **kw: (
+            ["zz-vision:free"] if provider == "openrouter" else ["zz-eyes:cloud"]
+        ),
+    )
     assert (
         master_ai.ask_cloud_vision([{"role": "user", "content": "?"}], str(img))
         == "A code editor."
