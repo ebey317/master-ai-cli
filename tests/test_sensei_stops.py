@@ -118,6 +118,57 @@ def test_edit_bodies_are_exact(acted, tmp_path, monkeypatch):
     assert acted["edit"] == [(str(target), FILE, FILE + "# end")]
 
 
+@pytest.fixture
+def edit(acted, tmp_path, monkeypatch):
+    target = tmp_path / "a.py"
+    target.write_text(FILE)
+    monkeypatch.setattr(master_ai, "_TURN_READ_PATHS", {str(target)}, raising=False)
+
+    def send(*pairs):
+        return reply(
+            "\n".join(
+                f"EDIT: {target}\n<<<FIND\n{old}\n>>>FIND\n<<<REPLACE\n{new}\n>>>REPLACE"
+                for old, new in pairs
+            )
+        )
+
+    return send
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("        path.unlink()", "        path.unlink(missing_ok=True)"),
+        ("def stat(path):\n    try:", "def info(path):\n    try:"),
+        ("import json\n", ""),
+    ],
+)
+def test_ordinary_edits_are_accepted(acted, edit, old, new):
+    edit((old, new))
+    assert [e[1:] for e in acted["edit"]] == [(old, new)]
+
+
+def test_an_edit_that_breaks_the_file_is_refused_with_the_broken_line(acted, edit):
+    result, note = edit(("        path.unlink()", "        path.unlink("))
+    assert result is None and acted["edit"] == []
+    assert "would leave the file broken" in note and "path.unlink(" in note
+
+
+def test_later_edits_build_on_earlier_ones(acted, edit):
+    edit(
+        ("def stat(path):", "def stat(path, extra=1):"),
+        ("extra=1):", "extra=2):"),
+    )
+    assert len(acted["edit"]) == 2
+
+
+def test_following_the_edit_repair_note_works(acted, edit, tmp_path):
+    _, note = reply(f"EDIT: {tmp_path}/a.py")
+    example = note[note.index("EDIT: /") : note.index(">>>REPLACE\n\n") + 10]
+    reply(example)
+    assert len(acted["edit"]) == 1
+
+
 def test_fenced_file_keeps_repeated_lines(acted, tmp_path):
     reply(f"CREATE: {tmp_path}/a.py\n```python\n{FILE}```")
     ((_, body),) = acted["create"]

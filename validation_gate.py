@@ -119,6 +119,15 @@ def gate(collected: dict) -> tuple:
         return {}, all_blocked
 
     kept, blocked = {}, []
+    try:
+        edited = _av.EditedFiles(collected.get("create_files") or [])
+    except Exception as e:  # noqa: BLE001 - fail-closed
+        _log("FAIL-CLOSED VALIDATOR_CRASH: " + str(e))
+        reason = "validator crashed - fail-closed: " + str(e)
+        nothing: dict = {name: [] for name in collected}
+        return nothing, [
+            (n, p, reason) for n, ps in collected.items() for p in ps or []
+        ]
     for name, items in collected.items():
         survivors = []
         for payload in items or []:
@@ -129,11 +138,7 @@ def gate(collected: dict) -> tuple:
             ):
                 kind, target, content = "CREATE", payload[0], payload[1]
             elif name == "edit_ops" and isinstance(payload, (tuple, list)) and payload:
-                kind, target, content = (
-                    "EDIT",
-                    payload[0],
-                    (payload[2] if len(payload) > 2 else None),
-                )
+                kind, target, content = "EDIT", payload[0], None
             else:
                 # Explicit map, NOT derived from the list name: these names
                 # are plural and snake-cased ("run_cmds"), so deriving a kind
@@ -145,9 +150,16 @@ def gate(collected: dict) -> tuple:
                 survivors.append(payload)
                 continue
             try:
-                res = _av.validate_action(
-                    {"kind": kind, "target": target, "create_content": content}
-                )
+                if kind == "EDIT":
+                    find, replace = (*payload[1:3], None, None)[:2]
+                    res = edited.check(target, find, replace)
+                    if "would leave the file broken" in (res.reason or ""):
+                        after = edited.result_of(target, find, replace)
+                        payload = (target, after)  # the text the line number is in
+                else:
+                    res = _av.validate_action(
+                        {"kind": kind, "target": target, "create_content": content}
+                    )
             except Exception as e:  # noqa: BLE001 - fail-closed
                 _log("FAIL-CLOSED VALIDATOR_CRASH: " + str(e))
                 blocked.append(

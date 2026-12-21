@@ -27,6 +27,7 @@ through to the safeguards that already exist.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -302,6 +303,59 @@ def _validate_write(kind: str, target: Any, content: str | None) -> ValidationRe
     if err:
         return _fail(kind, target, f"{kind} content would not parse: {err}")
     return _ok(kind, target)
+
+
+class EditedFiles:
+    """Judge an EDIT by the file it leaves behind, not by its snippet.
+
+    A snippet is rarely a program on its own: every edit inside a function
+    starts indented, and a deletion has nothing to put back. Checking the
+    snippet refused both. This applies each edit to a copy in memory, in
+    order, on top of files the same reply creates.
+    """
+
+    def __init__(self, created: list) -> None:
+        self._text: dict[str, str] = {}
+        for item in created:
+            if isinstance(item, (tuple, list)) and len(item) > 1:
+                if isinstance(item[0], str) and isinstance(item[1], str):
+                    self._text[self._key(item[0])] = item[1]
+
+    @staticmethod
+    def _key(path: str) -> str:
+        return os.path.realpath(os.path.expanduser(path.strip()))
+
+    def check(self, path: Any, find: Any, replace: Any) -> ValidationResult:
+        bad = _common_shape_checks("EDIT", path)
+        if bad is not None:
+            return bad
+        if not isinstance(replace, str):
+            return _fail("EDIT", path, "EDIT carried no content block to write")
+        if not isinstance(find, str) or not find.strip():
+            return _fail("EDIT", path, "EDIT has no text to find")
+        key = self._key(path)
+        try:
+            before = self._text.get(key)
+            if before is None:
+                before = Path(key).read_text(errors="replace")
+        except OSError:
+            return _ok("EDIT", path)  # confirm_edit reports a missing file
+        if find not in before:
+            return _ok("EDIT", path)  # ... and text that is not there
+        after = before.replace(find, replace, 1)
+        error = _syntax_check_content(key, after)
+        if error and not _syntax_check_content(key, before):
+            return _fail("EDIT", path, f"EDIT would leave the file broken: {error}")
+        self._text[key] = after
+        return _ok("EDIT", path)
+
+    def result_of(self, path: str, find: str, replace: str) -> str:
+        """The file text this edit would leave, for showing where it broke."""
+        key = self._key(path)
+        before = self._text.get(key)
+        if before is None:
+            before = Path(key).read_text(errors="replace")
+        return before.replace(find, replace, 1)
 
 
 def _validate_mcp_call(target: Any) -> ValidationResult:

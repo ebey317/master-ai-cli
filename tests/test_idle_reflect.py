@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 import idle_reflect as ir
+import master_ai
 
 KEY = "sk-" + "Zy9Xw8Vu" * 4
 
@@ -26,6 +27,8 @@ def block(name, body="# T\n## Steps\n1. do it\n"):
 def home(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     (tmp_path / ".master_ai_chats").mkdir()
+    # The pass also reads Sensei's log for recurring faults; use an empty one.
+    monkeypatch.setattr(master_ai, "LOG_FILE", tmp_path / "master.log")
     return tmp_path
 
 

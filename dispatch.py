@@ -1354,10 +1354,16 @@ def _error_context(payload: Any, reason: Any) -> str:
     return f"\n  file: {payload[0]}\n{shown}" if shown else ""
 
 
+def _real_paths(paths: list) -> list:
+    """The entries that look like a path (not prose), or one placeholder."""
+    real = [p for p in paths if re.fullmatch(r"[~/]?[\w.@+~/ -]*[\w-]", p or "")]
+    return real or ["/absolute/path/to/file"]
+
+
 def _incomplete_create_note(paths: list, cut_off: bool) -> str:
     """Tell the model exactly what a complete CREATE looks like."""
-    real = [p for p in paths if re.fullmatch(r"[~/]?[\w.@+~/ -]*[\w-]", p or "")]
-    example = real[0] if real else "/absolute/path/to/file"
+    example = _real_paths(paths)[0]
+    real = [p for p in _real_paths(paths) if p in paths]
     what = (
         "The file block was opened but never closed, so the file was not written."
         if cut_off
@@ -2116,10 +2122,13 @@ def process_reply(
                 "content": (
                     "[Directive repair]\n"
                     "You emitted EDIT without complete <<<FIND / >>>FIND and "
-                    "<<<REPLACE / >>>REPLACE blocks for:\n"
-                    + "\n".join(f"- {p}" for p in malformed_edits[:5])
-                    + "\n\nRepair the same task now with a complete EDIT block, or READ "
-                    "the target file first if you need exact text."
+                    "<<<REPLACE / >>>REPLACE blocks, so nothing was changed.\n\n"
+                    "Repair the same task now, in exactly this shape:\n\n"
+                    f"EDIT: {_real_paths(malformed_edits)[0]}\n"
+                    "<<<FIND\n(exact text now in the file)\n>>>FIND\n"
+                    "<<<REPLACE\n(the new text)\n>>>REPLACE\n\n"
+                    "Each marker is on a line by itself. READ the target file "
+                    "first if you need its exact text."
                 ),
             }
         )
