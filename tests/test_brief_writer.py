@@ -60,7 +60,7 @@ COMMIT_SUBJECTS = [
 
 TEMPLATE_LINES = {
     "Morning brief",
-    "open items in the project right now",
+    "unchecked boxes in the project right now",
     "Recent notes",
     "Landed on git today",
     "Midday",
@@ -178,13 +178,15 @@ def test_three_kinds_write_named_files(kind: str, tmp_path: pathlib.Path) -> Non
     assert path.exists()
 
 
-def test_morning_lists_open_items_notes_and_commits(
+def test_morning_counts_only_unchecked_boxes_and_lists_the_rest(
     tmp_path: pathlib.Path,
 ) -> None:
     sources = write_sources(tmp_path)
     repo = make_git_repo(tmp_path)
     text = run_writer("morning", tmp_path, sources, repo).read_text(encoding="utf-8")
-    assert "3 open items in the project right now." in text
+    # Only real '- [ ]' boxes count (equals grep -c '^- \[ \]'); the
+    # claimed '[~]' box stays listed but is never counted.
+    assert "2 unchecked boxes in the project right now." in text
     assert "add the tea timer to the kitchen panel" in text
     assert "fix the squeaky door script" in text
     assert "2026-12-19 Hermes - parity MIMO results" in text
@@ -253,7 +255,12 @@ def test_nothing_is_invented(tmp_path: pathlib.Path) -> None:
 def test_counts_match_real_boxes(tmp_path: pathlib.Path) -> None:
     sources = write_sources(tmp_path)
     repo = make_git_repo(tmp_path)
-    boxes = parse_progress(sources["progress"])
-    open_count = sum(1 for b in boxes if b.state in ("open", "claimed"))
+    # The morning count must equal exactly what
+    # grep -c '^- \[ \]' would say about the same file.
+    grep_count = sum(
+        1
+        for line in sources["progress"].read_text(encoding="utf-8").splitlines()
+        if line.startswith("- [ ]")
+    )
     morning = run_writer("morning", tmp_path, sources, repo).read_text(encoding="utf-8")
-    assert f"{open_count} open items" in morning
+    assert f"{grep_count} unchecked boxes" in morning

@@ -202,9 +202,12 @@ def build_morning(
     handoff: pathlib.Path,
     repo: pathlib.Path,
 ) -> str:
-    open_count = sum(1 for b in boxes if b.state in OPEN_STATES)
+    # Lijah's rule (2026-12-20): the count is ONLY real unchecked boxes —
+    # it must equal grep -c '^- \[ \]' ~/MD/PROGRESS.md, read fresh each
+    # run. Claimed ([~]) boxes are listed below but not counted.
+    open_count = sum(1 for b in boxes if b.state == "open")
     lines = [f"# Morning brief — {date}", ""]
-    lines.append(f"{open_count} open items in the project right now.")
+    lines.append(f"{open_count} unchecked boxes in the project right now.")
     lines += ["", "## Still open", ""]
     open_bullets = _open_list(boxes, progress, MORNING_OPEN_CAP)
     lines += open_bullets or ["- Nothing open right now."]
