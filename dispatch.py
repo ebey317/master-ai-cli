@@ -33,6 +33,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import time
 from pathlib import Path
@@ -418,6 +419,131 @@ def _resume_skill_reply_from_turn(user_text: Any, history: Any) -> Any:
         return f"Skill resume failed: {type(e).__name__}: {e}"
 
 
+def _native_call_to_directive(raw_name: str, params: list, body: str) -> str:
+    """One native tool call, whatever its markup, as a directive. `params` is a
+    list of (name, value). Returns "" when the call carries nothing to do."""
+    name = _XML_FUNCTION_NAME_ALIASES.get(
+        raw_name.strip().lower(), raw_name.strip().upper()
+    )
+    pmap = {str(k).strip().lower(): (v or "") for k, v in params}
+    if name == "GREP" and pmap.get("pattern"):
+        where = shlex.quote(pmap.get("path", "").strip() or ".")
+        only = pmap.get("glob", "").strip()
+        only = f" --include={shlex.quote(only)}" if only else ""
+        found = shlex.quote(" ".join(pmap["pattern"].split("\n")))
+        return f"RUN: grep -rnE{only} -e {found} {where} | head -100"
+    # CREATE/EDIT often carry their payload under data/content/old/new
+    # rather than a single "command" parameter. Emit a real block so
+    # the body is not mistaken for the target path.
+    if name == "CREATE":
+        path = next(
+            (
+                pmap[k]
+                for k in ("path", "file_path", "file", "filename", "name")
+                if pmap.get(k)
+            ),
+            None,
+        )
+        content = next(
+            (
+                pmap[k]
+                for k in ("content", "file_text", "data", "body", "text", "code")
+                if k in pmap
+            ),
+            None,
+        )
+        if path and content is not None:
+            content_lines = content.strip("\n").splitlines()
+            if content_lines and content_lines[0].strip().upper() == "<<<CONTENT":
+                content_lines = content_lines[1:]
+            if content_lines and content_lines[-1].strip().upper() == "CONTENT":
+                content_lines = content_lines[:-1]
+            content = "\n".join(content_lines).strip("\n")
+            return f"CREATE: {path.strip()}\n<<<CONTENT\n{content}\n>>>CONTENT"
+    elif name == "EDIT":
+        path = next(
+            (
+                pmap[k]
+                for k in ("path", "file_path", "file", "filename", "name")
+                if pmap.get(k)
+            ),
+            None,
+        )
+        old_text = next(
+            (
+                pmap[k]
+                for k in (
+                    "old",
+                    "old_code",
+                    "old_text",
+                    "old_string",
+                    "old_str",
+                    "find",
+                )
+                if k in pmap
+            ),
+            None,
+        )
+        new_text = next(
+            (
+                pmap[k]
+                for k in (
+                    "new",
+                    "new_code",
+                    "new_text",
+                    "new_string",
+                    "new_str",
+                    "replace",
+                )
+                if k in pmap
+            ),
+            None,
+        )
+        if path and old_text is not None and new_text is not None:
+            return (
+                f"EDIT: {path.strip()}\n<<<FIND\n"
+                f"{old_text.strip(chr(10))}\n>>>FIND\n"
+                f"<<<REPLACE\n{new_text.strip(chr(10))}\n>>>REPLACE"
+            )
+    # 2026-12-19: MiMo sometimes batches directives as one call:
+    # <function=server-dispatch><parameter=directives>["RUN cmd", ...]
+    # Each string is "VERB rest". Without this the web chat ended on
+    # the raw markup and never ran anything.
+    _batch = pmap.get("directives")
+    if _batch is not None:
+        try:
+            import json as _json
+
+            _items = _json.loads(_batch.strip())
+        except Exception:
+            _items = None
+        if isinstance(_items, list):
+            _lines = []
+            for _it in _items:
+                _mm = re.match(
+                    r"^\s*([A-Za-z_]+)\s*:?\s+(.+?)\s*$", str(_it), re.DOTALL
+                )
+                if _mm:
+                    _lines.append(
+                        f"{_mm.group(1).upper()}: "
+                        + " ".join(
+                            ln.strip() for ln in _mm.group(2).splitlines() if ln.strip()
+                        )
+                    )
+            if _lines:
+                return "\n".join(_lines)
+    # Prefer a "command" parameter when one exists — bash/shell-style
+    # calls commonly carry an extra "description" parameter alongside
+    # it, which is not the payload to execute.
+    payload = next((v for k, v in params if k.strip().lower() == "command"), None)
+    if payload is None:
+        payload = params[0][1] if params else body
+    payload = " ".join(line.strip() for line in payload.splitlines() if line.strip())
+    if not name or not payload:
+        return ""
+    return f"{name}: {payload}"
+
+
 def _json_tool_call_to_directive_line(name: Any, arguments: Any) -> Any:
     """Shared conversion for both JSON-shaped formats above: a {"name":
     ..., "arguments": {...}} dict becomes one `X: payload` directive line.
@@ -437,21 +563,14 @@ def _json_tool_call_to_directive_line(name: Any, arguments: Any) -> Any:
     made every call site carry a lie."""
     if not isinstance(name, str) or not name.strip():
         return None
-    directive_name = _XML_FUNCTION_NAME_ALIASES.get(
-        name.strip().lower(), name.strip().upper()
-    )
     if isinstance(arguments, dict):
-        payload = arguments.get("command")
-        if payload is None and arguments:
-            payload = next(iter(arguments.values()))
-    else:
-        payload = arguments
-    if not isinstance(payload, str) or not payload.strip():
+        params = [(str(k), v) for k, v in arguments.items() if isinstance(v, str)]
+        if not params:
+            return None
+        return _native_call_to_directive(name, params, "") or None
+    if not isinstance(arguments, str):
         return None
-    payload = " ".join(line.strip() for line in payload.splitlines() if line.strip())
-    if not payload:
-        return None
-    return f"{directive_name}: {payload}"
+    return _native_call_to_directive(name, [], arguments) or None
 
 
 def _same_command(recorded: Any, cmd: Any) -> bool:
@@ -546,18 +665,9 @@ def _xml_tool_calls_to_directives(reply: str) -> Any:
     if "<invoke" in reply:
 
         def _conv(m: Any) -> Any:
-            name = m.group(1).strip().upper()
-            body = m.group(2)
-            params = _XML_PARAM_RE.findall(body)
-            payload = params[0][1] if params else body
-            # Collapse line breaks and indentation noise, but preserve intentional
-            # spaces inside quoted strings and heredoc bodies.
-            payload = " ".join(
-                line.strip() for line in payload.splitlines() if line.strip()
+            return _native_call_to_directive(
+                m.group(1), _XML_PARAM_RE.findall(m.group(2)), m.group(2)
             )
-            if not name or not payload:
-                return ""
-            return f"{name}: {payload}"
 
         matches = list(_XML_INVOKE_RE.finditer(reply))
         if matches:
@@ -583,118 +693,21 @@ def _xml_tool_calls_to_directives(reply: str) -> Any:
                 # The reply was only the tool-call block (plus spacing left
                 # over from stripped wrappers/markers): return clean
                 # directive lines with no leading/trailing whitespace.
-                reply = "\n".join(
-                    line.strip() for line in reply.splitlines() if line.strip()
+                shielded, kept = reply_bodies.shield(reply)
+                reply = kept.restore(
+                    "\n".join(x.strip() for x in shielded.splitlines() if x.strip())
                 )
 
     if "<function" in reply.lower():
 
         def _conv_fn(m: Any) -> Any:
-            raw_name = m.group(1).strip().lower()
-            name = _XML_FUNCTION_NAME_ALIASES.get(raw_name, raw_name.upper())
-            body = m.group(2)
-            params = _XML_FUNCTION_PARAM_RE.findall(body)
-            pmap = {str(k).strip().lower(): (v or "") for k, v in params}
-            # CREATE/EDIT often carry their payload under data/content/old/new
-            # rather than a single "command" parameter. Emit a real block so
-            # the body is not mistaken for the target path.
-            if name == "CREATE":
-                path = next(
-                    (pmap[k] for k in ("path", "file", "name") if pmap.get(k)),
-                    None,
-                )
-                content = next(
-                    (
-                        pmap[k]
-                        for k in ("content", "data", "body", "text", "code")
-                        if k in pmap
-                    ),
-                    None,
-                )
-                if path and content is not None:
-                    content_lines = content.strip("\n").splitlines()
-                    if (
-                        content_lines
-                        and content_lines[0].strip().upper() == "<<<CONTENT"
-                    ):
-                        content_lines = content_lines[1:]
-                    if content_lines and content_lines[-1].strip().upper() == "CONTENT":
-                        content_lines = content_lines[:-1]
-                    content = "\n".join(content_lines).strip("\n")
-                    return f"CREATE: {path.strip()}\n<<<CONTENT\n{content}\nCONTENT"
-            elif name == "EDIT":
-                path = next(
-                    (pmap[k] for k in ("path", "file", "name") if pmap.get(k)),
-                    None,
-                )
-                old_text = next(
-                    (
-                        pmap[k]
-                        for k in ("old", "old_code", "old_text", "find")
-                        if k in pmap
-                    ),
-                    None,
-                )
-                new_text = next(
-                    (
-                        pmap[k]
-                        for k in ("new", "new_code", "new_text", "replace")
-                        if k in pmap
-                    ),
-                    None,
-                )
-                if path and old_text is not None and new_text is not None:
-                    return (
-                        f"EDIT: {path.strip()}\n<<<FIND\n"
-                        f"{old_text.strip(chr(10))}\n>>>FIND\n"
-                        f"<<<REPLACE\n{new_text.strip(chr(10))}\n>>>REPLACE"
-                    )
-            # 2026-12-19: MiMo sometimes batches directives as one call:
-            # <function=server-dispatch><parameter=directives>["RUN cmd", ...]
-            # Each string is "VERB rest". Without this the web chat ended on
-            # the raw markup and never ran anything.
-            _batch = pmap.get("directives")
-            if _batch is not None:
-                try:
-                    import json as _json
-
-                    _items = _json.loads(_batch.strip())
-                except Exception:
-                    _items = None
-                if isinstance(_items, list):
-                    _lines = []
-                    for _it in _items:
-                        _mm = re.match(
-                            r"^\s*([A-Za-z_]+)\s*:?\s+(.+?)\s*$", str(_it), re.DOTALL
-                        )
-                        if _mm:
-                            _lines.append(
-                                f"{_mm.group(1).upper()}: "
-                                + " ".join(
-                                    ln.strip()
-                                    for ln in _mm.group(2).splitlines()
-                                    if ln.strip()
-                                )
-                            )
-                    if _lines:
-                        return "\n".join(_lines)
-            # Prefer a "command" parameter when one exists — bash/shell-style
-            # calls commonly carry an extra "description" parameter alongside
-            # it, which is not the payload to execute.
-            payload = next(
-                (v for k, v in params if k.strip().lower() == "command"), None
+            call = _native_call_to_directive(
+                m.group(1), _XML_FUNCTION_PARAM_RE.findall(m.group(2)), m.group(2)
             )
-            if payload is None:
-                payload = params[0][1] if params else body
-            payload = " ".join(
-                line.strip() for line in payload.splitlines() if line.strip()
-            )
-            if not name or not payload:
-                return ""
             # An unclosed call ends where the next one begins; keep each on
             # its own line so two calls never fuse into one directive.
             closed = re.search(r"</function\s*>\s*$", m.group(0), re.IGNORECASE)
-            return f"{name}: {payload}" + ("" if closed else "\n")
+            return call + ("\n" if call and not closed else "")
 
         reply = _XML_FUNCTION_RE.sub(_conv_fn, reply)
 
@@ -3237,6 +3250,7 @@ def process_reply(
         typo = _typo_reason(blocked, getattr(_ma(), "_LAST_HOOK_BLOCK", None))
         if typo:
             _append_typo_feedback(kind, blocked.get("command", cmd), typo)
+            _ma()._LAST_HOOK_BLOCK = {}  # reported; not the next action's block
             _ma()._LAST_BLOCKED_ACTION = {}
             return True
         _flush_ran_ok()

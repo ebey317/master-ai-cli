@@ -23,7 +23,10 @@ _DIRECTIVE_RE = re.compile(
     r"(?::|\s*$)"
 )
 _FENCE_RE = re.compile(r"^\s*```")
-_TRAILING_TAGS_RE = re.compile(r"(?:\s*</?[A-Za-z][\w:-]*\s*/?>)+\s*$")
+# `</br>`, `</parameter>`, and DeepSeek's marked form `</｜DSML｜ parameter>`.
+_TRAILING_TAGS_RE = re.compile(
+    r"(?:\s*</?\s*(?:\uff5c{1,2}DSML\uff5c{1,2}\s*)?[A-Za-z][\w:-]*\s*/?>)+\s*$"
+)
 _KINDS = ("CONTENT", "FIND", "REPLACE")
 _MAX_OVERLAP = 40
 

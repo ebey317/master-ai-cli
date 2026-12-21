@@ -2492,6 +2492,14 @@ _XML_FUNCTION_NAME_ALIASES = {
     "run_shell": "RUN",
     "run_shell_command": "RUN",
     "terminal": "RUN",
+    "read_file": "READ",
+    "view_file": "READ",
+    "write": "CREATE",
+    "write_file": "CREATE",
+    "create_file": "CREATE",
+    "edit_file": "EDIT",
+    "str_replace": "EDIT",
+    "search_files": "GREP",
 }
 
 _JSON_TOOL_CALL_RE = re.compile(

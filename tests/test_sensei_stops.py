@@ -54,6 +54,11 @@ def stat(path):
 """
 
 
+@pytest.fixture(autouse=True)
+def auto_mode(monkeypatch):
+    monkeypatch.setattr(master_ai, "MODE", "auto")
+
+
 @pytest.fixture
 def acted(monkeypatch):
     """Record what a reply makes Sensei do, without doing any of it."""
@@ -193,6 +198,7 @@ def test_command_after_a_file_still_runs(acted, tmp_path):
     [
         ("ls -la /tmp</br>", "ls -la /tmp"),
         ("ls -la /tmp<br/>", "ls -la /tmp"),
+        ("cat /tmp/a.py</\uff5cDSML\uff5c parameter>", "cat /tmp/a.py"),
         ("echo '<b>hi</b>'", "echo '<b>hi</b>'"),
         ('echo "one<br>"', 'echo "one<br>"'),
     ],
@@ -215,9 +221,60 @@ def test_a_failed_command_is_worked_on_not_closed(tmp_path):
     assert note.startswith("[TOOL FAILED]") and "The task is not over" in note
 
 
+def test_a_reported_typo_is_not_blamed_on_the_next_file(tmp_path, monkeypatch):
+    reply("RUN: ls (tmp")
+    monkeypatch.setattr(master_ai, "confirm_create", lambda *_a: False)
+    _, note = reply(create(tmp_path / "a.txt", "hello"))
+    assert "ls (tmp" not in note
+
+
 def test_a_real_refusal_still_says_stop():
     _, note = reply("RUN: rm -rf /")
     assert "This was a SAFETY block" in note
+
+
+# ── native tool calls ────────────────────────────────────────────────────
+def invoke(name, mark="", **params):
+    inner = "".join(
+        f'<{mark}parameter name="{k}" string="true">{v}</{mark}parameter>\n'
+        for k, v in params.items()
+    )
+    return f'<{mark}calls>\n<{mark}invoke name="{name}">\n{inner}</{mark}invoke>\n</{mark}calls>'
+
+
+DSML = "\uff5cDSML\uff5c "
+
+
+@pytest.mark.parametrize("mark", ["", DSML])
+def test_bash_calls_run(acted, mark):
+    reply(invoke("Bash", mark, command="ls -la", description="List files"))
+    assert acted["run"] == ["ls -la"]
+
+
+@pytest.mark.parametrize("mark", ["", DSML])
+def test_write_calls_create_the_exact_file(acted, tmp_path, mark):
+    if not mark:
+        text = invoke("Write", file_path=tmp_path / "a.py", content=FILE)
+        text = text.replace("<calls>\n", "").replace("\n</calls>", "")
+    else:
+        text = invoke("Write", mark, file_path=tmp_path / "a.py", content=FILE)
+    reply(text)
+    assert acted["create"] == [(str(tmp_path / "a.py"), FILE.strip("\n"))]
+
+
+def test_edit_calls_edit(acted, edit, tmp_path):
+    old, new = "        path.unlink()", "        path.unlink(missing_ok=True)"
+    reply(
+        invoke(
+            "Edit", DSML, file_path=tmp_path / "a.py", old_string=old, new_string=new
+        )
+    )
+    assert acted["edit"] == [(str(tmp_path / "a.py"), old, new)]
+
+
+def test_grep_calls_search_with_the_pattern_quoted(acted):
+    reply(invoke("Grep", DSML, pattern="a b; rm x", path="/tmp/my dir"))
+    assert acted["run"] == ["grep -rnE -e 'a b; rm x' '/tmp/my dir' | head -100"]
 
 
 # ── repair notes ─────────────────────────────────────────────────────────
