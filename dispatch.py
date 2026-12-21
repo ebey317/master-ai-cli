@@ -2289,8 +2289,18 @@ def process_reply(
     # detector: any arg_key/arg_value fragment in undispatched narrative
     # is just as strong a "the model tried to make a real tool call and
     # botched the format" signal as a literal <tool_call> tag.
+    # 2026-12-20: live drop -- DeepSeek V4.1 sent a BROKEN native call, a
+    # self-closed <｜DSML｜ invoke name="RUN"/> with no command inside. The
+    # converter (correctly) made no directive from it, the leftover
+    # <invoke>/</parameter> tags tripped nothing here, the screen showed an
+    # empty 🥋 and the task stopped mid-way. Leftover tool-call tags or the
+    # DSML marker in undispatched text are the same "tried a tool call and
+    # botched it" signal: send it back for repair.
     _malformed_directive_pattern = re.compile(
-        r"<tool_call>|\btool_call\b", re.IGNORECASE
+        r"<tool_call>|\btool_call\b"
+        r"|</?\s*(?:invoke|parameter|function|tool_calls|calls)\b"
+        r"|[｜]{1,2}DSML[｜]{1,2}",
+        re.IGNORECASE,
     )
     is_malformed_directive = (
         not has_directives
@@ -2326,7 +2336,9 @@ def process_reply(
         _ma().log(f"STALL_REPAIR ({reason}): narrative={narrative[:120]!r}")
         repair_msg = (
             "[Directive repair]\n"
-            "You emitted `<tool_call>RUN: ...` — that format isn't recognized. "
+            "Your last reply was a tool call in a native tool-call format "
+            "(tags like <tool_call>/<invoke>), which this app does not read, so "
+            "nothing ran -- if it had no command inside, it came through empty. "
             "Directives are bare, one per line, at column 0: `RUN: <cmd>` (no "
             "XML tags, no wrapper). Emit the real directive now in that format."
             if is_malformed_directive

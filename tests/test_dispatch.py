@@ -245,3 +245,33 @@ def test_single_bar_dsml_with_spaces_is_exactly_one_clean_line():
     assert (
         dispatch._xml_tool_calls_to_directives(reply) == "RUN: ls -1 /home/elijah/packs"
     )
+
+
+# --- A BROKEN DeepSeek call (no command inside) is sent back, not dropped ---
+# Live 2026-12-20: after `--help` showed the right syntax, DeepSeek V4.1
+# replied with ONLY this (copied from the saved chat). No directive came out
+# of it, the screen showed an empty answer and the task stopped mid-way.
+
+EMPTY_DSML = (
+    "<｜DSML｜ calls>\n"
+    '<｜DSML｜ invoke name="RUN"/>\n'
+    "</｜DSML｜ parameter>\n"
+    "</｜DSML｜ invoke>\n"
+    "</｜DSML｜ calls>"
+)
+
+
+def test_empty_dsml_tool_call_goes_back_for_repair_not_to_the_screen(run):
+    _, drawn, history = run(EMPTY_DSML)
+    assert drawn == []  # nothing shown as if it were an answer
+    assert history[-1]["role"] == "user"
+    assert history[-1]["content"].startswith("[Directive repair]")
+    assert "came through empty" in history[-1]["content"]
+
+
+def test_prose_about_parameters_is_not_mistaken_for_a_tool_call(run):
+    _, drawn, history = run("The function takes one parameter and returns a list.")
+    assert drawn == ["The function takes one parameter and returns a list."]
+    assert not any(
+        str(m.get("content", "")).startswith("[Directive repair]") for m in history
+    )
