@@ -38,6 +38,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+import harness_faults
 import skill_learning as sl
 
 SETTING_KEY = "REFLECT"
@@ -56,6 +57,7 @@ MAX_NOTES = 3
 NOTE_MAX_CHARS = 200  # same cap as the memory writer
 _NOTE_ID_RE = re.compile(r"^n-[0-9a-f]{8}$")
 REVIEW_SEP = "=== REVIEW ==="
+FAULT_KIND = "sensei"
 REVIEW_GAP_S = 24 * 3600.0  # reevaluate at most once a day
 MAX_FINDINGS = 5
 REVIEW_WHY_MAX = 160
@@ -410,7 +412,7 @@ def reflect(
 @dataclass
 class Finding:
     id: str
-    kind: str  # "skill" or "note"
+    kind: str  # "skill", "note" or "sensei" (a recurring fault in Sensei itself)
     target: str  # skill name, or the start of the note
     reason: str
 
@@ -490,13 +492,46 @@ def drop_finding(fid: str) -> bool:
     """Remove a finding and remember it, so the same finding is not raised again."""
     if not _FINDING_ID_RE.match(fid or ""):
         return False
+    found = load_finding(fid)
     try:
         (review_dir() / f"{fid}.json").unlink()
     except OSError:
         return False
+    if found and found.kind == FAULT_KIND:
+        # Handled, not silenced: it is raised again if it happens again.
+        handled = _handled_faults() | {found.target: time.time()}
+        _handled_path().write_text(json.dumps(handled), encoding="utf-8")
+        return True
     gone = _dismissed() | {fid}
     _dismissed_path().write_text(json.dumps(sorted(gone)), encoding="utf-8")
     return True
+
+
+def _handled_path() -> Path:
+    return review_dir() / "handled_faults.json"
+
+
+def _handled_faults() -> dict[str, float]:
+    try:
+        data = json.loads(_handled_path().read_text(encoding="utf-8"))
+        return {str(k): float(v) for k, v in data.items()}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
+def fault_pass(log_path: Path, now: float | None = None) -> list[str]:
+    """Put Sensei's own recurring faults in the review inbox. Reads only the log,
+    so it still works when the model is the part that is failing. Returns the ids
+    of faults that were not already waiting."""
+    now = time.time() if now is None else now
+    fresh: list[str] = []
+    for fault in harness_faults.recurring(log_path, now, _handled_faults()):
+        fid = finding_id(FAULT_KIND, fault.name, "")
+        if not (review_dir() / f"{fid}.json").exists():
+            fresh.append(fid)
+        reason = sl.redact(fault.summary())[0]
+        save_finding(Finding(fid, FAULT_KIND, fault.name, reason))
+    return fresh
 
 
 def missing_paths(text: str) -> list[str]:

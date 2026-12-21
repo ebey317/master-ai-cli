@@ -272,6 +272,8 @@ def _auto_extract_lesson(target, action=None) -> FireResult:
         return FireResult()
     if "EMPTY" in audit_kind or "MISSING" in audit_kind:
         return FireResult()
+    if "syntax error" in reason.lower():
+        return FireResult()  # a typo to correct, not a fact to remember
     # Rate limit
     global _EXTRACT_COUNT_SESSION
     with _EXTRACT_LOCK:

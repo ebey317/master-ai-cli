@@ -246,19 +246,10 @@ class BlockedFeedbackInvitesRemember(unittest.TestCase):
     model knows it can self-write a lesson on its next turn."""
 
     def test_tool_blocked_message_mentions_remember(self):
-        import inspect
-
-        src = inspect.getsource(dispatch.process_reply)
-        self.assertIn("[TOOL BLOCKED]", src)
-        # The blocked-feedback body must invite the model to emit REMEMBER:
-        idx = src.find("[TOOL BLOCKED]")
-        window = src[idx : idx + 1500]
-        self.assertIn(
-            "REMEMBER:",
-            window,
-            "TOOL BLOCKED feedback should invite a REMEMBER: line — "
-            "that's how the model self-teaches from failures",
-        )
+        history = [{"role": "system", "content": "s"}]
+        master_ai.process_reply("RUN: the file should be listed", history)
+        self.assertIn("[TOOL BLOCKED]", history[-1]["content"])
+        self.assertIn("REMEMBER:", history[-1]["content"])
 
     def test_hook_blocked_message_mentions_remember(self):
         import inspect

@@ -55,6 +55,7 @@ KNOWN_UNMAPPED = {
     "test_read_tag_wrap.py",  # master_ai.py READ tag wrapping
     "test_reasoning_auto.py",  # master_ai.py auto reasoning level
     "test_registry_user_agent.py",  # provider_registry.py
+    "test_sensei_stops.py",  # reply_bodies.py + harness_faults.py + dispatch.py, end to end
     "test_run_prose_payload.py",  # master_ai.py + stt_server.py RUN prose
     "test_screen_look_intent.py",  # master_ai.py screen-look intent
     "test_sensei_tui_shift_tab_pty.py",  # sensei_tui.py in a real pty

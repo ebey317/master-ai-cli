@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 import glyphs
+import reply_bodies
 import todo_view
 import tool_trail
 from directive_xml_noise import strip_arg_xml_noise as _strip_arg_xml_noise
@@ -1297,6 +1298,88 @@ def _typed_edit_action(
     return action
 
 
+def _shell_parses(command: str) -> bool:
+    try:
+        return (
+            subprocess.run(
+                ["bash", "-n", "-c", command], capture_output=True, timeout=10
+            ).returncode
+            == 0
+        )
+    except Exception:
+        return True  # cannot check: leave the command alone
+
+
+def _drop_stray_trailing_tags(payload: str, name: Any) -> str:
+    """`ls ~/x</br>` -> `ls ~/x`. A shell command is only changed when it does
+    not parse as written and does parse without the tags."""
+    if ">" not in payload[-1:]:
+        return payload
+    cleaned = reply_bodies.without_trailing_tags(payload)
+    if cleaned == payload or not cleaned.strip():
+        return payload
+    if str(name).upper() in ("RUN", "RUNTERM") and (
+        _shell_parses(payload) or not _shell_parses(cleaned)
+    ):
+        return payload
+    return cleaned
+
+
+def _typo_reason(blocked: dict, hook_block: Any) -> str:
+    """Why the command could not be read, or "" when the refusal is a real one."""
+    if str(blocked.get("audit_kind", "")).endswith("-CORRUPTION"):
+        return str(blocked.get("reason") or "unreadable command")
+    hook = hook_block or {}
+    if (
+        "HOOK" in str(blocked.get("audit_kind", ""))
+        and str(hook.get("hook_id", "")).startswith("syntax-check")
+        and _same_command(hook.get("path"), blocked.get("command"))
+    ):
+        return str(hook.get("reason") or "shell syntax error")
+    return ""
+
+
+def _error_context(payload: Any, reason: Any) -> str:
+    """The lines around a syntax error, so the model fixes the real spot."""
+    if not isinstance(payload, (tuple, list)) or len(payload) < 2:
+        return ""
+    found = re.search(r"\bline (\d+)", str(reason))
+    if not found:
+        return ""
+    body, at = str(payload[1]).split("\n"), int(found.group(1))
+    near = range(max(1, at - 3), min(len(body), at + 2) + 1)
+    shown = "\n".join(
+        f"{'>' if n == at else ' '} {n:4d} | {body[n - 1][:160]}" for n in near
+    )
+    return f"\n  file: {payload[0]}\n{shown}" if shown else ""
+
+
+def _incomplete_create_note(paths: list, cut_off: bool) -> str:
+    """Tell the model exactly what a complete CREATE looks like."""
+    real = [p for p in paths if re.fullmatch(r"[~/]?[\w.@+~/ -]*[\w-]", p or "")]
+    example = real[0] if real else "/absolute/path/to/file"
+    what = (
+        "The file block was opened but never closed, so the file was not written."
+        if cut_off
+        else "CREATE had no file block after it, so nothing was written."
+    )
+    size = (
+        " If the file is long, split the work into smaller files, one CREATE per reply."
+        if cut_off
+        else ""
+    )
+    named = "\n".join(f"- {p}" for p in real[:5])
+    return (
+        "[Directive repair]\n"
+        "You emitted CREATE without a complete content block"
+        + (f" for:\n{named}\n" if named else ".\n")
+        + f"{what}{size}\n\nRepair the same task now, in exactly this shape:\n\n"
+        f"CREATE: {example}\n<<<CONTENT\n(the full file, no code fence)\n>>>CONTENT\n\n"
+        "Each marker is on a line by itself. Include the actual file contents and "
+        "keep the same filename."
+    )
+
+
 def process_reply(
     reply: str,
     history: list,
@@ -1306,6 +1389,9 @@ def process_reply(
     """Parse RUN: / READ: / CREATE: directives from AI reply and execute."""
     _ma()._CHAIN_SUDO_ACKS = 0
     reply = _xml_tool_calls_to_directives(reply)
+    # File bodies are the user's content, not the model's words: hide them from
+    # every repair and directive scan below, restore them when a file is built.
+    reply, _bodies = reply_bodies.shield(reply)
     reply = _join_bare_keyword_lines(reply)
     reply = _normalize_directive_lines(reply)
     reply = _truncate_repeated_lines(reply)
@@ -1478,6 +1564,7 @@ def process_reply(
         think_tag = _THINK_TAG_RE.search(s)
         if think_tag:
             s = s[: think_tag.start()].rstrip()
+        s = _drop_stray_trailing_tags(s, name)
         # Drop bash no-ops / placeholder garbage (`:`, `true`, empty) so
         # the dispatch loop never spawns a terminal that runs nothing.
         return "" if _ma()._is_noop_cmd(s) else s
@@ -1492,9 +1579,9 @@ def process_reply(
     # inside an open backtick span.
     # Precompute prefix backtick parity once per reply so every directive check
     # is O(1) instead of O(n) over the full reply.
-    _reply_len = len(reply)
-    _prefix_backtick_parity = [0] * (_reply_len + 1)
-    for _idx, _ch in enumerate(reply):
+    _scan_text = "\n".join(lines)
+    _prefix_backtick_parity = [0] * (len(_scan_text) + 1)
+    for _idx, _ch in enumerate(_scan_text):
         _prefix_backtick_parity[_idx + 1] = _prefix_backtick_parity[_idx] ^ (
             1 if _ch == "`" else 0
         )
@@ -1565,8 +1652,8 @@ def process_reply(
         g
         for g in (
             _extract_directive(l, "SUBAGENT")
-            for l in lines
-            if _real_directive(l, "SUBAGENT")
+            for lo, l in zip(line_offsets, lines, strict=False)
+            if _real_directive(l, "SUBAGENT", line_start=lo)
         )
         if g
     ]
@@ -1581,8 +1668,8 @@ def process_reply(
         q
         for q in (
             _extract_directive(l, "SEARCH")
-            for l in lines
-            if _real_directive(l, "SEARCH")
+            for lo, l in zip(line_offsets, lines, strict=False)
+            if _real_directive(l, "SEARCH", line_start=lo)
         )
         if q
     ]
@@ -1597,8 +1684,8 @@ def process_reply(
     # image — no working path from "screenshot" to "vision").
     screenshot_requests = [
         _extract_directive(l, "SCREENSHOT") or _SCREENSHOT_DEFAULT_QUESTION
-        for l in lines
-        if _real_directive(l, "SCREENSHOT")
+        for lo, l in zip(line_offsets, lines, strict=False)
+        if _real_directive(l, "SCREENSHOT", line_start=lo)
     ]
 
     # 2026-09-02: TASK_ADD: <text> / TASK_DONE: <text or number> — built
@@ -1616,8 +1703,8 @@ def process_reply(
         t
         for t in (
             _extract_directive(l, "TASK_ADD")
-            for l in lines
-            if _real_directive(l, "TASK_ADD")
+            for lo, l in zip(line_offsets, lines, strict=False)
+            if _real_directive(l, "TASK_ADD", line_start=lo)
         )
         if t
     ]
@@ -1625,8 +1712,8 @@ def process_reply(
         t
         for t in (
             _extract_directive(l, "TASK_DONE")
-            for l in lines
-            if _real_directive(l, "TASK_DONE")
+            for lo, l in zip(line_offsets, lines, strict=False)
+            if _real_directive(l, "TASK_DONE", line_start=lo)
         )
         if t
     ]
@@ -1781,7 +1868,7 @@ def process_reply(
     remember_facts = [
         f
         for f in (
-            _directive_payload(l, "REMEMBER")
+            _directive_payload(l, "REMEMBER", line_start=lo)
             for lo, l in zip(_eligible_offsets, _eligible, strict=False)
             if _real_directive(l, "REMEMBER", line_start=lo)
         )
@@ -1789,21 +1876,22 @@ def process_reply(
     ]
 
     create_directive_paths = [
-        os.path.expanduser(_directive_payload(l, "CREATE"))
-        for l in lines
+        os.path.expanduser(_directive_payload(l, "CREATE", line_start=lo))
+        for lo, l in zip(line_offsets, lines, strict=False)
         if re.match(r"^\s*CREATE:", l, re.IGNORECASE)
-        and _directive_payload(l, "CREATE")
+        and _directive_payload(l, "CREATE", line_start=lo)
     ]
     edit_directive_paths = [
-        os.path.expanduser(_directive_payload(l, "EDIT"))
-        for l in lines
-        if re.match(r"^\s*EDIT:", l, re.IGNORECASE) and _directive_payload(l, "EDIT")
+        os.path.expanduser(_directive_payload(l, "EDIT", line_start=lo))
+        for lo, l in zip(line_offsets, lines, strict=False)
+        if re.match(r"^\s*EDIT:", l, re.IGNORECASE)
+        and _directive_payload(l, "EDIT", line_start=lo)
     ]
     # 2026-09-28: MCP_CALL: <server> <tool> {json args}
     mcp_call_specs = [
-        _directive_payload(l, "MCP_CALL")
-        for l in lines
-        if _real_directive(l, "MCP_CALL") and _directive_payload(l, "MCP_CALL")
+        _directive_payload(l, "MCP_CALL", line_start=lo)
+        for lo, l in zip(line_offsets, lines, strict=False)
+        if _directive_payload(l, "MCP_CALL", line_start=lo)
     ]
 
     # 2026-09-24: snapshot of "did this reply contain ANY directive at
@@ -1859,7 +1947,7 @@ def process_reply(
         elif line.strip().upper() == ">>>CONTENT" and in_block:
             in_block = False
             if cur_path is not None and cur_content is not None:
-                create_files.append((cur_path, "\n".join(cur_content)))
+                create_files.append((cur_path, _bodies.restore("\n".join(cur_content))))
             cur_path = None
         elif in_block and cur_content is not None:
             cur_content.append(line)
@@ -1884,7 +1972,13 @@ def process_reply(
                 and cur_find is not None
                 and cur_replace is not None
             ):
-                edit_ops.append((cur_path, "\n".join(cur_find), "\n".join(cur_replace)))
+                edit_ops.append(
+                    (
+                        cur_path,
+                        _bodies.restore("\n".join(cur_find)),
+                        _bodies.restore("\n".join(cur_replace)),
+                    )
+                )
             cur_path = None
             cur_find = None
             cur_replace = None
@@ -1915,7 +2009,9 @@ def process_reply(
         next_directive = re.search(
             r"(?im)^\s*(RUN|RUNTERM|READ|CREATE|EDIT|ASK|DONE):", tail
         )
-        create_tail = tail[: next_directive.start()] if next_directive else tail
+        create_tail = _bodies.restore(
+            tail[: next_directive.start()] if next_directive else tail
+        )
         reversed_block = re.search(
             r"(?is)^\s*>>>CONTENT\s*\n(.*?)\n\s*<<<CONTENT\s*",
             create_tail,
@@ -1988,17 +2084,16 @@ def process_reply(
         history.append(
             {
                 "role": "user",
-                "content": (
-                    "[Directive repair]\n"
-                    "You emitted CREATE without a complete content block for:\n"
-                    + "\n".join(f"- {p}" for p in malformed_creates[:5])
-                    + "\n\nRepair the same task now. Emit CREATE on its own line, then "
-                    "a full <<<CONTENT / >>>CONTENT block. Do not describe the file; "
-                    "include the actual file contents. Keep the same filename."
+                "content": _incomplete_create_note(
+                    malformed_creates, cut_off=reply_bodies.is_open(reply)
                 ),
             }
         )
-        return None
+        if not create_files:
+            return None
+        # Files that did arrive whole are still written; commands wait, since
+        # they may depend on the one that is missing.
+        run_cmds, runterm_cmds = [], []
 
     parsed_edit_paths = {
         os.path.realpath(os.path.expanduser(p)) for p, _, _ in edit_ops
@@ -2100,7 +2195,16 @@ def process_reply(
         for _name, _payload, _reason in _gate_blocked:
             print(f"  {Y}{_name}: {_reason}{X}")
         _detail = "\n".join(
-            f"- {_name}: {_reason}" for _name, _p, _reason in _gate_blocked[:5]
+            f"- {_name}: {_reason}{_error_context(_p, _reason)}"
+            for _name, _p, _reason in _gate_blocked[:5]
+        )
+        # A typo is not a lesson: inviting one filled memory with wrong rules.
+        _lesson = (
+            ""
+            if all("syntax" in str(r).lower() for _n, _p, r in _gate_blocked)
+            else "If there is a one-line lesson here, emit a single "
+            "`REMEMBER: <one-line lesson>` directive in your next "
+            "reply so this doesn't repeat next turn."
         )
         history.append(
             {
@@ -2110,11 +2214,7 @@ def process_reply(
                     "These actions were rejected by validation and did NOT run:\n"
                     f"{_detail}\n\n"
                     "Fix the payloads and re-emit them. Do not report a step as "
-                    "done unless a directive for it actually executed.\n"
-                    'If there is a one-line lesson here (e.g. "CREATE with a '
-                    'body that does not parse"), emit a single '
-                    "`REMEMBER: <one-line lesson>` directive in your next "
-                    "reply so this doesn't repeat next turn."
+                    f"done unless a directive for it actually executed.\n{_lesson}"
                 ),
             }
         )
@@ -2204,6 +2304,13 @@ def process_reply(
         if not _line_is_directive(l)
         and not any(l.strip().lower().startswith(p) for p in skip_prefixes)
     ).strip()
+    # A file that was picked up is shown by its own confirm card, not repeated
+    # in the message; a body nothing claimed is still the model's text.
+    narrative = (
+        _bodies.remove(narrative).strip()
+        if create_files or edit_ops
+        else _bodies.restore(narrative)
+    )
 
     # 2026-09-01: prompt-only fix (COMPLETION RULE in the system prompt)
     # did not hold — same night, same bug: "I'll set that up now. One
@@ -2359,7 +2466,7 @@ def process_reply(
     if narrative and not streamed:
         _ma().render_reply(narrative, prefix=f"\n{M}  🥋{X} ", suffix="")
     elif not has_directives and not streamed:
-        _ma().render_reply(reply, prefix=f"\n{M}  🥋{X} ", suffix="")
+        _ma().render_reply(_bodies.restore(reply), prefix=f"\n{M}  🥋{X} ", suffix="")
 
     # 2026-09-02: reproduced live -- a model emitted
     # `READ: ~/.master_ai_facts.json 2>/dev/null || cat ... || find ...`,
@@ -2904,10 +3011,10 @@ def process_reply(
                         "not a user denial - likely a bad find/replace match "
                         "or a fence/policy refusal with no structured detail "
                         "captured).\n"
-                        "Give the user a short, honest closing answer: say what "
-                        "failed, and either re-read the file and retry with a "
-                        "corrected directive or ask for guidance. Do not "
-                        "silently stop."
+                        "The task is not over: re-read the file and send a "
+                        "corrected directive now. Only close if that has "
+                        "already failed too; then say plainly what failed and "
+                        "what you need from the user."
                     ),
                 }
             )
@@ -3081,6 +3188,27 @@ def process_reply(
         _ma().log(f"CHAIN_RAN_BEFORE_STOP: {len(_ran_ok)} command(s) recorded")
         _ran_ok.clear()
 
+    def _append_typo_feedback(kind: Any, cmd: Any, reason: Any) -> None:
+        """A command that could not be parsed is a typo, not a danger: hand it
+        back to be corrected and keep the job going."""
+        _flush_ran_ok()
+        history.append(
+            {
+                "role": "user",
+                "content": (
+                    "[TOOL BLOCKED]\n"
+                    f"{kind} command did not run: it is not valid shell.\n"
+                    f"Command: {cmd}\n"
+                    f"Reason: {reason}.\n"
+                    "This is a typo in the command, NOT a safety block. Correct "
+                    "it, emit the corrected directive now, and carry on with the "
+                    "task. A RUN line holds only the command: no markup, no "
+                    "backticks, no commentary after it. Do not stop to ask."
+                ),
+            }
+        )
+        _ma().log(f"CHAIN_COMMAND_TYPO: {kind} {reason}")
+
     def _append_tool_blocked_feedback(kind: Any, cmd: Any) -> bool:
         blocked = getattr(_ma(), "_LAST_BLOCKED_ACTION", None) or {}
         if not blocked:
@@ -3097,6 +3225,11 @@ def process_reply(
             )
             _ma()._LAST_BLOCKED_ACTION = {}
             return False
+        typo = _typo_reason(blocked, getattr(_ma(), "_LAST_HOOK_BLOCK", None))
+        if typo:
+            _append_typo_feedback(kind, blocked.get("command", cmd), typo)
+            _ma()._LAST_BLOCKED_ACTION = {}
+            return True
         _flush_ran_ok()
         history.append(
             {
@@ -3165,11 +3298,12 @@ def process_reply(
                     "[TOOL FAILED]\n"
                     f"{kind} command ran but failed (not a safeguard refusal).\n"
                     f"{detail}\n"
-                    "Give the user a short, honest closing answer: say what "
-                    "failed and why, and propose a concrete fix (e.g. install "
-                    "the missing dependency) or ask before retrying. Do not "
-                    "silently stop — the user must see a real response, not "
-                    "just the raw failure output."
+                    "The task is not over. Read the error, correct the cause, "
+                    "and carry on with the next directive now; do not send the "
+                    "same command unchanged. Only close if the fix needs the "
+                    "user (a decision, a password, something to install) or a "
+                    "different approach has failed too. Then say plainly what "
+                    "failed, why, and what you need from them."
                 ),
             }
         )

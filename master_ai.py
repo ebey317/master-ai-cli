@@ -166,6 +166,7 @@ import provider_registry
 import runtime_host
 
 _PLAN_DECISION_QUEUE: queue.Queue[str] | None = None
+import reply_bodies
 import secret_redact
 import shell_colors
 import subagent_status
@@ -5342,6 +5343,19 @@ def _read_chat_stream(resp: Any, sink: Any) -> dict:
 
 
 def _chat_completion_json(req: Any, timeout: Any) -> dict:
+    """_chat_completion_raw() plus the reply's finish_reason, recorded here so no
+    lane can forget it: a lane that did not record it returned replies cut off
+    at the length limit as if they were complete."""
+    result = _chat_completion_raw(req, timeout)
+    choices = result.get("choices") if isinstance(result, dict) else None
+    first = choices[0] if isinstance(choices, list) and choices else None
+    globals()["_LAST_FINISH_REASON"] = (
+        (first.get("finish_reason") or "") if isinstance(first, dict) else ""
+    )
+    return result
+
+
+def _chat_completion_raw(req: Any, timeout: Any) -> dict:
     """POST an OpenAI-compatible chat request; stream into the TUI if open.
 
     HTTP errors raise exactly as urlopen() did, so each lane's existing
@@ -7351,8 +7365,14 @@ def _ask_opencode_go(
             # in `reasoning_content` — the old "reasoning" key does not exist
             # on this relay, so reasoning-only responses returned "" and the
             # engine walked the fallback chain on the pin EVERY turn.
-            if not str(content).strip():
-                content = msg.get("reasoning_content") or msg.get("reasoning") or ""
+            _thinking = msg.get("reasoning_content") or msg.get("reasoning") or ""
+            _ran_out = bool(choices) and choices[0].get("finish_reason") == "length"
+            if (
+                not str(content).strip()
+                and str(_thinking).strip()
+                and not (_ran_out and attempt + 1 < len(budgets))
+            ):
+                content = _thinking
                 _set_reasoning_only(True)
             if str(content).strip():
                 _record_real_ctx_tokens(
@@ -9039,6 +9059,45 @@ def _is_reasoning_only() -> bool:
     return bool(globals().get(_REASONING_ONLY_FLAG))
 
 
+_ANSWER_NOW_NOTE = (
+    "Your last reply held only private thinking and no answer, so nothing was "
+    "received. Send the reply itself now: the next directive, or the closing "
+    "answer. Keep the thinking short."
+)
+
+
+def _ask_for_an_answer(asker: Any, messages: Any, provider: Any) -> Any:
+    """Call the chosen lane. Thinking is never returned as the reply: it is full
+    of half-formed directives ("maybe `CREATE: /path`..."), and handing it on
+    made Sensei run them. Ask once more, then report the lane as failed."""
+    attempt_messages = messages
+    for attempt in (1, 2):
+        _set_reasoning_only(False)
+        globals()["_LAST_FINISH_REASON"] = ""
+        reply = _call_with_hard_timeout(
+            asker,
+            attempt_messages,
+            cloud_provider=provider,
+            timeout=_CLOUD_HARD_TIMEOUT,
+        )
+        if not reply or not _is_reasoning_only():
+            return reply
+        log(
+            f"CLOUD_THINKING_ONLY: provider={provider} attempt={attempt} "
+            f"chars={len(reply)}"
+        )
+        attempt_messages = [
+            *messages,
+            {"role": "user", "content": _ANSWER_NOW_NOTE},
+        ]
+    _set_reasoning_only(False)
+    globals()["_LAST_FINISH_REASON"] = ""
+    globals()["_LAST_CLOUD_ERROR"] = (
+        f"{provider}: replied with thinking only, no answer, twice"
+    )
+    return None
+
+
 def _set_reasoning_only(flag: bool) -> None:
     """Record whether the reply produced by THIS thread was reasoning-only.
     Thread-local so a hedged race (two lanes in flight at once) cannot have
@@ -9856,9 +9915,7 @@ def ask_cloud(messages: Any, provider: str = "opencode") -> Any:
         # task that must emit a <PLAN> block) breaks when a different,
         # faster model answers instead. The race below exists to protect
         # against a lane that has PROVEN slow, not an untried one.
-        r = _call_with_hard_timeout(
-            _asker, messages, cloud_provider=provider, timeout=_CLOUD_HARD_TIMEOUT
-        )
+        r = _ask_for_an_answer(_asker, messages, provider)
     else:
         _backup_lanes = _pick_backup_lanes(fn_map, exclude=(provider,), count=2)
         _backups = [(l, fn_map[l]) for l in _backup_lanes if l in fn_map]
@@ -9895,9 +9952,7 @@ def ask_cloud(messages: Any, provider: str = "opencode") -> Any:
             else:
                 r = None
         else:
-            r = _call_with_hard_timeout(
-                _asker, messages, cloud_provider=provider, timeout=_CLOUD_HARD_TIMEOUT
-            )
+            r = _ask_for_an_answer(_asker, messages, provider)
     _lat = round(time.time() - _t0, 3)
     _router_metric(
         "model_call",
@@ -9950,25 +10005,20 @@ def ask_cloud(messages: Any, provider: str = "opencode") -> Any:
             and _rounds < _MAX_AUTO_CONTINUATIONS
         ):
             _rounds += 1
-            _cont_messages = _cont_messages + [
+            _so_far = reply_bodies.trim_to_line(_so_far)
+            _cont_messages = [
+                *messages,
                 {"role": "assistant", "content": _so_far},
                 {
                     "role": "user",
-                    "content": (
-                        "Continue exactly where you left off — do not repeat or "
-                        "re-summarize anything you already wrote above, just "
-                        "keep going from the precise point you stopped. End with "
-                        "the Summary once the full answer is actually complete."
-                    ),
+                    "content": reply_bodies.continuation_request(_so_far),
                 },
             ]
             log(f"CLOUD_AUTO_CONTINUE: provider={provider} round={_rounds}")
-            _more = _call_with_hard_timeout(
-                _asker, _cont_messages, cloud_provider=provider
-            )
+            _more = _ask_for_an_answer(_asker, _cont_messages, provider)
             if not _more:
                 break
-            _so_far = _so_far + "\n\n" + _more
+            _so_far = reply_bodies.splice(_so_far, _more)
         if globals().get("_LAST_FINISH_REASON") == "length":
             # Auto-cap exhausted and still truncated -- fall back to the
             # manual escape hatch rather than silently cutting off.
@@ -18714,6 +18764,13 @@ def confirm_edit(filepath: Any, find_text: str, replace_text: str) -> bool:
 # ("fetchmail isn't installed on this box; use Thunderbird via desktop
 # launcher instead") and that line shows up matched into next turn's
 # context whenever the user's words overlap.
+def _reads_as_a_lesson(fact: str) -> bool:
+    """False for scraps such as `...` or a fragment of the model's thinking."""
+    if not any(ch.isalnum() for ch in fact) or fact[0] in "`.,;:)]}":
+        return False
+    return fact.count("`") % 2 == 0 and "? " not in fact
+
+
 def confirm_remember(fact: Any) -> bool:
     """Append a model-emitted memory line. Validates: non-empty, <200
     chars, not duplicate. Returns True if stored, False otherwise.
@@ -18748,6 +18805,10 @@ def confirm_remember(fact: Any) -> bool:
             )
         )
         _audit("REMEMBER-BYPASS-REFUSED", fact)
+        return False
+    if not _reads_as_a_lesson(fact):
+        print(_pill("REMEMBER-SKIP", f"{D}not a usable lesson — skipped{X}"))
+        _audit("REMEMBER-JUNK", fact[:200])
         return False
     if len(fact) > 200:
         fact = fact[:200].rstrip() + "..."
@@ -22540,16 +22601,12 @@ def main() -> None:
             and not PENDING_PLAN_TEXT
         ):
             _cont = PENDING_CONTINUATION
+            _cont["so_far"] = reply_bodies.trim_to_line(_cont["so_far"])
             _cont_messages = list(_cont["messages"]) + [
                 {"role": "assistant", "content": _cont["so_far"]},
                 {
                     "role": "user",
-                    "content": (
-                        "Continue exactly where you left off — do not repeat or "
-                        "re-summarize anything you already wrote above, just "
-                        "keep going from the precise point you stopped. End with "
-                        "the Summary once the full answer is actually complete."
-                    ),
+                    "content": reply_bodies.continuation_request(_cont["so_far"]),
                 },
             ]
             print("\n" + glyphs.tag("▶", f"{C}continuing from the length limit...{X}"))
@@ -22563,8 +22620,8 @@ def main() -> None:
                 )
                 if PENDING_CONTINUATION:
                     # ask_cloud hit the limit again — accumulate, don't overwrite.
-                    globals()["PENDING_CONTINUATION"]["so_far"] = (
-                        _cont["so_far"] + "\n\n" + _cont_reply
+                    globals()["PENDING_CONTINUATION"]["so_far"] = reply_bodies.splice(
+                        _cont["so_far"], _cont_reply
                     )
                     globals()["PENDING_CONTINUATION"]["messages"] = _cont["messages"]
             else:
@@ -24404,6 +24461,15 @@ def _idle_reflect_pass(announce: bool = True, force_review: bool = False) -> Any
     (.skills, .notes, .reviews)."""
     import idle_reflect as ir
 
+    # First, and on its own: this one needs no model, so it still reports when the
+    # model is what keeps failing.
+    faults: list = []
+    try:
+        faults = ir.fault_pass(Path(LOG_FILE))
+        if faults:
+            log(f"IDLE_FAULTS: {len(faults)} recurring fault(s) for review")
+    except Exception as e:
+        log(f"IDLE_FAULTS_ERROR: {e}")
     try:
         history = list(globals().get("GLOBAL_HISTORY") or [])
         ir.mark_run()
@@ -24412,13 +24478,14 @@ def _idle_reflect_pass(announce: bool = True, force_review: bool = False) -> Any
         )
     except Exception as e:
         log(f"IDLE_REFLECT_ERROR: {e}")
-        return ir.PassResult()
+        result = ir.PassResult()
     try:
         if force_review or ir.review_due():
             ir.mark_review()
             result.reviews = ir.review_pass(_memory_lines(), _idle_reflect_ask)
     except Exception as e:
         log(f"IDLE_REVIEW_ERROR: {e}")
+    result.reviews = faults + list(result.reviews)
     names = result.skills
     log(
         f"IDLE_REFLECT: {len(names)} draft(s): {', '.join(names) or '-'}; "
