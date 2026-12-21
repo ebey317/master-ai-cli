@@ -141,19 +141,58 @@ def test_asks_the_sessions_own_model_first_then_free_lanes(monkeypatch):
     assert calls == [("own", "some-model"), ("free", None)]
 
 
-def test_private_turn_never_sends_a_guess_request(monkeypatch):
+def test_private_turn_uses_only_the_pinned_model(monkeypatch):
+    # Lijah's rule: picking a cloud model is the approval to send to it, and
+    # the private turn already went there. The guess may go to that same
+    # model, never to the shared free lanes; with nothing pinned, no request.
+    import threading
+
     import master_ai
+
+    sent, done = [], threading.Event()
 
     class App:
         def suggestion_token(self):
-            raise AssertionError("must not even start a guess on a private turn")
+            return 1
+
+        def set_suggestion(self, text, token):
+            sent.append(("shown", text))
+            done.set()
+            return True
 
     monkeypatch.setattr(master_ai, "_SENSEI_APP", App(), raising=False)
     monkeypatch.setattr(master_ai, "_TURN_PRIVATE", True, raising=False)
+    monkeypatch.setattr(master_ai, "_SUGGEST_BACKOFF", ps.Backoff(), raising=False)
     monkeypatch.setattr(
         master_ai,
-        "_ask_for_suggestion",
-        lambda m: (_ for _ in ()).throw(AssertionError("sent")),
+        "_ask_cloud_for_label",
+        lambda m: sent.append(("free", 1)) or "free one",
+    )
+    monkeypatch.setattr(
+        master_ai, "PINNED_MODEL", "opencode-go::some-model", raising=False
+    )
+    monkeypatch.setattr(
+        master_ai, "_ask_opencode_go", lambda m, a, b: "yes add those modes"
+    )
+    master_ai.maybe_suggest_next_prompt(CHAT)
+    assert done.wait(5)
+    assert sent == [("shown", "yes add those modes")]
+
+    sent.clear()
+    monkeypatch.setattr(master_ai, "PINNED_MODEL", "", raising=False)
+    monkeypatch.setattr(
+        master_ai,
+        "_SENSEI_APP",
+        type(
+            "A",
+            (),
+            {
+                "suggestion_token": lambda self: (_ for _ in ()).throw(
+                    AssertionError("no guess")
+                )
+            },
+        )(),
         raising=False,
     )
-    master_ai.maybe_suggest_next_prompt(CHAT)  # returns quietly
+    master_ai.maybe_suggest_next_prompt(CHAT)
+    assert sent == []

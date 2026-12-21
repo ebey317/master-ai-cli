@@ -1474,6 +1474,18 @@ def _active_model_asker() -> Any:
     return None
 
 
+def _ask_pinned_only(messages: Any) -> Any:
+    """The session's own model and nothing else (private turns)."""
+    asker = _active_model_asker()
+    if asker is None:
+        return None
+    try:
+        return _call_with_hard_timeout(asker, messages, timeout=20)
+    except Exception as e:
+        log(f"SUGGEST: active model failed ({e})")
+        return None
+
+
 def _ask_for_suggestion(messages: Any) -> Any:
     """Ask the session's own model first; the shared free lanes only as a
     fallback (they are rate-limited and the session label uses them too)."""
@@ -1504,14 +1516,20 @@ def maybe_suggest_next_prompt(history: Any) -> None:
     _SUGGEST_BACKOFF.score(last_user if isinstance(last_user, str) else "")
     if not prompt_suggestion.worth_predicting(history) or not _SUGGEST_BACKOFF.due():
         return
-    if globals().get("_TURN_PRIVATE"):
-        log("SUGGEST: skipped (private turn stays off the cloud)")
+    private = bool(globals().get("_TURN_PRIVATE"))
+    if private and _active_model_asker() is None:
+        # Nothing pinned to a cloud lane: private stays on the machine.
+        log("SUGGEST: skipped (private turn, no pinned cloud model)")
         return
     token = app.suggestion_token()
     snapshot = list(history)
+    # A private turn already went to the pinned model (picking it is the
+    # approval, see _check_cloud_send_allowed); the guess goes there too,
+    # never to the shared free lanes.
+    ask = _ask_pinned_only if private else _ask_for_suggestion
 
     def _bg() -> None:
-        text = prompt_suggestion.predict(snapshot, _ask_for_suggestion)
+        text = prompt_suggestion.predict(snapshot, ask)
         if not text:
             log("SUGGEST: no usable guess (every lane failed or answered NONE)")
         elif app.set_suggestion(text, token):
