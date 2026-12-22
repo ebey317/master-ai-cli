@@ -268,6 +268,18 @@ def _clear_answered_model(module):
             pass
 
 
+def _local_model_label():
+    """The local model the router really picks, found by capability —
+    never a hard-coded name (the removed "master-ai" model used to be
+    hard-coded here; the alias still maps to this pick in master_ai)."""
+    try:
+        import hardware_model as _hm
+
+        return _hm.pick_local_model()
+    except Exception:
+        return "qwen2.5vl:3b"
+
+
 def _answered_model(module, fallback=""):
     """The model that really answered this turn.
 
@@ -281,7 +293,7 @@ def _answered_model(module, fallback=""):
         value = str(getattr(module, name, "") or "").strip()
         if value:
             return value
-    return fallback or "master-ai"
+    return fallback or _local_model_label()
 
 
 def _get_api_master_ai_module(lane):
@@ -621,7 +633,7 @@ def _health_payload():
             return out
 
     ollama_state = 'down'
-    model_name = 'master-ai'
+    model_name = _local_model_label()
     probe_ms = 0
     t0 = time.time()
     try:
