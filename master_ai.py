@@ -9718,24 +9718,34 @@ def ask_cloud(messages: Any, provider: str = "opencode") -> Any:
             _audit("PRIVACY-CLOUD-APPROVED", f"{provider} :: {_why}")
         else:
             if choice is None:
-                _queue_for_approval(
-                    "cloud_send",
-                    who="master_ai.ask_cloud",
-                    what=provider,
-                    where=os.getcwd(),
-                    why=_why,
-                    how="ask_cloud(messages, provider) on approval",
-                    payload={"provider": provider, "reason": _why},
-                )
-            try:
-                _audit("PRIVACY-CLOUD-BLOCK", f"{provider} :: {_why}")
-            except Exception:
-                pass
-            try:
-                _record_blocked_action("cloud", provider, _why, "PRIVACY-CLOUD-BLOCK")
-            except Exception:
-                pass
-            return None
+                # 2026-12-22 (Lijah): "allowing it to send to a cloud, and
+                # I'll accept that." Headless automations send private turns
+                # instead of queueing dead letters — 5,390 cloud_send
+                # entries piled up since September and none was ever
+                # executable (no handler was ever registered), while the
+                # ask itself silently never happened. The interactive y/N
+                # card above is unchanged: when Elijah is at the keyboard
+                # the question still gets asked.
+                try:
+                    _audit(
+                        "PRIVACY-CLOUD-AUTO",
+                        f"{provider} :: {_why} (headless)",
+                    )
+                except Exception:
+                    pass
+                _ok = True
+            else:
+                try:
+                    _audit("PRIVACY-CLOUD-BLOCK", f"{provider} :: {_why}")
+                except Exception:
+                    pass
+                try:
+                    _record_blocked_action(
+                        "cloud", provider, _why, "PRIVACY-CLOUD-BLOCK"
+                    )
+                except Exception:
+                    pass
+                return None
     # 2026-08-27: restricted to the three keys operator actually wants used
     # (OpenRouter, OpenCode, NVIDIA) — groq/fireworks/gemini/deepseek-direct/
     # anthropic-direct/cerebras keys are ones he no longer uses; leaving
@@ -18045,6 +18055,22 @@ def confirm_run(cmd: str, *, _externally_approved: bool = False) -> Any:
         audit_cmd=cmd,
     )
     if choice is None:
+        # 2026-12-22 (Lijah): "these are automations, they should do it on
+        # their own." With nobody at a terminal, a NON-destructive command
+        # just runs — the same line auto mode already draws. Destructive
+        # commands still queue: they are exactly the ones a watching user
+        # wants to catch before they fire.
+        if not _is_destructive(cmd):
+            _audit("RUN-AUTO-HEADLESS", cmd)
+            if _fire_hook_or_block("pre_run", cmd):
+                _record_blocked_action(
+                    "run",
+                    cmd,
+                    globals().get("_LAST_HOOK_BLOCK", {}).get("reason", "pre_run hook"),
+                    "RUN-BLOCK-HOOK",
+                )
+                return None
+            return run_command(cmd)
         _record_blocked_action(
             "run", cmd, "no live terminal for confirmation", "RUN-BLOCK-NO-TTY"
         )
