@@ -16488,6 +16488,10 @@ def run_command(cmd: Any) -> Any:
         result = subprocess.run(
             _build_sandbox_argv(exec_cmd),
             shell=False,
+            # Never hand a RUN Sensei's own terminal: a child's `stty sane`
+            # (2026-12-22, from the test suite) knocked the TUI out of raw
+            # mode, and a child reading stdin would eat the user's keys.
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=300,
