@@ -108,6 +108,8 @@ def test_label_names_the_backup_that_answered(monkeypatch):
 def test_label_falls_back_only_when_nothing_answered():
     mod = types.SimpleNamespace(_LAST_CLOUD_SLUG="", _LAST_MODEL="")
     assert stt_server._answered_model(mod, "groq") == "groq"
-    assert stt_server._answered_model(mod) == "master-ai"
+    # Nothing answered: the label is whatever local model the hardware picker
+    # chooses, never the old hard-coded "master-ai" placeholder.
+    assert stt_server._answered_model(mod) == stt_server._local_model_label()
     mod._LAST_MODEL = "local/qwen2.5:7b"
     assert stt_server._answered_model(mod, "groq") == "local/qwen2.5:7b"

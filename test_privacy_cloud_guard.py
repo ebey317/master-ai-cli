@@ -15,6 +15,7 @@ import sys
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path.home() / "scripts"))
 
 import harvest
@@ -23,7 +24,12 @@ import master_ai
 
 class TurnPrivacyStateTests(unittest.TestCase):
     def setUp(self):
+        self._pin_before = master_ai.PINNED_MODEL
+        master_ai.PINNED_MODEL = None  # a live cloud pin counts as approval
         master_ai._reset_turn_privacy()
+
+    def tearDown(self):
+        master_ai.PINNED_MODEL = self._pin_before
 
     def test_default_not_private(self):
         self.assertFalse(master_ai._is_turn_private())
@@ -105,8 +111,13 @@ class AskCloudGateTests(unittest.TestCase):
     if the call leaks past the gate."""
 
     def setUp(self):
+        self._pin_before = master_ai.PINNED_MODEL
+        master_ai.PINNED_MODEL = None  # a live cloud pin counts as approval
         master_ai._reset_turn_privacy()
         self._called = {"hit": 0}
+
+    def tearDown(self):
+        master_ai.PINNED_MODEL = self._pin_before
 
     def test_blocks_when_private_no_approval(self):
         # Mark turn private. ask_cloud should return None and never reach
@@ -120,7 +131,11 @@ class AskCloudGateTests(unittest.TestCase):
             raise AssertionError("ask_cloud advanced past the privacy gate")
 
         original = master_ai._cloud_allowed
+        original_choice = master_ai._safe_choice
         master_ai._cloud_allowed = boom
+        # 2026-12-22: headless turns auto-send; stub the interactive card
+        # answer as "n" so this exercises the blocking gate.
+        master_ai._safe_choice = lambda *a, **k: "n"
         try:
             master_ai._mark_turn_private("test")
             result = master_ai.ask_cloud(
@@ -130,6 +145,7 @@ class AskCloudGateTests(unittest.TestCase):
             self.assertFalse(sentinel_called["hit"])
         finally:
             master_ai._cloud_allowed = original
+            master_ai._safe_choice = original_choice
 
     def test_allows_when_not_private(self):
         # If the gate is honest, when turn is NOT private it falls through
@@ -175,7 +191,12 @@ class RunOutputExfilTests(unittest.TestCase):
     centralized hook called from _format_tool_result inside process_reply."""
 
     def setUp(self):
+        self._pin_before = master_ai.PINNED_MODEL
+        master_ai.PINNED_MODEL = None  # a live cloud pin counts as approval
         master_ai._reset_turn_privacy()
+
+    def tearDown(self):
+        master_ai.PINNED_MODEL = self._pin_before
 
     def test_private_path_in_cmd_marks_private(self):
         """A still-fenced identity folder in the command marks the turn."""
