@@ -14505,7 +14505,14 @@ def show_tips() -> None:
 
     section("MODEL ROUTING  (what runs what)")
     blank()
-    row("General/code", "→ master-ai (one local primary brain)")
+    # 2026-12-22: the removed "master-ai" model is no longer named here —
+    # the row shows what the router really picked, found by capability
+    # (hardware_model.pick_local_model via routing.DEFAULT_LOCAL_MODEL).
+    # The old alias "master-ai" -> DEFAULT_LOCAL_MODEL still works.
+    row(
+        "General/code",
+        f"→ {DEFAULT_LOCAL_MODEL or 'local primary'} (one local primary brain)",
+    )
     row("Fast local", "→ qwen2.5:3b (quick brief answers)")
     row("Complex / analysis", "→ qwen3.5:cloud (397B — deep thinking)")
     row(
