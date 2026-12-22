@@ -68,6 +68,9 @@ KNOWN_UNMAPPED = {
     "test_webchat_mcp_call.py",  # stt_server.py + connections.py
     "test_xml_batched_directives.py",  # dispatch.py XML directives
     "tui_shift_tab_harness.py",  # helper for test_sensei_tui_shift_tab_pty.py, not a test
+    "test_chores_auto.py",  # approval_queue.py + master_ai.py headless paths
+    "test_run_command_terminal.py",  # master_ai.py run_command terminal isolation
+    "test_model_labels.py",  # routing.py + stt_server.py + master_ai.py model labels
     # Pre-existing loose test files that exercise multiple modules/scripts.
     "test_ctx_status.py",
     "test_longjob_e2e.py",
