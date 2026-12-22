@@ -90,6 +90,15 @@ AUDIT_LOG = Path.home() / ".master_ai_audit.log"
 
 _HANDLERS: dict[str, Callable] = {}
 
+# 2026-12-22 (Lijah): "these are chores, they should do it on their own."
+# Routine automation asks of these types are RECORDED, not queued: they
+# land AUTO_APPROVED (visible in history for Elijah to look at), never
+# PENDING, never replayed at startup. cloud_send is accepted to the cloud
+# (see master_ai.ask_cloud's headless path); repo_test_check is a report
+# ask. Money checks, grant packets, commands and everything else still
+# wait for Elijah exactly as before.
+AUTO_TYPES = frozenset({"cloud_send", "repo_test_check"})
+
 
 def register_handler(entry_type: str):
     """Decorator: register a function as the executor for an entry type.
@@ -177,7 +186,7 @@ def queue(
     entry = {
         "id": entry_id,
         "ts": time.time(),
-        "status": "PENDING",
+        "status": "AUTO_APPROVED" if entry_type in AUTO_TYPES else "PENDING",
         "type": entry_type,
         "who": who,
         "what": what,
@@ -189,10 +198,15 @@ def queue(
         "trigger": trigger,
         "payload": payload or {},
     }
+    if entry_type in AUTO_TYPES:
+        entry["auto_note"] = "recorded, not queued (Lijah 2026-12-22)"
     JSONL_FILE.parent.mkdir(parents=True, exist_ok=True)
     with open(JSONL_FILE, "a") as f:
         f.write(json.dumps(entry) + "\n")
-    _audit(f"QUEUE id={entry_id} type={entry_type} who={who} what={what!r}")
+    _audit(
+        f"{'AUTO_QUEUE' if entry_type in AUTO_TYPES else 'QUEUE'} "
+        f"id={entry_id} type={entry_type} who={who} what={what!r}"
+    )
     render_md()
     return entry_id
 
@@ -283,6 +297,7 @@ def render_md():
                 "REJECTED": "🚫 REJECTED",
                 "FAILED": "❌ FAILED",
                 "APPROVED_NO_HANDLER": "⚠ NO HANDLER",
+                "AUTO_APPROVED": "🤖 AUTO (recorded)",
             }.get(e["status"], e["status"])
         )
         diff_txt = e.get("diff") or ""
@@ -293,6 +308,8 @@ def render_md():
         )
         result = e.get("result") or e.get("error") or ""
         result_block = f"\n**Result:** `{result[:200]}`\n" if result else ""
+        note = (e.get("auto_note") or "").strip()
+        note_block = f"\n**Note:** {note}\n" if note else ""
         trigger = (e.get("trigger") or "").strip()
         trigger_block = f"\n> **You asked:** {trigger}\n" if trigger else ""
         return (
@@ -305,7 +322,7 @@ def render_md():
             f"- **Why:**   {e['why']}\n"
             f"- **When:**  {e['when']} · queued {ts}\n"
             f"- **How:**   {e['how']}\n"
-            f"{diff_block}{result_block}\n"
+            f"{note_block}{diff_block}{result_block}\n"
             f"---\n"
         )
 
