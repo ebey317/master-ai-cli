@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LeadMan — Lead Recovery Desk</title>
+<style>
+:root{--bg:#0b1220;--panel:#121c2d;--panel2:#18253a;--line:#26354c;--text:#edf3fb;--muted:#93a4ba;--blue:#6da8ff;--green:#55d6a2;--amber:#f5bd62;--red:#ff7b83}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif}
+button,input,select,textarea{font:inherit}button{cursor:pointer}
+.app{display:grid;grid-template-columns:230px 1fr;min-height:100vh}.side{background:#0e1726;border-right:1px solid var(--line);padding:25px 16px;display:flex;flex-direction:column;gap:26px}
+.brand{display:flex;gap:10px;align-items:center;font-weight:800;font-size:20px;letter-spacing:-.5px}.logo{width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,#6da8ff,#55d6a2);display:grid;place-items:center;color:#08111e;font-weight:900}
+.small{color:var(--muted);font-size:12px}.nav{display:grid;gap:7px}.nav button{background:transparent;border:0;color:var(--muted);text-align:left;padding:11px 12px;border-radius:9px}.nav button.active,.nav button:hover{background:var(--panel2);color:var(--text)}
+.sidefoot{margin-top:auto;border-top:1px solid var(--line);padding-top:16px}.main{padding:30px;max-width:1440px;width:100%;margin:auto}.top{display:flex;justify-content:space-between;align-items:center;gap:15px;margin-bottom:26px}.eyebrow{color:var(--blue);text-transform:uppercase;letter-spacing:1.5px;font-size:10px;font-weight:800}h1{font-size:28px;letter-spacing:-.8px;margin:3px 0 0}.sub{color:var(--muted);margin-top:5px}
+.btn{border:1px solid var(--line);background:var(--panel2);color:var(--text);padding:10px 14px;border-radius:9px;font-weight:650}.btn.primary{background:var(--blue);color:#071321;border-color:var(--blue)}.btn:hover{filter:brightness(1.1)}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:20px}.stat,.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px}.stat{padding:17px}.statlabel{color:var(--muted);font-size:12px}.statnum{font-size:28px;font-weight:800;margin-top:8px}.statnote{color:var(--muted);font-size:11px;margin-top:3px}
+.panel{padding:18px}.panelhead{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:15px}.panelhead h2{font-size:15px;margin:0}.toolbar{display:flex;gap:9px;flex-wrap:wrap;margin-bottom:14px}.field{background:#0d1726;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:10px 11px;min-width:0}.search{flex:1;min-width:180px}.tablewrap{overflow:auto}table{width:100%;border-collapse:collapse;min-width:760px}th{text-align:left;color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:1px;font-weight:700;padding:11px 9px;border-bottom:1px solid var(--line)}td{padding:13px 9px;border-bottom:1px solid #202e43;vertical-align:middle}tr:last-child td{border-bottom:0}.customer{font-weight:700}.muted{color:var(--muted);font-size:12px}.pill{display:inline-flex;border-radius:20px;padding:4px 8px;font-size:11px;font-weight:700;background:#23324a;color:#c7d8ed}.pill.new{background:#1d3556;color:#9fc7ff}.pill.contacted{background:#183c35;color:#8be2c2}.pill.estimate{background:#44351f;color:#ffd18b}.pill.won{background:#194334;color:#8be2b2}.pill.lost{background:#43252d;color:#ff9da5}.rowactions{display:flex;gap:6px}.mini{font-size:11px;padding:6px 8px}.empty{text-align:center;padding:35px;color:var(--muted)}
+.grid2{display:grid;grid-template-columns:1.4fr 1fr;gap:16px;margin-top:16px}.activity{display:grid;gap:13px}.activityitem{display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid var(--line);padding-bottom:11px}.activityitem:last-child{border:0;padding:0}.alert{border:1px solid #594729;background:#2a241a;border-radius:10px;padding:12px;color:#f4d39c;font-size:12px}
+.modalback{position:fixed;inset:0;background:#02060bcc;display:none;align-items:center;justify-content:center;padding:18px;z-index:5}.modalback.open{display:flex}.modal{width:min(580px,100%);background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:22px;max-height:90vh;overflow:auto}.modalhead{display:flex;justify-content:space-between;align-items:center;margin-bottom:16px}.modalhead h2{margin:0}.formgrid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.formfield{display:grid;gap:6px}.formfield.full{grid-column:1/-1}.formfield label{font-size:11px;color:var(--muted)}.formfield input,.formfield select,.formfield textarea{width:100%}.formfield textarea{min-height:75px;resize:vertical}.modalfoot{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}.responsebox{background:#0d1726;border:1px solid var(--line);border-radius:10px;padding:14px;white-space:pre-wrap;color:#d7e4f4;margin:12px 0}.hidden{display:none!important}
+@media(max-width:850px){.app{grid-template-columns:1fr}.side{padding:13px 16px;gap:12px;border-right:0;border-bottom:1px solid var(--line)}.nav{display:flex;overflow:auto}.nav button{white-space:nowrap}.sidefoot{display:none}.main{padding:20px 14px}.stats{grid-template-columns:repeat(2,1fr)}.grid2{grid-template-columns:1fr}.top{align-items:flex-start}.top .btn{white-space:nowrap}}
+@media(max-width:480px){.formgrid{grid-template-columns:1fr}.formfield.full{grid-column:auto}.top{flex-direction:column}.stats{gap:9px}.stat{padding:13px}.statnum{font-size:24px}}
+</style></head>
+<body>
+<div class="app">
+<aside class="side"><div class="brand"><div class="logo">L</div>LeadMan</div>
+<div class="small">LEAD RECOVERY DESK</div>
+<nav class="nav"><button class="active" data-view="overview">▦ &nbsp; Overview</button><button data-view="leads">☷ &nbsp; Lead inbox</button><button data-view="followups">◷ &nbsp; Follow-ups</button><button data-view="settings">⚙ &nbsp; Settings</button></nav>
+<div class="sidefoot"><div class="small">DEMO WORKSPACE</div><strong>Northside Heating & Air</strong><div class="small">Prototype data stays in this browser.</div></div></aside>
+<main class="main">
+<header class="top"><div><div class="eyebrow">Second-chance lead management</div><h1 id="pageTitle">Overview</h1><div class="sub" id="pageSub">Every missed inquiry gets a next step.</div></div><button class="btn primary" id="addTop">＋ Add lead</button></header>
+<section id="overviewView">
+<div class="stats">
+<div class="stat"><div class="statlabel">New leads</div><div class="statnum" id="newCount">0</div><div class="statnote">Need first contact</div></div>
+<div class="stat"><div class="statlabel">Callbacks due</div><div class="statnum" id="dueCount">0</div><div class="statnote">Follow-up date is today or overdue</div></div>
+<div class="stat"><div class="statlabel">Estimates outstanding</div><div class="statnum" id="estimateCount">0</div><div class="statnote">Waiting on customer</div></div>
+<div class="stat"><div class="statlabel">Won leads</div><div class="statnum" id="wonCount">0</div><div class="statnote">Marked won in this workspace</div></div>
+</div>
+<div class="panel"><div class="panelhead"><h2>Needs attention</h2><button class="btn mini" data-goto="followups">View follow-ups →</button></div><div id="attention" class="activity"></div></div>
+<div class="grid2"><div class="panel"><div class="panelhead"><h2>Recent leads</h2><button class="btn mini" data-goto="leads">All leads →</button></div><div id="recent" class="activity"></div></div>
+<div class="panel"><div class="panelhead"><h2>How LeadMan works</h2></div><div class="activity"><div><strong>1. Capture</strong><div class="muted">Log a missed call or new web inquiry.</div></div><div><strong>2. Respond</strong><div class="muted">Draft a clear reply and contact the customer.</div></div><div><strong>3. Follow through</strong><div class="muted">Track callbacks and estimates until won or lost.</div></div><div class="alert">Demo mode: messages are drafted only. Nothing is sent to customers.</div></div></div></div>
+</section>
+<section id="leadsView" class="hidden"><div class="panel"><div class="toolbar"><input id="search" class="field search" placeholder="Search customer, phone, or service…"><select id="filter" class="field"><option value="all">All statuses</option><option>New</option><option>Contacted</option><option>Estimate sent</option><option>Won</option><option>Lost</option></select></div><div class="tablewrap"><table><thead><tr><th>Customer</th><th>Service</th><th>Source</th><th>Status</th><th>Next follow-up</th><th>Actions</th></tr></thead><tbody id="leadRows"></tbody></table></div><div id="noLeads" class="empty hidden">No leads match this view. Add a lead to start tracking.</div></div></section>
+<section id="followupsView" class="hidden"><div class="panel"><div class="panelhead"><h2>Callback and estimate follow-up queue</h2></div><div id="followupList" class="activity"></div></div></section>
+<section id="settingsView" class="hidden"><div class="panel"><div class="panelhead"><h2>Workspace settings</h2></div><div class="formfield"><label>Business name used in response drafts</label><input class="field" id="businessName" value="Northside Heating & Air"></div><div style="height:14px"></div><button class="btn primary" id="saveSettings">Save settings</button><p class="muted">Settings and leads are stored locally in this browser for this prototype. Production accounts will use secure sign-in and isolated cloud storage.</p></div></section>
+</main></div>
+<div class="modalback" id="leadModal"><div class="modal"><div class="modalhead"><h2 id="modalTitle">Add a lead</h2><button class="btn mini" id="closeModal">✕</button></div><form id="leadForm"><div class="formgrid">
+<div class="formfield"><label>Customer name *</label><input class="field" name="name" required placeholder="Jordan Smith"></div>
+<div class="formfield"><label>Phone number *</label><input class="field" name="phone" required placeholder="317-555-0100"></div>
+<div class="formfield"><label>Service requested</label><input class="field" name="service" placeholder="No heat, AC repair…"></div>
+<div class="formfield"><label>Lead source</label><select class="field" name="source"><option>Missed call</option><option>Website</option><option>Google Business</option><option>Referral</option><option>Existing customer</option><option>Other</option></select></div>
+<div class="formfield"><label>Urgency</label><select class="field" name="urgency"><option>Normal</option><option>Urgent — no heat</option><option>Urgent — no cooling</option><option>Safety concern</option></select></div>
+<div class="formfield"><label>Next follow-up</label><input class="field" type="date" name="followup"></div>
+<div class="formfield full"><label>Notes</label><textarea class="field" name="notes" placeholder="What did the customer ask for?"></textarea></div>
+</div><div class="modalfoot"><button type="button" class="btn" id="cancelModal">Cancel</button><button class="btn primary" type="submit">Save lead</button></div></form></div></div>
+<div class="modalback" id="responseModal"><div class="modal"><div class="modalhead"><h2>Draft customer response</h2><button class="btn mini" id="closeResponse">✕</button></div><div class="muted">Review and send this yourself. LeadMan does not send messages in demo mode.</div><div class="responsebox" id="responseText"></div><div class="modalfoot"><button class="btn" id="copyResponse">Copy message</button><button class="btn primary" id="markContacted">Mark contacted</button></div></div></div>
+<script>
+const today=()=>new Date().toISOString().slice(0,10);
+const seed=[
+{id:1,name:"Jordan Smith",phone:"317-555-0142",service:"No heat — furnace",source:"Missed call",urgency:"Urgent — no heat",status:"New",followup:today(),notes:"Called at 7:42 AM. Left no voicemail.",created:new Date(Date.now()-3600000).toISOString()},
+{id:2,name:"Tanya Brooks",phone:"317-555-0198",service:"AC tune-up",source:"Website",urgency:"Normal",status:"Estimate sent",followup:today(),notes:"Estimate sent; check if customer has questions.",created:new Date(Date.now()-86400000).toISOString()},
+{id:3,name:"Marcus Lee",phone:"317-555-0177",service:"Water around indoor unit",source:"Google Business",urgency:"Normal",status:"Contacted",followup:"",notes:"Requested callback after 3 PM.",created:new Date(Date.now()-172800000).toISOString()}
+];
+let leads=JSON.parse(localStorage.getItem("leadman_leads")||"null")||seed;
+let business=localStorage.getItem("leadman_business")||"Northside Heating & Air";
+let activeResponseId=null;
+const save=()=>localStorage.setItem("leadman_leads",JSON.stringify(leads));
+const $=id=>document.getElementById(id);
+const esc=s=>String(s||"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const statusClass=s=>({"New":"new","Contacted":"contacted","Estimate sent":"estimate","Won":"won","Lost":"lost"}[s]||"");
+const dateLabel=d=>d?new Date(d+"T12:00:00").toLocaleDateString():"Not set";
+const due=l=>l.followup&&l.followup<=today()&&!["Won","Lost"].includes(l.status);
+function render(){
+$("newCount").textContent=leads.filter(l=>l.status==="New").length;
+$("dueCount").textContent=leads.filter(due).length;
+$("estimateCount").textContent=leads.filter(l=>l.status==="Estimate sent").length;
+$("wonCount").textContent=leads.filter(l=>l.status==="Won").length;
+const attention=leads.filter(l=>due(l)||l.urgency.startsWith("Urgent")||l.urgency==="Safety concern").sort((a,b)=>(a.followup||"9999").localeCompare(b.followup||"9999")).slice(0,5);
+$("attention").innerHTML=attention.length?attention.map(l=>activityHTML(l,true)).join(""):'<div class="empty">Nothing urgent in the queue.</div>';
+$("recent").innerHTML=[...leads].sort((a,b)=>b.created.localeCompare(a.created)).slice(0,4).map(l=>activityHTML(l,false)).join("")||'<div class="empty">No leads yet.</div>';
+renderRows();renderFollowups();
+}
+function activityHTML(l,showDate){return '<div class="activityitem"><div><strong>'+esc(l.name)+'</strong><div class="muted">'+esc(l.service||"Service not specified")+' · '+esc(l.phone)+'</div></div><div style="text-align:right"><span class="pill '+statusClass(l.status)+'">'+esc(l.status)+'</span><div class="muted">'+(showDate?dateLabel(l.followup):dateLabel(l.created.slice(0,10)))+'</div></div></div>'}
+function renderRows(){
+const q=$("search").value.toLowerCase(),f=$("filter").value;
+const arr=[...leads].filter(l=>(f==="all"||l.status===f)&&[l.name,l.phone,l.service,l.source].join(" ").toLowerCase().includes(q)).sort((a,b)=>b.created.localeCompare(a.created));
+$("leadRows").innerHTML=arr.map(l=>'<tr><td><div class="customer">'+esc(l.name)+'</div><div class="muted">'+esc(l.phone)+'</div></td><td>'+esc(l.service||"—")+(l.urgency.startsWith("Urgent")||l.urgency==="Safety concern"?' <span class="pill estimate">Priority</span>':"")+'</td><td>'+esc(l.source)+'</td><td><select class="field mini statusChange" data-id="'+l.id+'">'+["New","Contacted","Estimate sent","Won","Lost"].map(s=>'<option '+(s===l.status?"selected":"")+'>'+s+'</option>').join("")+'</select></td><td>'+dateLabel(l.followup)+'</td><td><div class="rowactions"><button class="btn mini draft" data-id="'+l.id+'">Draft reply</button><button class="btn mini edit" data-id="'+l.id+'">Edit</button></div></td></tr>').join("");
+$("noLeads").classList.toggle("hidden",arr.length>0);
+document.querySelectorAll(".statusChange").forEach(el=>el.onchange=()=>{const l=leads.find(x=>x.id==el.dataset.id);l.status=el.value;save();render()});
+document.querySelectorAll(".draft").forEach(el=>el.onclick=()=>draft(+el.dataset.id));
+document.querySelectorAll(".edit").forEach(el=>el.onclick=()=>editLead(+el.dataset.id));
+}
+function renderFollowups(){
+const arr=leads.filter(l=>l.followup&&!["Won","Lost"].includes(l.status)).sort((a,b)=>a.followup.localeCompare(b.followup));
+$("followupList").innerHTML=arr.length?arr.map(l=>'<div class="activityitem"><div><strong>'+esc(l.name)+'</strong><div class="muted">'+esc(l.service)+' · '+esc(l.phone)+'</div><div class="muted">'+esc(l.notes)+'</div></div><div style="text-align:right"><span class="pill '+(due(l)?"estimate":"")+'">'+(l.followup<today()?"Overdue":l.followup===today()?"Due today":"Upcoming")+'</span><div class="muted">'+dateLabel(l.followup)+'</div><button class="btn mini draft" data-id="'+l.id+'">Draft reply</button></div></div>').join(""):'<div class="empty">No follow-ups scheduled. Add a date to a lead to see it here.</div>';
+document.querySelectorAll("#followupList .draft").forEach(el=>el.onclick=()=>draft(+el.dataset.id));
+}
+function openModal(){ $("leadForm").reset();$("leadModal").classList.add("open");$("modalTitle").textContent="Add a lead";delete $("leadForm").dataset.edit}
+function editLead(id){const l=leads.find(x=>x.id===id);openModal();$("modalTitle").textContent="Edit lead";$("leadForm").dataset.edit=id;for(const [k,v] of Object.entries(l))if($("leadForm").elements[k])$("leadForm").elements[k].value=v}
+function closeModal(){$("leadModal").classList.remove("open")}
+$("addTop").onclick=openModal;$("closeModal").onclick=closeModal;$("cancelModal").onclick=closeModal;
+$("leadForm").onsubmit=e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.target));if(e.target.dataset.edit){const l=leads.find(x=>x.id==e.target.dataset.edit);Object.assign(l,d)}else{leads.push({...d,id:Date.now(),status:"New",created:new Date().toISOString()})}save();render();closeModal()};
+function draft(id){activeResponseId=id;const l=leads.find(x=>x.id===id);$("responseText").textContent="Hi "+l.name.split(" ")[0]+", this is "+business+". We saw your inquiry about "+(l.service||"your service request")+". Sorry we missed you. Are you still looking for help? Reply here with a good time to call. If this is an urgent safety issue, please call emergency services or the appropriate utility first."; $("responseModal").classList.add("open")}
+$("closeResponse").onclick=()=>$("responseModal").classList.remove("open");
+$("copyResponse").onclick=async()=>{try{await navigator.clipboard.writeText($("responseText").textContent);$("copyResponse").textContent="Copied"}catch(e){$("copyResponse").textContent="Select and copy"}};
+$("markContacted").onclick=()=>{const l=leads.find(x=>x.id===activeResponseId);if(l)l.status="Contacted";save();render();$("responseModal").classList.remove("open")};
+$("search").oninput=renderRows;$("filter").onchange=renderRows;
+document.querySelectorAll("[data-view]").forEach(b=>b.onclick=()=>showView(b.dataset.view));
+document.querySelectorAll("[data-goto]").forEach(b=>b.onclick=()=>showView(b.dataset.goto));
+function showView(v){["overview","leads","followups","settings"].forEach(x=>$(x+"View").classList.toggle("hidden",x!==v));document.querySelectorAll("[data-view]").forEach(b=>b.classList.toggle("active",b.dataset.view===v));$("pageTitle").textContent=({overview:"Overview",leads:"Lead inbox",followups:"Follow-ups",settings:"Settings"})[v];$("pageSub").textContent=({overview:"Every missed inquiry gets a next step.",leads:"Keep every opportunity visible until it is resolved.",followups:"A clear queue for callbacks and open estimates.",settings:"Configure your workspace."})[v]}
+$("saveSettings").onclick=()=>{business=$("businessName").value.trim()||"Your business";localStorage.setItem("leadman_business",business);alert("Workspace settings saved.")};
+$("businessName").value=business;render();
+</script></body></html>
