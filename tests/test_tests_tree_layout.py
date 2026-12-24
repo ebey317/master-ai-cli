@@ -84,6 +84,10 @@ KNOWN_UNMAPPED = {
     "test_task_list_context.py",  # task-list helper tests
     "test_provider_self_setup.py",  # provider setup helpers
     "test_plain_skill_errors.py",  # plain-skill error helpers
+    # 2026-12-24 (Hermes): one module each, but the module already owns a
+    # test_<module>.py, so these cannot follow the name rule.
+    "test_web_suggestion.py",  # stt_server.py: the guess kept for the web chat
+    "test_suggestive_thinking_compose.py",  # suggestive_thinking.py: the compose seam
 }
 
 # Subdirectories under tests/ that are allowed (not name-mapped to a module).

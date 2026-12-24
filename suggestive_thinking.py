@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -146,13 +146,39 @@ def _log_decision(result: FilterResult) -> None:
         )
 
 
+def _deliver_one(
+    candidate: Candidate,
+    deliver: Callable[[Candidate], None],
+    compose_text: Callable[[Candidate], str | None] | None,
+) -> None:
+    """Deliver one candidate, with the composed line when one survives the rules.
+
+    The detector's headline is a status line; initiative_prompts.compose() is
+    what writes the idea (2026-12-24: "i'm not getting the right type of
+    prompts"). No composer, or an answer that fails a rule, means the plain
+    headline goes out exactly as before -- a composer never blocks a nudge.
+    """
+    if compose_text is None:
+        deliver(candidate)
+        return
+    try:
+        text = compose_text(candidate)
+    except Exception:
+        text = None
+    if not text:
+        deliver(candidate)
+        return
+    deliver(replace(candidate, headline=text))
+
+
 def run_loop(
     gather: Callable[[], Iterable[Candidate]],
     recall: Callable[[Iterable[Candidate]], Iterable[Candidate]] = lambda c: c,
     compare: Callable[[Iterable[Candidate]], Iterable[Candidate]] = lambda c: c,
     deliver: Callable[[Candidate], None] = lambda c: print(f"[SUGGEST] {c.headline}"),
+    compose_text: Callable[[Candidate], str | None] | None = None,
 ) -> list[FilterResult]:
-    """One wake cycle: GATHER -> RECALL -> COMPARE -> FILTER -> DELIVER/silent.
+    """One wake cycle: GATHER -> RECALL -> COMPARE -> FILTER -> COMPOSE -> DELIVER.
 
     gather/recall/compare/deliver are injected so this stays testable without
     touching real repos, memory files, or notification channels. Real
@@ -160,6 +186,10 @@ def run_loop(
     recall = pull operator context from memory/, deliver = route through
     feedback_attention_signal_tiers.md's existing urgency tiers (speak.sh /
     TV / Jazz-Gospel) instead of a new channel.
+
+    compose_text is optional and additive: give it a function that turns a
+    Candidate into the words to say, and delivery carries that sentence instead
+    of the detector's status line. Leave it out and nothing changes.
     """
     candidates = list(gather())
     candidates = list(recall(candidates))
@@ -171,6 +201,6 @@ def run_loop(
         result = FilterResult(candidate=c, surfaced=surfaced, reason=reason)
         _log_decision(result)
         if surfaced:
-            deliver(c)
+            _deliver_one(c, deliver, compose_text)
         results.append(result)
     return results

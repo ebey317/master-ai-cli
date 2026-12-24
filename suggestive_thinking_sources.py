@@ -7,10 +7,14 @@ testable against injected stubs. This module is what a real caller wires in.
 
 from __future__ import annotations
 
+import email
 import json
+import re
 import subprocess
 from collections.abc import Iterable
 from datetime import datetime, timedelta
+from email.header import decode_header, make_header
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 import approval_queue
@@ -337,6 +341,187 @@ def gather_email_bridge_unread() -> list[Candidate]:
                 interruption_worthy=0.6,
             )
         )
+    return candidates
+
+
+# 2026-12-24: the two existing mail sources only *count*, so a grant or
+# financial-aid email could never be spotted. This source reads recent Gmail
+# messages, keeps a short excerpt as evidence, and lets the composer turn it
+# into a real nudge.
+MAIL_CONTENT_DAYS = 3
+MAIL_CONTENT_LIMIT = 8  # newest messages examined
+MAIL_CONTENT_CAP_PER_RUN = 3  # candidates emitted per wake
+MAIL_EXCERPT_CHARS = 500
+MAIL_LANE_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "money",
+        ("grant", "funding", "award", "prize", "stipend", "microgrant", "credit"),
+    ),
+    (
+        "school",
+        (
+            "fafsa",
+            "financial aid",
+            "verification",
+            "registrar",
+            "tuition",
+            "enrollment",
+            "semester",
+            "class schedule",
+        ),
+    ),
+    ("life", ("invoice", "past due", "payment due", "bill", "refund", "renewal")),
+    ("mind", ("appointment", "deadline", "expires", "expiring", "final notice")),
+)
+
+
+def _decode_mail_header(value: str | None) -> str:
+    """Turn a possibly RFC-2047-encoded Subject/From into plain text."""
+    if not value:
+        return ""
+    try:
+        return str(make_header(decode_header(value)))
+    except Exception:
+        return str(value)
+
+
+def _extract_text_body(msg: email.message.Message) -> str:
+    """Best-effort text/plain extraction, local so importing gmail_mail.py is
+    not required (that module also pulls in credential setup)."""
+    chunks: list[str] = []
+    if msg.is_multipart():
+        for part in msg.walk():
+            if part.get_content_type() != "text/plain":
+                continue
+            try:
+                payload = part.get_payload(decode=True)
+            except Exception:
+                continue
+            if isinstance(payload, bytes):
+                chunks.append(payload.decode("utf-8", errors="replace"))
+    else:
+        try:
+            payload = msg.get_payload(decode=True)
+        except Exception:
+            payload = None
+        if isinstance(payload, bytes):
+            chunks.append(payload.decode("utf-8", errors="replace"))
+    return "\n".join(chunks)
+
+
+def _match_mail_lane(text: str) -> str | None:
+    """First lane whose keyword appears in the lower-cased subject+body."""
+    low = text.lower()
+    for lane, keywords in MAIL_LANE_KEYWORDS:
+        if any(kw in low for kw in keywords):
+            return lane
+    return None
+
+
+def _format_mail_date(date_header: str | None) -> str:
+    """Readable date, or the raw header if it cannot be parsed."""
+    if not date_header:
+        return "Unknown"
+    try:
+        dt = parsedate_to_datetime(date_header)
+        return dt.strftime("%Y-%m-%d %H:%M")
+    except Exception:
+        return str(date_header)
+
+
+def gather_mail_content(
+    connect: object | None = None, days: int | None = None, limit: int | None = None
+) -> list[Candidate]:
+    """GATHER: read recent Gmail messages and surface the ones that match a
+    money/school/life/mind lane. Returns one Candidate per matching message,
+    newest first, capped at MAIL_CONTENT_CAP_PER_RUN.
+
+    `connect=None` imports gmail_mail.connect from ~/scripts. Any failure to
+    import, connect, or read returns an empty list. Body text is never logged
+    or printed; only the composed headline (after the composer) reaches the
+    log.
+    """
+    days = MAIL_CONTENT_DAYS if days is None else days
+    limit = MAIL_CONTENT_LIMIT if limit is None else limit
+
+    if connect is None:
+        try:
+            from gmail_mail import connect
+        except Exception:
+            return []
+
+    try:
+        mail, _user, _token = connect()
+    except Exception:
+        return []
+
+    since = (datetime.now() - timedelta(days=days)).strftime("%d-%b-%Y")
+    candidates: list[Candidate] = []
+    try:
+        status, _ = mail.select("INBOX", readonly=True)
+        if status != "OK":
+            return candidates
+        status, data = mail.uid("SEARCH", None, f"(SINCE {since})")
+        if status != "OK" or not data or not data[0]:
+            return candidates
+        uids = data[0].split()
+        for uid in reversed(uids[-limit:]):
+            try:
+                status, parts = mail.uid("FETCH", uid, "(RFC822)")
+                if status != "OK" or not parts:
+                    continue
+                for response in parts:
+                    if not isinstance(response, tuple) or len(response) < 2:
+                        continue
+                    _flags, payload = response
+                    if not isinstance(payload, bytes):
+                        continue
+                    msg = email.message_from_bytes(payload)
+                    subject = _decode_mail_header(msg.get("Subject"))
+                    sender = _decode_mail_header(msg.get("From"))
+                    body = _extract_text_body(msg)
+                    full_text = f"{subject} {body}".strip()
+                    lane = _match_mail_lane(full_text)
+                    if lane is None:
+                        continue
+                    excerpt = re.sub(r"\s+", " ", body).strip()
+                    excerpt = excerpt[:MAIL_EXCERPT_CHARS]
+                    time_critical = (
+                        lane == "school" and "verification" in full_text.lower()
+                    )
+                    uid_str = uid.decode() if isinstance(uid, bytes) else str(uid)
+                    candidates.append(
+                        Candidate(
+                            # The lane rides in the source id so the composer
+                            # picks the right prompt (initiative_prompts.lane_for
+                            # reads an explicit :lane: marker).
+                            source=f"mail-content:{lane}:{uid_str}",
+                            headline=f'Mail from {sender}: "{subject}"',
+                            detail=(
+                                f"{_format_mail_date(msg.get('Date'))} | {sender} | {subject}\n"
+                                f"{excerpt}"
+                            ),
+                            novelty=0.7,
+                            actionable=0.8,
+                            timely=0.8,
+                            interruption_worthy=0.65,
+                            outcome=0.8,
+                            time_critical=time_critical,
+                        )
+                    )
+                    if len(candidates) >= MAIL_CONTENT_CAP_PER_RUN:
+                        break
+            except Exception:
+                continue
+            if len(candidates) >= MAIL_CONTENT_CAP_PER_RUN:
+                break
+    except Exception:
+        pass
+    finally:
+        try:
+            mail.logout()
+        except Exception:
+            pass
     return candidates
 
 
@@ -760,6 +945,7 @@ def gather_all() -> list[Candidate]:
         + gather_stale_projects()
         + gather_gmail_unread()
         + gather_email_bridge_unread()
+        + gather_mail_content()
         + gather_sensei_chats()
         + gather_grant_deadlines()
         + gather_money_org()
@@ -888,6 +1074,49 @@ def deliver_default(candidate: Candidate) -> None:
         pass
 
 
+# 2026-12-24: detectors produce status lines; the composer turns them into
+# the actual nudge. Cap per wake so a burst of mail never hammers the model.
+COMPOSE_CAP_PER_RUN = 3
+_compose_count = 0
+
+
+def _compose_for_delivery(candidate: Candidate) -> str | None:
+    """Ask the initiative composer to rewrite one candidate's headline.
+
+    Returns None when the cap is reached, the import fails, the model fails,
+    or the answer does not survive the composer rules -- in every case the
+    plain detector headline is delivered instead.
+    """
+    global _compose_count
+    if _compose_count >= COMPOSE_CAP_PER_RUN:
+        return None
+    try:
+        from initiative_prompts import compose, default_ask
+    except Exception:
+        return None
+    evidence = candidate.detail or candidate.headline
+    try:
+        answer = compose(
+            candidate.headline, candidate.source, evidence, ask=default_ask
+        )
+    except Exception:
+        return None
+    if not answer or not isinstance(answer, dict):
+        return None
+    text = str(answer.get("text") or "").strip()
+    if not text:
+        return None
+    step = str(answer.get("step") or "").strip()
+    if step:
+        joined = f"{text} -> {step}"
+        if len(joined) <= 420:
+            text = joined
+    if len(text) > 420:
+        text = text[:417].rstrip() + "..."
+    _compose_count += 1
+    return text
+
+
 def main() -> int:
     """Manual/cron entrypoint: one real wake cycle using the real sources
     above, delivering through deliver_default (unconditional desktop popup
@@ -917,10 +1146,13 @@ def main() -> int:
         print(f"vocalization {'enabled' if arg == 'on' else 'disabled'}")
         return 0
 
+    global _compose_count
+    _compose_count = 0
     results = run_loop(
         gather=gather_all,
         recall=lambda cs: recall_suppress_recent_repeats(cs),
         deliver=deliver_default,
+        compose_text=_compose_for_delivery,
     )
     surfaced = sum(1 for r in results if r.surfaced)
     print(
