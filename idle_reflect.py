@@ -117,6 +117,15 @@ _DIRECTIVE_RE = re.compile(
 )
 # Steps written as sentences still run things: "Launch it ...", "Re-run the test",
 # "Commit the change" (both 12-24 drafts said it that way, with no command line).
+# A command written inside a sentence or a bare ``` fence, like "`find ~/projects
+# ...` to locate": the skill the 12-24 14:54 run added on its own had steps like
+# that, and it should have waited.
+_INLINE_COMMAND_RE = re.compile(
+    r"`\s*(?:sudo\s+)?(?:find|ls|cat|grep|rg|sed|awk|head|tail|cd|mkdir|cp|mv|rm|touch"
+    r"|echo|printf|tee|python3?|pip3?|node|npm|npx|pnpm|yarn|uv|git|gh|curl|wget|tmux"
+    r"|kill|pkill|systemctl|journalctl|docker|make|bash|sh|zsh|chmod|chown|ln|tar|unzip"
+    r"|du|df|ps|lsof|ssh|scp|rsync|pytest|ruff|hermes|opencode)\b"
+)
 _ACTION_RE = re.compile(
     r"(?im)^\s*(?:\d+[.)]|[-*])\s*(?:then\s+|now\s+)?(?:run|re-?run|launch|execute|commit"
     r"|install|uninstall|restart|reboot|kill|start|stop|deploy|push|delete|remove"
@@ -631,7 +640,13 @@ def hold_reason(
         return "it had private details in it"
     if any(
         r.search(text)
-        for r in (_SHELL_FENCE_RE, _COMMAND_RE, _DIRECTIVE_RE, _ACTION_RE)
+        for r in (
+            _SHELL_FENCE_RE,
+            _COMMAND_RE,
+            _DIRECTIVE_RE,
+            _ACTION_RE,
+            _INLINE_COMMAND_RE,
+        )
     ):
         return "it runs commands or changes files"
     if _SEND_RE.search(text):

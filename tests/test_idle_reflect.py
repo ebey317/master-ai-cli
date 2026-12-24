@@ -1002,3 +1002,38 @@ def test_a_real_reply_still_types_out_live_and_the_mark_follows_the_request(
     )
     assert quiet() is None  # marked on this thread, still quiet on the worker
     assert master_ai._call_with_hard_timeout(master_ai._stream_sink) is not None
+
+
+# The skill the 12-24 14:54 run added on its own. Its steps run commands written
+# inside a sentence, in backticks, so it should have waited (Lijah's rule).
+INLINE_COMMANDS = (
+    "# Inventory Skills, MCPs and Connectors\n## Steps\n"
+    "1. Check the installed-skills list in the system prompt first.\n"
+    "2. `find ~/projects -maxdepth 4 -type d -name skills` to locate skill trees; "
+    "also `ls ~/scripts` for MCP scripts.\n"
+    "3. Report results grouped by category.\n"
+)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        INLINE_COMMANDS,
+        "# T\n## Steps\n1. Read the log with `tail -50 ~/scripts/master.log`.\n",
+        "# T\n## Steps\n```\ngrep -rn TODO .\n```\n",
+    ],
+)
+def test_commands_inside_a_sentence_or_a_bare_fence_keep_a_draft_waiting(home, body):
+    result = ir.reflect_pass(
+        [], lambda m: plain_block("finds-things", "Finds things.", body)
+    )
+    assert result.added == [] and result.skills == ["finds-things"]
+    assert ir.draft_info("finds-things")["hold"] == "it runs commands or changes files"
+
+
+def test_a_word_in_backticks_that_is_not_a_command_does_not_hold_a_draft(home):
+    body = "# T\n## Steps\n1. Call the file `notes.md` by its plain name.\n2. Keep it short.\n"
+    result = ir.reflect_pass(
+        [], lambda m: plain_block("plain-names", "Plain names.", body)
+    )
+    assert result.added == ["plain-names"]
