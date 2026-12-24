@@ -914,8 +914,8 @@ class TestTypedLifecycleDispatch(_IsolateRuntimeState, unittest.TestCase):
         self.assertEqual(len(master_ai._LAST_LIVE_TYPED_ACTIONS), cap)
 
     def test_run_in_terminal_never_opens_a_window(self):
-        """2026-12-13: new terminal windows are off. An interactive command is
-        refused; nothing is spawned."""
+        """2026-12-13: new terminal windows are off. An interactive command
+        with no printing form (an editor) is refused; nothing is spawned."""
         spawns = []
         with ExitStack() as st:
             self._patch_run_env(st)
@@ -926,7 +926,7 @@ class TestTypedLifecycleDispatch(_IsolateRuntimeState, unittest.TestCase):
                     lambda argv, **k: spawns.append(argv) or mock.Mock(),
                 )
             )
-            res = master_ai.run_in_terminal("htop")
+            res = master_ai.run_in_terminal("vim notes.txt")
         self.assertIn("no-new-windows", res)
         self.assertEqual(spawns, [])
 
