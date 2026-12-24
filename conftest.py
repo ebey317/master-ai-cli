@@ -1,7 +1,9 @@
 import importlib.util
 import os
 import shutil
+import sys
 import urllib.request
+from pathlib import Path
 
 import pytest
 
@@ -95,6 +97,46 @@ def pytest_collection_modifyitems(config, items):
                 if force_skip or not predicate():
                     item.add_marker(pytest.mark.skip(reason=reason))
                 break
+
+
+# Lijah's approval queue, the `pending` page built from it, and the audit
+# logs. Resolved once at import, before any test can patch HOME.
+_REAL_QUEUE_AND_AUDIT_FILES = {
+    "JSONL_FILE": Path.home() / "scripts" / ".pending_actions.jsonl",
+    "MD_FILE": Path.home() / "scripts" / "pending_actions.md",
+    "AUDIT_LOG": Path.home() / ".master_ai_audit.log",
+    "AUDIT_LOG_JSONL": Path.home() / ".master_ai_audit_typed.jsonl",
+}
+
+
+@pytest.fixture(autouse=True)
+def _keep_tests_out_of_the_real_approval_queue(monkeypatch, tmp_path):
+    """No test may write the real approval queue, its page or the audit logs.
+
+    Tests that pointed JSONL_FILE at a scratch file still rewrote the real
+    pending_actions.md (render_md runs on every queue/approve/reject) and
+    appended to ~/.master_ai_audit.log, which both approval_queue and
+    sensei_tables (Sensei's own audit lines) write. By 2026-12-24 that was
+    4,753 test lines in the audit log and 40 test entries in the queue.
+    Every loaded module still pointing at one of these files gets a
+    throwaway file for the test; a test that points one at its own file
+    still wins, since that happens after this runs.
+    """
+    try:
+        import approval_queue  # noqa: F401 - loaded so it is patched below
+    except Exception:  # noqa: BLE001 - a run without the module has nothing to guard
+        pass
+    scratch = tmp_path / "queue_and_audit"
+    scratch.mkdir(exist_ok=True)
+    for mod in list(sys.modules.values()):
+        for name, real in _REAL_QUEUE_AND_AUDIT_FILES.items():
+            try:
+                current = getattr(mod, name, None)
+            except Exception:  # noqa: BLE001 - lazy or odd modules must not break a test
+                continue
+            if current is not None and str(current) == str(real):
+                monkeypatch.setattr(mod, name, scratch / real.name)
+    yield
 
 
 def pytest_configure(config):
