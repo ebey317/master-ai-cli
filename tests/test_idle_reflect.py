@@ -20,7 +20,12 @@ import master_ai
 KEY = "sk-" + "Zy9Xw8Vu" * 4
 
 
-def block(name, body="# T\n## Steps\n1. do it\n"):
+# A step that runs something keeps a draft waiting in the inbox (since 12-24 a
+# draft that only gives instructions is added on its own; see the auto tests).
+RUNS = "# T\n## Steps\n1. Run the build script and read what it prints.\n"
+
+
+def block(name, body=RUNS):
     return f"=== SKILL ===\nNAME: {name}\nDESCRIPTION: Does {name}. Use when needed.\nBODY:\n{body}"
 
 
@@ -604,14 +609,14 @@ def test_tui_tick_tidies_first_then_drafts_in_background_in_plain_text(
 
     seen = []
     assert _wait_for(
-        lambda: seen.append(capsys.readouterr().out) or "/note inbox" in "".join(seen)
+        lambda: seen.append(capsys.readouterr().out) or "/skill inbox" in "".join(seen)
     )
     out = "".join(seen)
     # Tidy on the main thread first, then draft off it, without the old
     # screen's cursor-moving announce (it garbles the boxed screen).
     assert order == ["compact", ("reflect", False, False)]
-    assert "1 skill draft(s): /skill inbox" in out
-    assert "1 note(s): /note inbox" in out
+    assert "while you were away:" in out
+    assert "waiting for you: 1 skill, 1 note → /skill inbox" in out
     assert "\x1b[s" not in out and "\x1b[1A" not in out
 
 
@@ -660,3 +665,296 @@ def test_tui_never_runs_two_passes_at_once(home, monkeypatch):
     time.sleep(0.3)
     master_ai._idle_care_run([])
     assert _wait_for(lambda: calls == ["reflect", "reflect"])
+
+
+# ── 2026-12-24: some drafts are added on their own, the rest wait ─────────
+# Lijah's rule: a draft is added on its own only when it just gives instructions
+# (runs nothing, sends nothing, spends nothing), passes the safety check and is
+# not close to a skill already saved. Everything else waits, with the reason.
+
+ADVICE = (
+    "# Plain updates\n## Steps\n1. Say what changed in one or two plain sentences.\n"
+    "2. End with a plain bottom line.\n"
+)
+
+
+def plain_block(name, plain, body=ADVICE, description=None):
+    desc = description or f"Does {name}. Use when needed."
+    return (
+        f"=== SKILL ===\nNAME: {name}\nDESCRIPTION: {desc}\nPLAIN: {plain}\n"
+        f"BODY:\n{body}"
+    )
+
+
+def test_a_draft_that_only_gives_instructions_is_added_on_its_own_and_recorded(home):
+    answer = plain_block("plain-status-updates", "Keeps my updates short and plain.")
+    result = ir.reflect_pass([], lambda m: answer)
+    assert result.added == ["plain-status-updates"] and result.skills == []
+    skill = home / ".master_ai_skills" / "plain-status-updates" / "SKILL.md"
+    text = skill.read_text()
+    # Saved by the guarded writer, but never labelled as approved by the user.
+    assert "added on its own" in text and "approved by the user" not in text
+    assert [d["plain"] for d in ir.list_auto_added()] == [
+        "Keeps my updates short and plain."
+    ]
+    assert ir.list_drafts() == []
+
+
+@pytest.mark.parametrize(
+    "body, reason",
+    [
+        (
+            "# T\n## Steps\n```bash\nls ~/projects\n```\n",
+            "it runs commands or changes files",
+        ),
+        (
+            "# T\n## Steps\n1. Launch it as a user unit.\n",
+            "it runs commands or changes files",
+        ),
+        ("# T\n## Steps\n1. Commit the change.\n", "it runs commands or changes files"),
+        ("# T\n## Steps\n1. Send the summary by email.\n", "it sends or posts things"),
+        (
+            "# T\n## Steps\n1. Buy the larger plan at the limit.\n",
+            "it could spend money",
+        ),
+    ],
+)
+def test_a_draft_that_runs_sends_or_spends_waits_with_the_reason(home, body, reason):
+    result = ir.reflect_pass(
+        [], lambda m: plain_block("risky-one", "Does a risky thing.", body)
+    )
+    assert result.skills == ["risky-one"] and result.added == []
+    assert not (home / ".master_ai_skills" / "risky-one").exists()
+    assert ir.draft_info("risky-one") == {
+        "plain": "Does a risky thing.",
+        "hold": reason,
+    }
+
+
+def test_a_draft_with_a_masked_secret_waits(home):
+    body = f"# T\n## Steps\n1. Keep {KEY} handy.\n"
+    result = ir.reflect_pass(
+        [], lambda m: plain_block("with-secret", "Keeps a key handy.", body)
+    )
+    assert result.skills == ["with-secret"]
+    assert ir.draft_info("with-secret")["hold"] == "it had private details in it"
+
+
+def test_adding_on_its_own_is_on_by_default_and_can_be_turned_off(home):
+    assert ir.auto_add_enabled() is True
+    ir.set_auto_add(False)
+    assert ir.auto_add_enabled() is False
+    result = ir.reflect_pass(
+        [], lambda m: plain_block("plain-status-updates", "Short.")
+    )
+    assert result.skills == ["plain-status-updates"] and result.added == []
+    assert ir.draft_info("plain-status-updates")["hold"] == (
+        "adding skills on their own is turned off"
+    )
+
+
+# The two real drafts the 12-24 passes made an hour apart: the same idea twice.
+SANDBOX_A = (
+    "Run Playwright/Chromium screenshot scripts as a transient user unit when the RUN "
+    "sandbox caps memory, because Chromium dies there with a CodeRange reservation failure."
+)
+SANDBOX_B = (
+    "Run Playwright/Chromium screenshot scripts as a transient user unit with the "
+    "RUNTERM: prefix when working inside the RUN sandbox, whose 1 GiB memory cap "
+    "crashes Chromium."
+)
+
+
+def test_the_same_idea_already_waiting_is_not_drafted_again(home):
+    first = plain_block("run-playwright-in-sandbox", "x", RUNS, SANDBOX_A)
+    second = plain_block("run-screenshots-outside-run-sandbox", "x", RUNS, SANDBOX_B)
+    assert ir.reflect_pass([], lambda m: first).skills == ["run-playwright-in-sandbox"]
+    again = ir.reflect_pass([], lambda m: second)
+    assert again.skills == [] and again.added == []
+    assert again.repeats == [
+        "run-screenshots-outside-run-sandbox ~ run-playwright-in-sandbox"
+    ]
+    assert [d.name for d in ir.list_drafts()] == ["run-playwright-in-sandbox"]
+
+
+def test_a_draft_close_to_a_saved_skill_waits_instead_of_being_added(home):
+    make_skill(home, "run-playwright-in-sandbox", "# Saved", SANDBOX_A)
+    close = (
+        "Why Playwright Chromium screenshot scripts fail inside the RUN sandbox memory "
+        "cap, and the transient user unit way around it."
+    )
+    answer = plain_block("screenshots-in-sandbox", "x", ADVICE, close)
+    result = ir.reflect_pass([], lambda m: answer)
+    assert result.skills == ["screenshots-in-sandbox"] and result.added == []
+    assert ir.draft_info("screenshots-in-sandbox")["hold"] == (
+        "it is close to your skill run-playwright-in-sandbox"
+    )
+
+
+def test_unrelated_drafts_are_both_kept(home):
+    answer = plain_block(
+        "run-playwright-in-sandbox", "x", RUNS, SANDBOX_A
+    ) + plain_block(
+        "hidpi-scroll-tolerance",
+        "x",
+        RUNS,
+        "Make Playwright scroll-position assertions HiDPI-safe by using a relative "
+        "tolerance floor instead of an exact match.",
+    )
+    assert ir.reflect_pass([], lambda m: answer).skills == [
+        "run-playwright-in-sandbox",
+        "hidpi-scroll-tolerance",
+    ]
+
+
+def test_the_same_note_in_new_words_waits_once(home):
+    # The two stuck-key notes the 12-24 passes saved, an hour apart.
+    first = note(
+        "Treat long runs of single repeated characters in a message as stuck-key output "
+        "with no request, and do not start work until a real request is retyped."
+    )
+    second = note(
+        'Long runs of repeated characters with no request (e.g. rows of "z" or "n") are '
+        "stuck-key output, not a task, do not start work, just say so and stand by."
+    )
+    assert len(ir.reflect_pass([], lambda m: first).notes) == 1
+    assert ir.reflect_pass([], lambda m: second).notes == []
+    assert len(ir.list_notes()) == 1
+
+
+def test_the_prompt_names_what_is_already_saved_or_waiting(home):
+    make_skill(home, "weekly-report", "# W")
+    ir.reflect_pass(
+        [], lambda m: block("deploy-steps") + note("Prefers short answers always")
+    )
+    seen = []
+    ir.reflect_pass([], lambda m: seen.append(m[0]["content"]) or "NO_SKILL: none")
+    prompt = seen[0]
+    assert "never propose these again" in prompt
+    assert "skill: weekly-report" in prompt and "skill: deploy-steps" in prompt
+    assert "note: Prefers short answers always" in prompt
+    assert "PLAIN:" in prompt
+
+
+def test_undo_moves_an_added_skill_back_to_the_inbox_and_leaves_your_own_alone(
+    home, capsys
+):
+    ir.reflect_pass(
+        [], lambda m: plain_block("plain-status-updates", "Short and plain.")
+    )
+    master_ai._handle_skill_inbox(["undo", "plain-status-updates"])
+    assert "took 'plain-status-updates' back out" in capsys.readouterr().out
+    assert not (home / ".master_ai_skills" / "plain-status-updates").exists()
+    moved = list((home / ".master_ai_skill_undone").iterdir())
+    assert len(moved) == 1 and (moved[0] / "SKILL.md").exists()  # nothing deleted
+    assert ir.draft_info("plain-status-updates") == {
+        "plain": "Short and plain.",
+        "hold": "you took it back out",
+    }
+    assert ir.list_auto_added() == []
+    # A skill you saved yourself is never taken out by undo.
+    make_skill(home, "my-own", "# Mine")
+    master_ai._handle_skill_inbox(["undo", "my-own"])
+    assert "was not added on its own" in capsys.readouterr().out
+    assert (home / ".master_ai_skills" / "my-own" / "SKILL.md").exists()
+
+
+def test_skill_inbox_reads_in_plain_words_by_number_and_marks_repeats(home, capsys):
+    import skill_learning as sl
+
+    ir.save_draft(
+        sl.Proposal("run-playwright-in-sandbox", SANDBOX_A, RUNS),
+        "Runs screenshot scripts outside Sensei's memory limit.",
+        "it runs commands or changes files",
+    )
+    ir.save_draft(
+        sl.Proposal("run-screenshots-outside-run-sandbox", SANDBOX_B, RUNS),
+        "",
+        "it runs commands or changes files",
+    )
+    ir.save_note("Prefers short answers")
+    master_ai._handle_skill_inbox([])
+    out = capsys.readouterr().out
+    assert "skills waiting for you: 2" in out
+    assert "Runs screenshot scripts outside Sensei's memory limit." in out
+    assert "waiting because it runs commands or changes files" in out
+    assert SANDBOX_B in out  # no plain sentence yet: its description stands in
+    assert "same idea as 1, so you probably only need one" in out
+    assert "1 memory note (/note inbox)" in out
+    master_ai._handle_skill_inbox(["save", "2"])
+    assert "saved" in capsys.readouterr().out
+    assert (home / ".master_ai_skills" / "run-screenshots-outside-run-sandbox").exists()
+    assert [d.name for d in ir.list_drafts()] == ["run-playwright-in-sandbox"]
+    master_ai._handle_skill_inbox(["show", "9"])
+    assert "no draft number 9" in capsys.readouterr().out
+
+
+# ── 2026-12-24: every idle run says it ran ────────────────────────────────
+def test_the_away_line_says_it_ran_even_when_nothing_was_found(home):
+    line = master_ai._idle_away_line
+    assert line("", ir.PassResult()) == "looked for new skills, nothing new"
+    assert line("tidied the chat (12% smaller)") == "tidied the chat (12% smaller)"
+    assert line("", None, failed=True).startswith("could not look for new skills")
+    ir.reflect_pass(
+        [], lambda m: plain_block("plain-status-updates", "Keeps updates plain.")
+    )
+    got = line(
+        "tidied the chat (3% smaller)",
+        ir.PassResult(
+            added=["plain-status-updates"], skills=["a"], notes=["n-1"], reviews=["r"]
+        ),
+    )
+    assert got == (
+        "tidied the chat (3% smaller) · added 1 skill on its own: Keeps updates plain. · "
+        "waiting for you: 1 skill, 1 note, 1 to look at → /skill inbox"
+    )
+
+
+class _ActivityApp:
+    def __init__(self):
+        self.calls = []
+
+    def set_activity(self, text):
+        self.calls.append(text)
+
+
+def test_a_small_tidy_is_still_announced_and_shown_while_it_runs(
+    home, monkeypatch, capsys
+):
+    app = _ActivityApp()
+    history = [{"role": "user", "content": "x" * 100}]
+
+    def fake_compact(h):
+        app.calls.append(("compacting", list(app.calls)))
+        h[0]["content"] = "x" * 98  # 2% smaller: the old rule hid anything under 5%
+        return True
+
+    monkeypatch.setattr(master_ai, "_SENSEI_APP", app)
+    monkeypatch.setattr(master_ai, "_compact_history_in_place", fake_compact)
+    monkeypatch.setattr(master_ai, "_code_changed", lambda: False)
+    monkeypatch.setattr(master_ai, "_IDLE_CARE", _Care(["compact"]), raising=False)
+    master_ai._idle_care_run(history)
+    out = capsys.readouterr().out
+    assert "while you were away:" in out and "tidied the chat (2% smaller)" in out
+    # The status bar showed it while it ran, and was cleared after.
+    assert app.calls == ["tidying the chat", ("compacting", ["tidying the chat"]), None]
+
+
+def test_drafting_shows_in_the_status_bar_while_it_runs(home, monkeypatch, capsys):
+    app = _ActivityApp()
+    seen_during = []
+
+    def fake_pass(announce=True, force_review=False):
+        seen_during.append(list(app.calls))
+        return ir.PassResult()
+
+    monkeypatch.setattr(master_ai, "_SENSEI_APP", app)
+    monkeypatch.setattr(master_ai, "_idle_reflect_pass", fake_pass)
+    monkeypatch.setattr(master_ai, "_code_changed", lambda: False)
+    monkeypatch.setattr(master_ai, "_IDLE_CARE", _Care(["reflect"]), raising=False)
+    master_ai._idle_care_run([])
+    assert _wait_for(lambda: app.calls == ["drafting skills", None])
+    assert seen_during == [["drafting skills"]]
+    assert _wait_for(
+        lambda: "looked for new skills, nothing new" in capsys.readouterr().out
+    )

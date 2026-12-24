@@ -193,10 +193,13 @@ def skill_root() -> Path:
     return Path.home() / ".master_ai_skills"
 
 
-def render_skill_md(p: Proposal) -> str:
+USER_AUTHOR = "Sensei /skill learn (approved by the user)"
+
+
+def render_skill_md(p: Proposal, author: str = USER_AUTHOR) -> str:
     return (
         f"---\nname: {p.name}\ndescription: {p.description}\n"
-        f"author: Sensei /skill learn (approved by the user)\n"
+        f"author: {author}\n"
         f"created: {date.today().isoformat()}\n---\n\n{p.body}\n"
     )
 
@@ -221,7 +224,12 @@ def existing_diff(p: Proposal, root: Path | None = None) -> str:
     )
 
 
-def save(p: Proposal, root: Path | None = None, overwrite: bool = False) -> Path:
+def save(
+    p: Proposal,
+    root: Path | None = None,
+    overwrite: bool = False,
+    author: str = USER_AUTHOR,
+) -> Path:
     target = target_dir(p.name, root)
     path = target / "SKILL.md"
     if (root or skill_root()).joinpath(p.name).is_symlink():
@@ -234,7 +242,7 @@ def save(p: Proposal, root: Path | None = None, overwrite: bool = False) -> Path
     fd, tmp = tempfile.mkstemp(dir=target, prefix=".SKILL.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(render_skill_md(p))
+            fh.write(render_skill_md(p, author))
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):

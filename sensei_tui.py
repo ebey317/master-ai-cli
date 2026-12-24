@@ -90,6 +90,35 @@ BRAND = "#d97757"
 INK = "#e6e6e6"
 MUTED = "#8b8f98"
 FAINT = "#4a4f5a"
+GLOW = "#ffd9c7"  # the bright band of the idle-chore shimmer
+
+# Idle chores (tidying the chat, drafting skills) show in the status bar while
+# they run, with a band of light sliding across the words, the way Hermes and
+# Claude Code show compaction (2026-12-24, Lijah: "there's a little bitty
+# something in the foreground ... i don't know it's ran").
+ACTIVITY_MIN_S = 2.5  # a chore that ends at once still shows this long
+SHIMMER_BAND = 3  # characters lit at a time
+SHIMMER_SPEED = 9.0  # characters per second
+SHIMMER_GAP = 6  # dark characters before the band comes round again
+
+
+def shimmer_fragments(text: str, t: float, base: str = BRAND, glow: str = GLOW) -> list:
+    """`text` as (style, chars) runs with a SHIMMER_BAND-wide bright band whose
+    place depends only on the time `t`, so each redraw moves it along."""
+    chars = list(text)
+    if not chars:
+        return []
+    cycle = len(chars) + SHIMMER_GAP
+    start = int(t * SHIMMER_SPEED) % cycle - SHIMMER_BAND + 1
+    out: list = []
+    for i, ch in enumerate(chars):
+        style = f"bold fg:{glow}" if start <= i < start + SHIMMER_BAND else f"fg:{base}"
+        if out and out[-1][0] == style:
+            out[-1] = (style, out[-1][1] + ch)
+        else:
+            out.append((style, ch))
+    return out
+
 
 from command_registry import COMMANDS as _REGISTRY_COMMANDS
 
@@ -771,6 +800,8 @@ class SenseiApp:
         self._on_interrupt = on_interrupt
         self._label = ""
         self._status: list = []
+        # (label, started, ends_at) of a running idle chore
+        self._activity: tuple | None = None
         self._chat_id = ""
         self._output_chunks: list[str] = []
         self._folds_open = False  # Ctrl+O: show full tool output
@@ -1401,6 +1432,11 @@ class SenseiApp:
         fields = self._status or []
         narrow = width < 82
         sep_text = " · " if narrow else "  ·  "
+        activity = self._activity_fragments()
+        if activity:
+            # The chore's own chip goes first and the fields below share what is
+            # left, so a busy bar drops trailing fields instead of overflowing.
+            width -= sum(get_cwidth(text) for _style, text in activity) + len(sep_text)
 
         clean_fields = []
         for field in fields:
@@ -1418,7 +1454,9 @@ class SenseiApp:
             return " " + "".join(text for _tag, text in field) + " "
 
         if not clean_fields:
-            return FormattedText([("class:status", "  ")])
+            return FormattedText(
+                [("class:status", " ")] + activity + [("class:status", " ")]
+            )
 
         # 2026-10-22: used to be all-or-nothing — if the FULL bar didn't
         # fit (TASKS/PROJ/TASK are the usual culprits; they're last in
@@ -1449,6 +1487,8 @@ class SenseiApp:
             return FormattedText([("class:status", f" {_fit_text(plain, budget)} ")])
 
         fragments = [("class:status.sep", " ")]
+        if activity:
+            fragments += activity + [("class:status.sep", sep_text.rstrip(" ") or " ")]
         for i, field in enumerate(kept):
             if i > 0:
                 fragments.append(("class:status.sep", sep_text))
@@ -2491,6 +2531,35 @@ class SenseiApp:
             self._app.invalidate()
         except Exception:
             pass
+
+    def set_activity(self, text) -> None:
+        """An idle chore started (`text`, e.g. "tidying the chat") or ended (None).
+        It shows at the front of the status bar with a moving shimmer, and stays at
+        least ACTIVITY_MIN_S so a quick chore is still seen. Any thread may call
+        this; the bar's 0.25 s redraw moves the shimmer."""
+        now = time.monotonic()
+        current = getattr(self, "_activity", None)
+        if text:
+            self._activity = (str(text), now, None)
+        elif current is not None:
+            label, started, _until = current
+            self._activity = (label, started, max(now, started + ACTIVITY_MIN_S))
+        try:
+            self._app.invalidate()
+        except Exception:
+            pass
+
+    def _activity_fragments(self, now: float | None = None) -> list:
+        """The running chore's chip for the status bar, or [] when none is showing."""
+        current = getattr(self, "_activity", None)
+        if current is None:
+            return []
+        label, started, until = current
+        now = time.monotonic() if now is None else now
+        if until is not None and now >= until:
+            self._activity = None
+            return []
+        return shimmer_fragments(f"🥷 {label}…", now - started)
 
     def _sel_lines(self):
         return sensei_selection.strip_ansi(self._output_render_text).split("\n")

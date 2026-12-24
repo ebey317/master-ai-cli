@@ -27,7 +27,19 @@ def _short(text: object) -> str:
 def _drafts() -> list[tuple[str, str]]:
     import idle_reflect
 
-    return [(d.name, _short(d.description)) for d in idle_reflect.list_drafts()]
+    return [
+        (d.name, _short(idle_reflect.draft_info(d.name)["plain"] or d.description))
+        for d in idle_reflect.list_drafts()
+    ]
+
+
+def _auto_added() -> list[tuple[str, str]]:
+    import idle_reflect
+
+    return [
+        (str(d["name"]), _short(d.get("plain") or d.get("description")))
+        for d in idle_reflect.list_auto_added()
+    ]
 
 
 def _reviews() -> list[tuple[str, str]]:
@@ -80,6 +92,7 @@ SOURCES: dict[str, Callable[[], list[tuple[str, str]]]] = {
     "skill inbox drop": _drafts,
     "skill inbox save": _drafts,
     "skill inbox show": _drafts,
+    "skill inbox undo": _auto_added,
     "note inbox drop": _notes,
     "note inbox save": _notes,
     "review inbox drop": _reviews,

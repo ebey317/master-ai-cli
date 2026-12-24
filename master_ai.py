@@ -21012,24 +21012,94 @@ def _idle_chores(idle_s: float) -> list[str]:
 
 
 _IDLE_REFLECT_BUSY = threading.Lock()
+# Sensei's coral (#d97757, sensei_tui.BRAND), so the idle chores' line stands
+# out from the grey system lines. 2026-12-24, Lijah: "need some type of
+# notification that it ran ... i don't know it's ran."
+_NINJA = "\033[38;2;217;119;87m"
 
 
-def _start_idle_reflect() -> bool:
+def _idle_activity(text: Any) -> None:
+    """While an idle chore runs, the boxed screen's status bar shows `text` with a
+    band of light sliding across it; None ends it. The old line-mode screen has no
+    status bar, so there it does nothing."""
+    app = globals().get("_SENSEI_APP")
+    if app is None:
+        return
+    try:
+        app.set_activity(text)
+    except Exception:
+        pass
+
+
+def _tidied_text(before: int, after: int) -> str:
+    if before and after < before:
+        pct = round((before - after) * 100 / before)
+        if pct >= 1:
+            return f"tidied the chat ({pct}% smaller)"
+    return "tidied the chat"
+
+
+def _idle_away_line(tidied: str = "", result: Any = None, failed: bool = False) -> str:
+    """The one line an idle run leaves in the chat, every time it runs, even when
+    it found nothing. Everything waiting points to one place, /skill inbox."""
+    bits = [tidied] if tidied else []
+    point = False  # something to look at: end with where it is
+    if failed:
+        bits.append("could not look for new skills this time (see master.log)")
+    elif result is not None:
+        import idle_reflect as ir
+
+        added = list(getattr(result, "added", None) or [])
+        if added:
+            known = {d.get("name"): d for d in ir.list_auto_added()}
+            shown = [(known.get(n) or {}).get("plain") or n for n in added[:2]]
+            word = "skill" if len(added) == 1 else "skills"
+            bits.append(f"added {len(added)} {word} on its own: " + "; ".join(shown))
+        waiting = []
+        n = len(getattr(result, "skills", None) or [])
+        if n:
+            waiting.append(f"{n} skill{'s' if n != 1 else ''}")
+        n = len(getattr(result, "notes", None) or [])
+        if n:
+            waiting.append(f"{n} note{'s' if n != 1 else ''}")
+        n = len(getattr(result, "reviews", None) or [])
+        if n:
+            waiting.append(f"{n} to look at")
+        if waiting:
+            bits.append("waiting for you: " + ", ".join(waiting))
+        if not added and not waiting:
+            bits.append("looked for new skills, nothing new")
+        point = bool(added or waiting)
+    line = " · ".join(bits) or "nothing needed doing"
+    return line + " → /skill inbox" if point else line
+
+
+def _say_idle_line(line: str) -> None:
+    print(f"  {_NINJA}🥷 while you were away:{X} {line}")
+
+
+def _start_idle_reflect(tidied: str = "") -> bool:
     """Boxed screen: run one skill-drafting pass off the main thread, unless one is
-    already running. Says what is waiting as a plain line: the pass's own
-    announce moves the cursor, which only suits the old line-mode screen."""
+    already running. The status bar shows it working; when it ends, one colored
+    line says what it did (plus `tidied`, when the chat was tidied just before).
+    The pass's own announce moves the cursor, which only suits line mode."""
     if not _IDLE_REFLECT_BUSY.acquire(blocking=False):
         return False
 
     def run() -> None:
+        result, failed = None, False
+        _idle_activity("drafting skills")
         try:
             result = _idle_reflect_pass(announce=False)
-            waiting = _idle_reflect_waiting(result)
-            if waiting:
-                print(f"  \033[38;5;245m🥷 while you were away: {waiting}{X}")
         except Exception as exc:
+            failed = True
             log(f"IDLE_REFLECT_ERROR: {exc}")
         finally:
+            _idle_activity(None)
+            try:
+                _say_idle_line(_idle_away_line(tidied, result, failed))
+            except Exception as exc:
+                log(f"IDLE_REFLECT_ERROR: {exc}")
             _IDLE_REFLECT_BUSY.release()
 
     threading.Thread(target=run, name="idle-reflect", daemon=True).start()
@@ -21040,28 +21110,31 @@ def _idle_care_run(history: Any) -> None:
     """Main thread, at the prompt, nobody typing: do the idle chores."""
     care = globals().get("_IDLE_CARE")
     chores = care.due_chores() if care is not None else []
+    tidied = ""
     if "compact" in chores:
         before = sum(len(m.get("content", "") or "") for m in history)
+        _idle_activity("tidying the chat")
         try:
             done = _compact_history_in_place(history)
         except Exception as exc:
             log(f"IDLE_COMPACT_ERROR: {exc}")
             done = False
+        finally:
+            _idle_activity(None)
         if done:
             after = sum(len(m.get("content", "") or "") for m in history)
             log(f"IDLE_COMPACT: {before} -> {after}")
-            # Only mention it when it made a real difference; "103,811 →
-            # 102,473" is noise, not news (2026-12-14).
-            if before and (before - after) / before >= 0.05:
-                print(
-                    f"  \033[38;5;245m● tidied the conversation while you were away: "
-                    f"{before:,} → {after:,} characters{X}"
-                )
+            # Said every time now (Lijah 12-24: "i don't know it's ran"); the
+            # 12-14 rule hid any change under 5% as noise.
+            tidied = _tidied_text(before, after)
     reloading = "reload" in chores and _code_changed()
     # After compaction (the pass reads the history), and never right before a
     # reload: that replaces the process and would cut the pass off halfway.
+    started = False
     if "reflect" in chores and not reloading:
-        _start_idle_reflect()
+        started = _start_idle_reflect(tidied)
+    if tidied and not started:
+        _say_idle_line(tidied)
     if reloading:
         _reload_if_code_changed(history, "")  # saves, restores, never returns
 
@@ -24444,7 +24517,7 @@ def _run_with_tui() -> Any:
         sys.exit(99)
 
 
-def _print_skill_draft(p: Any) -> None:
+def _print_skill_draft(p: Any, hint: str = "") -> None:
     print(f"\n  {BC}draft skill:{X} {BW}{p.name}{X}")
     print(f"  {D}{p.description}{X}\n")
     lines = p.body.splitlines()
@@ -24453,30 +24526,119 @@ def _print_skill_draft(p: Any) -> None:
     if len(lines) > 28:
         print(f"    {D}... +{len(lines) - 28} more lines{X}")
     print(
-        f"\n  {G}/skill learn save{X} keeps it   "
-        f"{Y}/skill learn cancel{X} drops it   "
-        f"{D}/skill learn <what you want> tries again{X}\n"
+        hint
+        or (
+            f"\n  {G}/skill learn save{X} keeps it   "
+            f"{Y}/skill learn cancel{X} drops it   "
+            f"{D}/skill learn <what you want> tries again{X}\n"
+        )
     )
 
 
+_SKILL_INBOX_RECENT_S = 7 * 24 * 3600  # "added on their own" lists the last week
+
+
+def _skill_inbox_listing() -> None:
+    """Everything the idle pass left, in plain words (Lijah 12-24: "i need it to be
+    presented to me in a manner that i can understand")."""
+    import idle_reflect as ir
+
+    drafts = ir.list_drafts()
+    recent = [
+        d
+        for d in ir.list_auto_added()
+        if time.time() - float(d.get("when") or 0) <= _SKILL_INBOX_RECENT_S
+    ]
+    notes, found = ir.list_notes(), ir.list_findings()
+    if drafts:
+        print(f"\n  {_NINJA}🥷 skills waiting for you: {len(drafts)}{X}\n")
+        for i, d in enumerate(drafts, 1):
+            info = ir.draft_info(d.name)
+            print(f"   {BW}{i}{X}  {info['plain'] or d.description}")
+            why = f"waiting because {info['hold']}  ·  " if info["hold"] else ""
+            print(f"      {D}{why}{d.name}{X}")
+            earlier = [
+                (str(j), ir._skill_words(e)) for j, e in enumerate(drafts[: i - 1], 1)
+            ]
+            twin, score = ir.closest(ir._skill_words(d), earlier)
+            if score >= ir.SIMILAR_SKILL:
+                print(f"      {Y}same idea as {twin}, so you probably only need one{X}")
+    else:
+        print(f"\n  {D}no skills waiting for you.{X}")
+    if recent:
+        print(f"\n  {_NINJA}added on their own this week: {len(recent)}{X}")
+        for entry in recent:
+            print(f"   •  {entry.get('plain') or entry.get('description', '')}")
+            print(
+                f"      {D}{entry['name']}  ·  /skill inbox undo {entry['name']} takes it back out{X}"
+            )
+    also = []
+    if notes:
+        also.append(
+            f"{len(notes)} memory note{'s' if len(notes) != 1 else ''} (/note inbox)"
+        )
+    if found:
+        also.append(
+            f"{len(found)} thing{'s' if len(found) != 1 else ''} to look at (/review inbox)"
+        )
+    if also:
+        print(f"\n  {D}also waiting: {' · '.join(also)}{X}")
+    if drafts:
+        print(
+            f"\n  {D}/skill inbox show 1  ·  save 1  ·  drop 1   (a number or the name){X}\n"
+        )
+    else:
+        print()
+
+
 def _handle_skill_inbox(rest: list) -> None:
-    """/skill inbox [show|save|drop <name>]: drafts the idle pass wrote. Nothing
-    becomes a real skill until `save`, which uses the guarded writer."""
+    """/skill inbox [show|save|drop <number or name>] [undo <name>]: drafts the idle
+    pass wrote. Nothing waiting becomes a real skill until `save`, which uses the
+    guarded writer; `undo` takes out a skill the pass added on its own."""
     import idle_reflect as ir
     import skill_learning as sl
 
     sub = rest[0].lower() if rest else ""
     name = rest[1] if len(rest) > 1 else ""
+    if sub == "undo":
+        if not name:
+            print(f"  {W}usage: skill inbox undo <name>{X}")
+        elif ir.undo_auto_added(name):
+            log(f"SKILL_AUTO_UNDONE: {name}")
+            print(
+                f"  {G}took '{name}' back out.{X} {D}It is waiting in /skill inbox again.{X}"
+            )
+        else:
+            print(
+                f"  {Y}'{name}' was not added on its own,{X} "
+                f"{D}so undo leaves it alone. /skill inbox lists what was.{X}"
+            )
+        return
     if sub in ("show", "save", "drop"):
         if not name:
-            print(f"  {W}usage: skill inbox {sub} <name>{X}")
+            print(f"  {W}usage: skill inbox {sub} <number or name>{X}")
             return
+        if name.isdigit():
+            drafts = ir.list_drafts()
+            if not 1 <= int(name) <= len(drafts):
+                print(f"  {Y}no draft number {name}.{X} {D}/skill inbox lists them.{X}")
+                return
+            name = drafts[int(name) - 1].name
         draft = ir.load_draft(name)
         if draft is None:
             print(f"  {Y}no draft called '{name}'.{X} {D}/skill inbox lists them.{X}")
             return
         if sub == "show":
-            _print_skill_draft(draft)
+            info = ir.draft_info(name)
+            if info["plain"]:
+                print(f"\n  {_NINJA}{info['plain']}{X}")
+            if info["hold"]:
+                print(f"  {D}waiting because {info['hold']}{X}")
+            _print_skill_draft(
+                draft,
+                f"\n  {G}/skill inbox save {name}{X} keeps it   "
+                f"{Y}/skill inbox drop {name}{X} drops it\n",
+            )
         elif sub == "drop":
             ir.drop_draft(name)
             print(f"  {D}dropped the draft '{name}'.{X}")
@@ -24499,18 +24661,7 @@ def _handle_skill_inbox(rest: list) -> None:
             log(f"SKILL_INBOX_SAVED: {path}")
             print(f"  {G}saved{X} {path}")
         return
-    drafts = ir.list_drafts()
-    if not drafts:
-        print(
-            f"  {D}no skill drafts waiting. /reflect now looks through your recent chats.{X}"
-        )
-        return
-    print(f"\n  {BC}skill drafts waiting:{X} {len(drafts)}")
-    for d in drafts:
-        print(f"    {BW}{d.name}{X}  {D}{d.description[:90]}{X}")
-    print(
-        f"\n  {D}/skill inbox show <name>  ·  /skill inbox save <name>  ·  /skill inbox drop <name>{X}\n"
-    )
+    _skill_inbox_listing()
 
 
 def _idle_reflect_ask(messages: list) -> str:
@@ -24535,6 +24686,8 @@ def _idle_reflect_waiting(result: Any) -> str:
     """What an idle pass left to look at, e.g. '2 skill draft(s): /skill inbox'.
     Empty when it left nothing."""
     bits = []
+    if getattr(result, "added", None):
+        bits.append(f"{len(result.added)} skill(s) added on their own: /skill inbox")
     if getattr(result, "skills", None):
         bits.append(f"{len(result.skills)} skill draft(s): /skill inbox")
     if getattr(result, "notes", None):
@@ -24578,10 +24731,14 @@ def _idle_reflect_pass(announce: bool = True, force_review: bool = False) -> Any
         log(f"IDLE_REVIEW_ERROR: {e}")
     result.reviews = faults + list(result.reviews)
     names = result.skills
+    added = list(getattr(result, "added", None) or [])
     log(
         f"IDLE_REFLECT: {len(names)} draft(s): {', '.join(names) or '-'}; "
+        f"{len(added)} added on their own: {', '.join(added) or '-'}; "
         f"{len(result.notes)} note(s); {len(result.reviews)} to review"
     )
+    for rep in getattr(result, "repeats", None) or []:
+        log(f"IDLE_REFLECT_REPEAT: {rep} (already waiting, not saved again)")
     waiting = _idle_reflect_waiting(result)
     if waiting and announce:
         try:
@@ -24658,8 +24815,10 @@ def _handle_review_inbox(rest: list) -> None:
         )
         return
     print(f"\n  {BC}worth a second look:{X} {len(found)}")
+    labels = {"sensei": "Sensei problem", "skill": "skill", "note": "memory note"}
     for f in found:
-        print(f"    {BW}{f.id}{X}  {f.kind} {BW}{f.target}{X}  {D}{f.reason}{X}")
+        label = labels.get(f.kind, f.kind)
+        print(f"    {BW}{f.id}{X}  {label} {BW}{f.target}{X}  {D}{f.reason}{X}")
     print(
         f"\n  {D}Nothing was changed. Fix it yourself, or /review inbox drop <id> to dismiss.{X}\n"
     )
@@ -24670,6 +24829,17 @@ def _handle_reflect(rest: list, history: list) -> None:
     import idle_reflect as ir
 
     sub = rest[0].lower() if rest else "status"
+    if sub == "auto":
+        choice = rest[1].lower() if len(rest) > 1 else ""
+        if choice in ("on", "off"):
+            ir.set_auto_add(choice == "on")
+        state = "on" if ir.auto_add_enabled() else "off"
+        print(
+            f"  {G}adding skills on their own is {state}.{X} {D}Only skills that just give "
+            f"instructions (run nothing, send nothing, spend nothing) are added; the rest "
+            f"wait in /skill inbox. /reflect auto on | off{X}"
+        )
+        return
     if sub in ("on", "off"):
         ir.set_enabled(sub == "on")
         state = "on" if sub == "on" else "off"
@@ -24684,6 +24854,11 @@ def _handle_reflect(rest: list, history: list) -> None:
         print(f"  {D}reading this thread and the last 24 hours of chats...{X}")
         result = _idle_reflect_pass(announce=False, force_review=True)
         names = result.skills
+        added = list(getattr(result, "added", None) or [])
+        if added:
+            print(
+                f"  {G}{len(added)} added on its own:{X} {', '.join(added)}  {D}(/skill inbox){X}"
+            )
         if names:
             print(
                 f"  {G}{len(names)} draft(s) waiting:{X} {', '.join(names)}  {D}(/skill inbox){X}"
@@ -24693,17 +24868,19 @@ def _handle_reflect(rest: list, history: list) -> None:
             print(f"  {G}{len(result.notes)} {word} waiting{X}  {D}(/note inbox){X}")
         if result.reviews:
             print(f"  {G}{len(result.reviews)} to review{X}  {D}(/review inbox){X}")
-        if not names and not result.notes and not result.reviews:
+        if not names and not added and not result.notes and not result.reviews:
             print(f"  {D}nothing new worth a skill, a note or a second look.{X}")
         return
     state = "on" if ir.enabled() else "off"
+    auto = "on" if ir.auto_add_enabled() else "off"
     print(
-        f"  reflect is {BW}{state}{X}  {D}· drafts waiting: {len(ir.list_drafts())}"
+        f"  reflect is {BW}{state}{X}  {D}· adding safe skills on their own: {auto}"
+        f" · drafts waiting: {len(ir.list_drafts())}"
         f" · notes waiting: {len(ir.list_notes())}"
         f" · to review: {len(ir.list_findings())}{X}"
     )
     print(
-        f"  {D}/reflect on | off | now  ·  /skill inbox  ·  /note inbox  ·  /review inbox{X}"
+        f"  {D}/reflect on | off | now | auto on|off  ·  /skill inbox  ·  /note inbox  ·  /review inbox{X}"
     )
 
 

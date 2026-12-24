@@ -25,6 +25,18 @@ in the idle slot (idle_care.py, on the main thread). REEVALUATION is added here:
 once a day the pass looks back over saved skills and memory notes and flags the
 ones that look stale, into a review inbox. It only flags. Nothing is edited,
 deleted or saved to memory by the pass; a dismissed finding never returns.
+
+2026-12-24 (Lijah: "i have to have a precedence for certain ones that get built
+on their own, and other ones i could look at"; then "yes build all four"). This
+widens the 12-20 drafts-only rule on Lijah's own call. A draft is ADDED ON ITS
+OWN, through the same guarded writer, only when it only gives instructions: it
+runs no commands, sends or posts nothing, could spend no money, carried no
+private detail, passes the marketplace safety check and is not close to a skill
+already saved. Every other draft waits in the inbox, with the reason in plain
+words. SKILL_AUTO_ADD=0 turns adding off. An added skill is recorded, and
+`undo_auto_added` moves it back to the inbox; nothing is deleted. Each draft
+also carries a PLAIN sentence (what it does for you, in everyday words). A draft
+or note close to one already waiting is a repeat and is not saved twice.
 """
 
 from __future__ import annotations
@@ -32,6 +44,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterable
@@ -75,6 +89,106 @@ _HEDGE_RE = re.compile(
 _SECTION_RE = re.compile(f"({re.escape(BLOCK_SEP)}|{re.escape(NOTE_SEP)})")
 _TURN_RE = re.compile(r"^\[[^\]]+\]\s+(You|AI):\s*(.*)$")
 
+AUTO_KEY = "SKILL_AUTO_ADD"  # on unless set to 0
+PLAIN_MAX_CHARS = 160
+SIMILAR_SKILL = 0.5  # share of the smaller word set two skills have in common
+SIMILAR_NOTE = 0.6
+MAX_KNOWN_LISTED = 30  # saved/waiting items named in the prompt
+AUTO_AUTHOR = (
+    "Sensei idle pass (added on its own; /skill inbox undo <name> takes it out)"
+)
+_PLAIN_RE = re.compile(r"(?im)^\s*PLAIN\s*:\s*(.+)$")
+# What keeps a draft waiting for Lijah. Over-matching only means it waits.
+_SHELL_FENCE_RE = re.compile(
+    r"```[ \t]*(?:bash|sh|shell|zsh|fish|console|terminal|powershell|pwsh|ps1|cmd|bat)\b",
+    re.I,
+)
+_COMMAND_RE = re.compile(
+    r"(?im)^\s*\$\s+\S"
+    r"|\b(?:sudo|systemd-run|pkill|killall|chmod|chown|crontab|systemctl|apt-get|brew"
+    r"|curl|wget|docker|kubectl|pytest|subprocess|popen)\b"
+    r"|\bos\.system\b|\bkill\s+-|\brm\s+-"
+    r"|\bgit\s+(?:push|commit|reset|checkout|rebase|merge|clean|stash)\b"
+    r"|\b(?:pip3?|npm|pnpm|yarn|uv)\s+(?:install|add|i)\b"
+    r"|\b(?:python3?|node|bash|sh)\s+\S+\.(?:py|js|sh)\b"
+)
+_DIRECTIVE_RE = re.compile(
+    r"\b(?:RUN|EDIT|CREATE|DELETE|BROWSER_[A-Z]+)\s*:|\bRUNTERM\b"
+)
+# Steps written as sentences still run things: "Launch it ...", "Re-run the test",
+# "Commit the change" (both 12-24 drafts said it that way, with no command line).
+_ACTION_RE = re.compile(
+    r"(?im)^\s*(?:\d+[.)]|[-*])\s*(?:then\s+|now\s+)?(?:run|re-?run|launch|execute|commit"
+    r"|install|uninstall|restart|reboot|kill|start|stop|deploy|push|delete|remove"
+    r"|download|build|compile|merge|rebase|reset)\b"
+    r"|\b(?:run|re-?run|launch|execute)\s+(?:it|the|this|that|a|an|your|them|each)\b"
+    r"|\bcommit (?:the|this|it|your)\b"
+)
+_SEND_RE = re.compile(
+    r"\b(?:send|sends|sending|sent|e-?mail|e-?mails|e-?mailing|text message|sms|tweet"
+    r"|publish|publishes|publishing|upload|uploads|uploading|telegram|slack|whatsapp"
+    r"|facebook|instagram|linkedin|post (?:it|this|that|to|on)|posts to|pull request"
+    r"|open a pr|push(?:es)? to (?:github|origin|the remote))\b",
+    re.I,
+)
+_SPEND_RE = re.compile(
+    r"\b(?:buy|buys|buying|purchase|purchases|pay|pays|paying|payment|payments|paid"
+    r"|checkout|subscribe|subscription|credit card|billing|invoice|charge the|top[ -]up"
+    r"|wallet)\b|\$\s?\d",
+    re.I,
+)
+_STOP_WORDS = frozenset(
+    [
+        "the",
+        "and",
+        "for",
+        "with",
+        "when",
+        "what",
+        "how",
+        "this",
+        "that",
+        "its",
+        "are",
+        "use",
+        "using",
+        "used",
+        "make",
+        "makes",
+        "via",
+        "not",
+        "instead",
+        "than",
+        "then",
+        "there",
+        "their",
+        "them",
+        "these",
+        "those",
+        "any",
+        "all",
+        "each",
+        "per",
+        "your",
+        "you",
+        "into",
+        "from",
+        "does",
+        "have",
+        "has",
+        "had",
+        "was",
+        "were",
+        "will",
+        "can",
+        "could",
+        "should",
+        "would",
+        "also",
+        "only",
+    ]
+)
+
 
 # ── the switch and the gap ──────────────────────────────────────────────
 def _settings_path(path: Path | None) -> Path:
@@ -101,6 +215,30 @@ def set_enabled(on: bool, settings_path: Path | None = None) -> None:
     except OSError:
         lines = []
     lines.append(f"{SETTING_KEY}={'1' if on else '0'}")
+    p.write_text("\n".join(lines) + "\n")
+
+
+def auto_add_enabled(settings_path: Path | None = None) -> bool:
+    """Adding safe drafts on their own: on unless SKILL_AUTO_ADD=0."""
+    value = "1"
+    try:
+        for line in _settings_path(settings_path).read_text().splitlines():
+            if line.startswith(AUTO_KEY + "="):
+                value = line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return value != "0"
+
+
+def set_auto_add(on: bool, settings_path: Path | None = None) -> None:
+    p = _settings_path(settings_path)
+    try:
+        lines = [
+            x for x in p.read_text().splitlines() if not x.startswith(AUTO_KEY + "=")
+        ]
+    except OSError:
+        lines = []
+    lines.append(f"{AUTO_KEY}={'1' if on else '0'}")
     p.write_text("\n".join(lines) + "\n")
 
 
@@ -139,11 +277,24 @@ def _draft_path(name: str) -> Path:
     return inbox_dir() / f"{name}.json"
 
 
-def save_draft(p: sl.Proposal) -> Path:
+def save_draft(p: sl.Proposal, plain: str = "", hold: str = "") -> Path:
+    """Save a draft; `plain` is what it does in everyday words, `hold` why it
+    waited for you instead of being added on its own."""
     path = _draft_path(p.name)
     inbox_dir().mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(asdict(p)), encoding="utf-8")
+    data = asdict(p)
+    data.update({"plain": plain, "hold": hold})
+    path.write_text(json.dumps(data), encoding="utf-8")
     return path
+
+
+def draft_info(name: str) -> dict:
+    """{'plain': ..., 'hold': ...} for a waiting draft; empty strings when unknown."""
+    try:
+        data = json.loads(_draft_path(name).read_text(encoding="utf-8"))
+    except (OSError, ValueError, sl.ProposalError):
+        data = {}
+    return {k: str(data.get(k) or "") for k in ("plain", "hold")}
 
 
 def list_drafts() -> list[sl.Proposal]:
@@ -157,8 +308,9 @@ def list_drafts() -> list[sl.Proposal]:
 
 def load_draft(name: str) -> sl.Proposal | None:
     try:
-        return sl.Proposal(**json.loads(_draft_path(name).read_text(encoding="utf-8")))
-    except (OSError, ValueError, TypeError, sl.ProposalError):
+        data = json.loads(_draft_path(name).read_text(encoding="utf-8"))
+        return sl.Proposal(**{k: data[k] for k in ("name", "description", "body")})
+    except (OSError, ValueError, TypeError, KeyError, sl.ProposalError):
         return None
 
 
@@ -266,7 +418,13 @@ def recent_excerpt(directory: Path | None = None, now: float | None = None) -> s
 
 
 # ── asking and reading the answer ───────────────────────────────────────
-def build_prompt(history: list[dict], other_chats: str) -> str:
+def build_prompt(history: list[dict], other_chats: str, known: str = "") -> str:
+    already = (
+        "--- ALREADY SAVED OR WAITING (never propose these again, or anything close "
+        f"to them) ---\n{known}\n\n"
+        if known
+        else ""
+    )
     return (
         "You review a user's recent work with an AI assistant to find skills worth saving.\n"
         "A skill is a repeatable procedure: a workflow done more than once, a hard problem "
@@ -278,11 +436,14 @@ def build_prompt(history: list[dict], other_chats: str) -> str:
         f"Otherwise write one block per skill, each starting with a line {BLOCK_SEP} and then:\n"
         "NAME: <lowercase-hyphenated-slug, at most 40 characters>\n"
         "DESCRIPTION: <one sentence: what it does and when to use it>\n"
+        "PLAIN: <one short sentence in everyday words, no technical terms, saying what "
+        "this skill does for the user>\n"
         "BODY:\n# <Title>\n## When to use\n## Steps\n## Pitfalls\n## How to check it worked\n\n"
         f"You may also propose AT MOST {MAX_NOTES} memory notes: durable facts about the user's "
         "preferences, decisions or corrections that will matter in future sessions (not what "
         "happened today, nothing secret). One block per note, each exactly:\n"
         f"{NOTE_SEP}\nFACT: <one line, under {NOTE_MAX_CHARS} characters>\n\n"
+        f"{already}"
         f"--- THIS THREAD ---\n{sl.conversation_excerpt(history)}\n\n"
         f"--- OTHER CHATS, LAST {SCAN_HOURS} HOURS ---\n{other_chats or '(none)'}\n"
     )
@@ -321,24 +482,242 @@ def parse_notes(text: str) -> list[str]:
     return [f for f in (_clean_note(b) for b in _sections(text)[1]) if f]
 
 
-def parse_blocks(text: str) -> list[sl.Proposal]:
-    """Each block that parses and passes the safety checks; the rest are dropped."""
-    out: list[sl.Proposal] = []
+def _clean_plain(text: str) -> str:
+    """The PLAIN sentence, or "" when missing, too long or not safe to show."""
+    plain = " ".join((text or "").split())
+    if not plain or len(plain) > PLAIN_MAX_CHARS:
+        return ""
+    if sl.redact(plain)[0] != plain or sl.injection_hits(plain):
+        return ""
+    return plain
+
+
+def parse_drafts(text: str) -> list[tuple[sl.Proposal, str]]:
+    """(draft, plain sentence) for each block that parses and passes the safety
+    checks; the rest are dropped."""
+    out: list[tuple[sl.Proposal, str]] = []
     for block in _sections(text)[0]:
         if not block.strip():
             continue
+        head = block.split("BODY:", 1)[0]
+        found = _PLAIN_RE.search(head)
+        plain = _clean_plain(found.group(1)) if found else ""
         try:
             result = sl.parse_proposal(block)
         except sl.ProposalError:
             continue
         if isinstance(result, sl.NoSkill):
             continue
+        # A PLAIN line the model put after BODY belongs to no one: drop it.
+        result.body = "\n".join(
+            ln for ln in result.body.splitlines() if not _PLAIN_RE.match(ln)
+        ).strip()
         result.body = sl.redact(result.body)[0]
         result.description = sl.redact(result.description)[0]
         if sl.injection_hits(result.body + "\n" + result.description):
             continue
-        out.append(result)
+        out.append((result, plain))
     return out
+
+
+def parse_blocks(text: str) -> list[sl.Proposal]:
+    """Each block that parses and passes the safety checks; the rest are dropped."""
+    return [p for p, _plain in parse_drafts(text)]
+
+
+# ── which drafts may be added on their own ──────────────────────────────
+def _words(text: str) -> set[str]:
+    out: set[str] = set()
+    for w in re.findall(r"[a-z0-9]+", (text or "").lower()):
+        if len(w) < 3 or w in _STOP_WORDS:
+            continue
+        if len(w) > 4 and w.endswith("s") and not w.endswith("ss"):
+            w = w[:-1]
+        out.add(w)
+    return out
+
+
+def similarity(a: str, b: str) -> float:
+    """How much two short texts share: common words over the smaller word set.
+    0.0 when either is too short to judge."""
+    wa, wb = _words(a), _words(b)
+    if len(wa) < 4 or len(wb) < 4:
+        return 0.0
+    return len(wa & wb) / min(len(wa), len(wb))
+
+
+def closest(text: str, candidates: Iterable[tuple[str, str]]) -> tuple[str, float]:
+    """(name, score) of the candidate (name, text) most like `text`."""
+    best = ("", 0.0)
+    for name, other in candidates:
+        score = similarity(text, other)
+        if score > best[1]:
+            best = (name, score)
+    return best
+
+
+def _skill_words(p: sl.Proposal) -> str:
+    return f"{p.name.replace('-', ' ')} {p.description}"
+
+
+def _frontmatter_description(text: str) -> str:
+    m = re.match(r"\A---\s*\n(.*?)\n---", text or "", re.S)
+    lines = m.group(1).splitlines() if m else []
+    for i, line in enumerate(lines):
+        if not line.startswith("description:"):
+            continue
+        value = line.split(":", 1)[1].strip()
+        if value in ("", ">", "|", ">-", "|-"):
+            folded = []
+            for nxt in lines[i + 1 :]:
+                if not nxt.startswith((" ", "\t")):
+                    break
+                folded.append(nxt.strip())
+            value = " ".join(folded)
+        return value.strip().strip("\"'")
+    return ""
+
+
+def installed_skills(root: Path | None = None) -> list[tuple[str, str]]:
+    """(name, 'name words + description') for each saved skill."""
+    root = Path(root) if root else sl.skill_root()
+    out: list[tuple[str, str]] = []
+    try:
+        dirs = sorted(
+            d for d in root.iterdir() if d.is_dir() and not d.name.startswith("_")
+        )
+    except OSError:
+        return out
+    for d in dirs:
+        text = _skill_text(d)
+        if text is not None:
+            out.append(
+                (d.name, f"{d.name.replace('-', ' ')} {_frontmatter_description(text)}")
+            )
+    return out
+
+
+def waiting_skills() -> list[tuple[str, str]]:
+    return [(d.name, _skill_words(d)) for d in list_drafts()]
+
+
+def _passes_safety_check(p: sl.Proposal) -> bool:
+    """The marketplace audit, run on the draft as it would be saved."""
+    if sl.injection_hits(p.body + "\n" + p.description):
+        return False
+    try:
+        import skill_marketplace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp) / p.name
+            d.mkdir()
+            (d / "SKILL.md").write_text(sl.render_skill_md(p), encoding="utf-8")
+            return bool(skill_marketplace.validate_skill_dir(d).passed)
+    except Exception:
+        return False  # could not check: it waits
+
+
+def hold_reason(
+    p: sl.Proposal,
+    installed: Iterable[tuple[str, str]] = (),
+    auto_on: bool = True,
+) -> str:
+    """Why this draft must wait for you, in plain words; "" when it may be added
+    on its own. Checked in this order, first reason wins."""
+    text = f"{p.description}\n{p.body}"
+    if not auto_on:
+        return "adding skills on their own is turned off"
+    if "[redacted]" in text:
+        return "it had private details in it"
+    if any(
+        r.search(text)
+        for r in (_SHELL_FENCE_RE, _COMMAND_RE, _DIRECTIVE_RE, _ACTION_RE)
+    ):
+        return "it runs commands or changes files"
+    if _SEND_RE.search(text):
+        return "it sends or posts things"
+    if _SPEND_RE.search(text):
+        return "it could spend money"
+    name, score = closest(_skill_words(p), installed)
+    if score >= SIMILAR_SKILL:
+        return f"it is close to your skill {name}"
+    if not _passes_safety_check(p):
+        return "it did not pass the safety check"
+    return ""
+
+
+# ── skills added on their own: the record, and taking one back out ──────
+def auto_added_path() -> Path:
+    return Path.home() / ".master_ai_skill_auto_added.json"
+
+
+def list_auto_added() -> list[dict]:
+    """[{name, plain, description, body, when}], oldest first."""
+    try:
+        data = json.loads(auto_added_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return (
+        [d for d in data if isinstance(d, dict) and d.get("name")]
+        if isinstance(data, list)
+        else []
+    )
+
+
+def _write_auto_added(items: list[dict]) -> None:
+    path = auto_added_path()
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(items), encoding="utf-8")
+    tmp.replace(path)
+
+
+def add_on_its_own(p: sl.Proposal, plain: str = "", now: float | None = None) -> Path:
+    """Save through the guarded writer and record it, so it can be taken back out."""
+    path = sl.save(p, author=AUTO_AUTHOR)
+    items = [d for d in list_auto_added() if d.get("name") != p.name]
+    items.append(
+        {
+            "name": p.name,
+            "plain": plain,
+            "description": p.description,
+            "body": p.body,
+            "when": time.time() if now is None else now,
+        }
+    )
+    _write_auto_added(items)
+    return path
+
+
+def undone_dir() -> Path:
+    return Path.home() / ".master_ai_skill_undone"
+
+
+def undo_auto_added(name: str) -> bool:
+    """Take a skill that was added on its own back out: its folder moves to
+    ~/.master_ai_skill_undone/ (nothing is deleted) and the draft goes back in the
+    inbox. Only for skills this pass added; False for anything else."""
+    items = list_auto_added()
+    entry = next((d for d in items if d.get("name") == name), None)
+    if entry is None:
+        return False
+    try:
+        target = sl.target_dir(name)
+    except sl.ProposalError:
+        return False
+    if target.is_symlink():
+        return False
+    if target.exists():
+        undone_dir().mkdir(parents=True, exist_ok=True)
+        shutil.move(str(target), str(undone_dir() / f"{name}-{int(time.time())}"))
+    try:
+        p = sl.Proposal(
+            name, str(entry.get("description", "")), str(entry.get("body", ""))
+        )
+        save_draft(p, str(entry.get("plain", "")), "you took it back out")
+    except sl.ProposalError:
+        pass
+    _write_auto_added([d for d in items if d.get("name") != name])
+    return True
 
 
 def run_with_deadline(fn: Callable[[], object], seconds: float):
@@ -359,9 +738,21 @@ def run_with_deadline(fn: Callable[[], object], seconds: float):
 
 @dataclass
 class PassResult:
-    skills: list[str] = field(default_factory=list)  # draft names saved
+    skills: list[str] = field(default_factory=list)  # draft names saved (waiting)
     notes: list[str] = field(default_factory=list)  # note ids saved
     reviews: list[str] = field(default_factory=list)  # review finding ids saved
+    added: list[str] = field(default_factory=list)  # skills added on their own
+    repeats: list[str] = field(default_factory=list)  # "new ~ waiting" not saved
+
+
+def _known_listing(
+    installed: list[tuple[str, str]], notes: list[tuple[str, str]]
+) -> str:
+    """What is already saved or waiting, for the prompt, so it is not proposed again."""
+    lines = [f"skill: {name}" for name, _ in installed]
+    lines += [f"skill: {d.name}: {d.description[:100]}" for d in list_drafts()]
+    lines += [f"note: {fact[:100]}" for _nid, fact in notes]
+    return "\n".join(lines[:MAX_KNOWN_LISTED])
 
 
 def reflect_pass(
@@ -372,27 +763,49 @@ def reflect_pass(
     deadline_s: float = RUN_DEADLINE_S,
     memory_lines: Iterable[str] = (),
 ) -> PassResult:
-    """One bounded pass. Saves skill drafts and note proposals to their inboxes."""
-    prompt = build_prompt(history, recent_excerpt(directory, now))
+    """One bounded pass. A draft that only gives instructions is added on its own
+    (see hold_reason); every other draft and every note proposal waits in its inbox."""
+    installed = installed_skills()
+    waiting_notes = list_notes()
+    prompt = build_prompt(
+        history,
+        recent_excerpt(directory, now),
+        _known_listing(installed, waiting_notes),
+    )
     answer = run_with_deadline(
         lambda: ask([{"role": "user", "content": prompt}]), deadline_s
     )
     result = PassResult()
-    for p in parse_blocks(answer or ""):
-        if len(result.skills) >= MAX_DRAFTS:
+    auto_on = auto_add_enabled()
+    for p, plain in parse_drafts(answer or ""):
+        if len(result.skills) + len(result.added) >= MAX_DRAFTS:
             break
         if (sl.skill_root() / p.name).exists() or _draft_path(p.name).exists():
             continue  # already a skill or already waiting
-        save_draft(p)
+        twin, score = closest(_skill_words(p), waiting_skills())
+        if score >= SIMILAR_SKILL:
+            result.repeats.append(f"{p.name} ~ {twin}")
+            continue  # the same idea is already waiting for you
+        hold = hold_reason(p, installed, auto_on)
+        if not hold:
+            try:
+                add_on_its_own(p, plain, now)
+                result.added.append(p.name)
+                installed.append((p.name, _skill_words(p)))
+                continue
+            except (sl.ProposalError, sl.SkillExists, OSError):
+                hold = "it could not be added on its own"
+        save_draft(p, plain, hold)
         result.skills.append(p.name)
-    known = {_norm(m) for m in memory_lines}
-    known |= {_norm(f) for _, f in list_notes()}
+    known = [_norm(m) for m in memory_lines if m.strip()]
+    known += [_norm(f) for _, f in waiting_notes]
     for fact in parse_notes(answer or ""):
         if len(result.notes) >= MAX_NOTES:
             break
-        if _norm(fact) in known:
+        norm = _norm(fact)
+        if norm in known or any(similarity(norm, k) >= SIMILAR_NOTE for k in known):
             continue  # already remembered or already waiting
-        known.add(_norm(fact))
+        known.append(norm)
         result.notes.append(save_note(fact))
     return result
 
