@@ -1013,6 +1013,24 @@ def orchestrate(history: Any, user_text: Any, image_path: Any | None = None) -> 
     return _choose_route(candidates, reason_prefix="local scored")
 
 
+# 2026-12-24: a saved note told Sensei to inspect Master AI in ~/master-ai-cli,
+# an older checkout, so it ran the suggestive-thinking loop from there: the old
+# approval-queue code, without Lijah's 12-22 rule. Name the folder this code
+# really runs from, worked out from the file itself and never typed in, so no
+# old note can send it to another copy.
+def your_code_block() -> str:
+    """The [YOUR CODE] block of the instructions: where Sensei's own code is."""
+    here = Path(__file__).resolve().parent
+    return (
+        "[YOUR CODE]\n"
+        f"Your own code (Master AI / Sensei) runs from {here}. When you inspect, "
+        "test or run Master AI code, use that folder. Other master-ai folders in "
+        "the home folder are older copies or other agents' working copies: use one "
+        "only when the task in front of you names it. This holds even if an older "
+        "note in MEMORY says otherwise.\n\n"
+    )
+
+
 def handle(
     user_text: str,
     history: list,
@@ -1672,6 +1690,7 @@ def handle(
         "should do — the directives ARE what you execute when the user types 'go'.\n\n"
         f"{identity_block}"
         f"{_behavior_block}"
+        f"{your_code_block()}"
         f"[MEMORY]\n{memory_content}"
         f"{project_ctx}"
     )
@@ -2513,6 +2532,7 @@ def handle(
         f"{identity_block}"
         f"{_behavior_block}"
         f"[HOW WE WORK]\n{how_we_work}\n\n"
+        f"{your_code_block()}"
         f"[MEMORY]\n{memory_content}"
         f"{project_ctx}"
     )

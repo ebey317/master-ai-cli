@@ -431,6 +431,43 @@ class TestIdentityFiles(unittest.TestCase):
         self.assertIn("USER-MARK-4410: works in ET.", system)
         self.assertLess(system.index("[SOUL]"), system.index("[MEMORY]"))
 
+    def test_every_turn_names_the_folder_sensei_runs_from(self):
+        # 2026-12-24: an old MEMORY note sent Sensei to ~/master-ai-cli and it
+        # ran the old queue code. Both the full and the short instructions say
+        # where its own code is, ahead of MEMORY, and that the folder wins.
+        here = str(Path(master_ai.__file__).resolve().parent)
+        stale = (
+            "When inspecting Master AI, use /home/elijah/master-ai-cli because "
+            "/home/elijah/scripts/stt_server.py symlinks there"
+        )
+        for route in ("cloud", "cloud_fast"):
+            sent = {}
+
+            def fake_cloud(history, *a, _sent=sent, **k):
+                _sent.setdefault("system", []).extend(
+                    m["content"] for m in history if m.get("role") == "system"
+                )
+                return "ok"
+
+            with ExitStack() as st:
+                _patch_common(
+                    st,
+                    orchestrate=mock.MagicMock(
+                        return_value={"route": route, "model": "mimo", "reason": "test"}
+                    ),
+                    ask_cloud=fake_cloud,
+                    _ask_claf=fake_cloud,
+                    load_memory=lambda: stale,
+                    process_reply=mock.MagicMock(return_value="ok"),
+                )
+                master_ai.handle("look at the suggestive thinking code", [])
+            system = "\n".join(sent.get("system", []))
+            self.assertIn(
+                f"Your own code (Master AI / Sensei) runs from {here}.", system
+            )
+            self.assertIn("even if an older note in MEMORY says otherwise", system)
+            self.assertLess(system.index("[YOUR CODE]"), system.index(stale))
+
 
 class TestHandleDispatch(unittest.TestCase):
     """handle(): the core turn loop, fully mocked against real side effects."""
