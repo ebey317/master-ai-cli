@@ -16137,19 +16137,91 @@ def _missing_execution_targets(cmd: Any) -> Any:
     return sorted(set(missing))
 
 
+_PROGRAM_WRAPPERS = frozenset(
+    {"env", "nohup", "nice", "ionice", "timeout", "stdbuf", "setsid", "exec"}
+    | {"command", "time", "prlimit", "sudo"}
+)
+_SHELL_RUNNERS = frozenset({"bash", "sh", "zsh"})
+_SCRIPT_RUNNERS = _SHELL_RUNNERS | {"python", "python3", "node", "ruby", "perl"}
+
+
+def _mentions_visual_word(text: Any) -> bool:
+    """A screen-animation word in `text` ("brain" is not "rain")."""
+    import print_and_exit
+
+    return print_and_exit.visual_word_in(text, _VISUAL_RUN_WORDS)
+
+
+def _program_names(part: Any, depth: int = 0) -> list[str]:
+    """What each piece of a command runs: the program, past VAR=value and
+    wrappers like timeout or nice, plus the script or code it hands to an
+    interpreter. Never its arguments: what find or grep looks for is data."""
+    import print_and_exit
+
+    names: list[str] = []
+    for seg in print_and_exit.split_top_level(str(part or ""))[0::2]:
+        try:
+            toks = shlex.split(seg)
+        except ValueError:
+            toks = seg.split()
+        i, wrapped = 0, False
+        while i < len(toks):
+            tok, base = toks[i], os.path.basename(toks[i]).lower()
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok) or base in _PROGRAM_WRAPPERS:
+                wrapped = wrapped or base in _PROGRAM_WRAPPERS
+                i += 1
+            elif wrapped and (
+                tok.startswith("-") or re.fullmatch(r"\d+(\.\d+)?[smhd]?", tok)
+            ):
+                i += 1
+            else:
+                break
+        if i >= len(toks):
+            continue
+        prog = os.path.basename(toks[i]).lower()
+        names.append(prog)
+        if prog not in _SCRIPT_RUNNERS:
+            continue
+        j = i + 1
+        while j < len(toks) and toks[j].startswith("-"):
+            if toks[j] == "-c" and j + 1 < len(toks):
+                code = toks[j + 1]
+                if prog in _SHELL_RUNNERS and depth < 2:
+                    names += _program_names(code, depth + 1)
+                else:
+                    names.append(code.lower())
+                break
+            if toks[j] == "-m" and j + 1 < len(toks):
+                names.append(toks[j + 1].lower())
+                break
+            j += 1
+        else:
+            if j < len(toks):
+                names.append(os.path.basename(toks[j]).lower())
+    return names
+
+
+def _runs_visual_program(part: Any) -> bool:
+    return any(_mentions_visual_word(name) for name in _program_names(part))
+
+
 def _is_visual_command_part(part: Any, visual_requested: bool = False) -> bool:
+    import print_and_exit
+
     low = (part or "").strip().lower()
     if not low or _is_setup_command_part(part):
         return False
-    if any(f"| {w}" in low or f"|{w}" in low for w in ("less", "more", "tail -f")):
+    if print_and_exit.pipes_to_pager(part) or print_and_exit.follows(part):
         return True
     try:
         first = shlex.split(part)[0].lower()
     except Exception:
         first = low.split()[0] if low.split() else ""
-    if first in _INTERACTIVE_RUN_WORDS or low.startswith("tail -f "):
+    if (
+        first in _INTERACTIVE_RUN_WORDS or print_and_exit.follows(part)
+    ) and not print_and_exit.already_prints(part):
         return True
-    if any(w in low for w in _VISUAL_RUN_WORDS):
+    if _runs_visual_program(part):
         return True
     if visual_requested and _is_script_execution_part(part):
         return True
@@ -16241,10 +16313,12 @@ def _agent_repeat_blocked(kind: str, cmd: str) -> bool:
 
 
 def _looks_interactive_run(cmd: Any) -> Any:
+    import print_and_exit
+
     low = (cmd or "").strip().lower()
     if not low:
         return False
-    if any(f"| {w}" in low or f"|{w}" in low for w in ("less", "more", "tail -f")):
+    if print_and_exit.pipes_to_pager(cmd) or print_and_exit.follows(cmd):
         return True
     if _is_unattended_ssh(cmd.strip()):
         return False
@@ -16254,7 +16328,23 @@ def _looks_interactive_run(cmd: Any) -> Any:
         first = shlex.split(cmd)[0].lower()
     except Exception:
         first = low.split()[0] if low.split() else ""
-    return first in _INTERACTIVE_RUN_WORDS or low.startswith("tail -f ")
+    import print_and_exit
+
+    return (
+        first in _INTERACTIVE_RUN_WORDS or print_and_exit.follows(cmd)
+    ) and not print_and_exit.already_prints(cmd)
+
+
+def _print_and_exit_form(cmd: Any) -> str | None:
+    """The form of a screen-waiting command that prints once and exits, when
+    it has one (Lijah 2026-12-24: route around the terminal, it is not
+    needed). None when it has none, so it never comes back here again."""
+    import print_and_exit
+
+    rerouted = print_and_exit.rewrite(cmd)
+    if rerouted and not _looks_interactive_run(rerouted):
+        return rerouted
+    return None
 
 
 # ── RUN COMMAND ───────────────────────────────────────────────
@@ -17406,6 +17496,10 @@ def run_in_terminal(cmd: Any) -> Any:
     command that prints and exits runs captured, an interactive one is
     refused, since its window would never report back."""
     if _looks_interactive_run(cmd):
+        rerouted = _print_and_exit_form(cmd)
+        if rerouted:
+            log(f"RUNTERM-REROUTED (approved entry): {cmd} -> {rerouted}")
+            return run_command(rerouted)
         log(f"RUNTERM-NO-WINDOWS (approved entry): {cmd}")
         return "no-new-windows: interactive commands need the user's own terminal"
     return run_command(cmd)
@@ -18318,7 +18412,16 @@ def confirm_runterm(cmd: str) -> Any:
         return _sudo_handoff(cmd)
 
     if _looks_interactive_run(cmd):
-        why = (
+        rerouted = _print_and_exit_form(cmd)
+        if rerouted:
+            print(_pill("RAN", f"{D}no window needed: {rerouted[:60]}{X}"))
+            log(f"RUNTERM-REROUTED: {cmd} -> {rerouted}")
+            _audit("RUNTERM-REROUTED", cmd)
+            return confirm_run(rerouted)
+        import print_and_exit
+
+        kind = print_and_exit.no_form_kind(cmd, _runs_visual_program(cmd))
+        why = print_and_exit.NO_FORM_HINTS.get(kind) or (
             "new terminal windows are off -- nothing watches them and their "
             "output never comes back. Use a form that prints and exits "
             "(top -b -n 1, tail -n 50 FILE, ssh -o BatchMode=yes HOST 'CMD', "

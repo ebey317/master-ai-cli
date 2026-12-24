@@ -2735,9 +2735,11 @@ def process_reply(
         return not re.search(r"&&|;|\|\|", stripped)
 
     def _visual_requested() -> bool:
+        import print_and_exit
+
         text = _latest_user_turn().lower()
         return bool(
-            any(w in text for w in _VISUAL_RUN_WORDS)
+            print_and_exit.visual_word_in(text, _VISUAL_RUN_WORDS)
             or "terminal effect" in text
             or "terminal animation" in text
             or "matrix style" in text
@@ -3263,10 +3265,19 @@ def process_reply(
                     f"Command: {blocked.get('command', cmd)}\n"
                     f"Reason: {blocked.get('reason', 'safeguard refused')}.\n"
                     + (
+                        # 2026-12-24 (Lijah): no window is not a safety
+                        # problem. Saying "stop" there kept the model from the
+                        # printing form the reason names; see print_and_exit.
+                        "This is not a safety block: nothing was unsafe, the "
+                        "command only waits for a screen and new terminal "
+                        "windows are off. Do it the way the reason says, or "
+                        "tell the user it needs their own terminal. Do not "
+                        "run the same command again. Do not assume it ran."
+                        if "NO-WINDOWS" in str(blocked.get("audit_kind", ""))
                         # 2026-12-12: a SAFETY block is not a missing tool. The
                         # old advice ("choose an alternative") taught the model
                         # to re-run a blocked delete as shutil.rmtree.
-                        "This was a SAFETY block. Do NOT run another command "
+                        else "This was a SAFETY block. Do NOT run another command "
                         "that does the same thing in a different way. Tell the "
                         "user plainly what was blocked and why, and stop. Do "
                         "not save a REMEMBER about getting around it. Do not "

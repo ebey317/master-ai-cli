@@ -54,6 +54,9 @@ def test_runterm_of_an_interactive_command_is_refused_not_spawned(monkeypatch):
     monkeypatch.setattr(
         master_ai.subprocess, "Popen", lambda *a, **k: calls["spawn"].append(a)
     )
-    assert master_ai.confirm_runterm("htop") is None
+    assert master_ai.confirm_runterm("vim notes.txt") is None
     assert calls["run"] == [] and calls["spawn"] == []
-    assert blocked and "top -b -n 1" in blocked[0][2]  # the model gets a hint
+    assert blocked and "EDIT" in blocked[0][2]  # the model gets a way forward
+    # 2026-12-24: a live view with a printing form runs captured, no window.
+    assert master_ai.confirm_runterm("htop") == "ran"
+    assert calls["run"] == ["top -b -n 1 | head -n 40"] and calls["spawn"] == []
