@@ -8932,7 +8932,19 @@ def _ask_claf(messages: Any, timeout: int = 90) -> Any:
 # behind dead ones — exactly the bug this is fixing, just delayed.
 # Threads blocked on a stalled socket read cost a little memory, not
 # CPU, so a generous pool is cheap insurance.
-_CLOUD_CALL_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
+class _QuietCarryingExecutor(concurrent.futures.ThreadPoolExecutor):
+    """Work handed over from a request marked _not_the_reply stays quiet on the
+    worker thread too. The mark is per thread and ask_model_router hands each lane
+    to this pool, so the idle skill builder's draft text was still typed out live
+    into the thread (2026-12-24). Unmarked work, a real reply, is unchanged."""
+
+    def submit(self, fn: Any, /, *args: Any, **kwargs: Any) -> Any:
+        if getattr(_STREAM_QUIET, "off", False):
+            fn = _not_the_reply(fn)
+        return super().submit(fn, *args, **kwargs)
+
+
+_CLOUD_CALL_EXECUTOR = _QuietCarryingExecutor(
     max_workers=32, thread_name_prefix="cloud-call"
 )
 
@@ -24750,16 +24762,18 @@ def _idle_reflect_pass(announce: bool = True, force_review: bool = False) -> Any
     try:
         history = list(globals().get("GLOBAL_HISTORY") or [])
         ir.mark_run()
-        result = ir.reflect_pass(
-            history, _idle_reflect_ask, memory_lines=_memory_lines()
-        )
+        # Not your reply, so never typed out live in the thread (Lijah 12-24).
+        ask = _not_the_reply(_idle_reflect_ask)
+        result = ir.reflect_pass(history, ask, memory_lines=_memory_lines())
     except Exception as e:
         log(f"IDLE_REFLECT_ERROR: {e}")
         result = ir.PassResult()
     try:
         if force_review or ir.review_due():
             ir.mark_review()
-            result.reviews = ir.review_pass(_memory_lines(), _idle_reflect_ask)
+            result.reviews = ir.review_pass(
+                _memory_lines(), _not_the_reply(_idle_reflect_ask)
+            )
     except Exception as e:
         log(f"IDLE_REVIEW_ERROR: {e}")
     result.reviews = faults + list(result.reviews)

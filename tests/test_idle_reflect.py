@@ -958,3 +958,47 @@ def test_drafting_shows_in_the_status_bar_while_it_runs(home, monkeypatch, capsy
     assert _wait_for(
         lambda: "looked for new skills, nothing new" in capsys.readouterr().out
     )
+
+
+# ── 2026-12-24: the skill builder's request is not a reply ────────────────
+# With the boxed screen open, every plain model request is typed out live at the
+# bottom of the thread unless it is marked _not_the_reply (Hermes's ghost-prompt
+# fix, 5f109e4). The mark is per thread and ask_model_router hands each lane to a
+# worker thread, so the skill builder's raw draft text was still drawn there.
+class _LiveScreen:
+    def __init__(self):
+        self.drawn = []
+
+    def stream_update(self, text):
+        self.drawn.append(text)
+
+
+def test_the_skill_builder_request_is_never_drawn_into_the_thread(home, monkeypatch):
+    screen = _LiveScreen()
+    seen = []
+
+    def fake_router(messages, model=None):
+        # What a lane sees on its worker thread when it asks where to draw.
+        seen.append(master_ai._call_with_hard_timeout(master_ai._stream_sink))
+        return ("NO_SKILL: nothing new", None)
+
+    monkeypatch.setattr(master_ai, "_SENSEI_APP", screen)
+    monkeypatch.setattr(master_ai, "ask_model_router", fake_router)
+    monkeypatch.setattr(master_ai, "_ask_cloud_for_label", lambda m: "")
+    master_ai._idle_reflect_pass(announce=False)
+    assert seen, "the pass never asked a model"
+    assert seen == [None] * len(seen)  # no lane was given the live preview
+
+
+def test_a_real_reply_still_types_out_live_and_the_mark_follows_the_request(
+    monkeypatch,
+):
+    screen = _LiveScreen()
+    monkeypatch.setattr(master_ai, "_SENSEI_APP", screen)
+    live = master_ai._call_with_hard_timeout(master_ai._stream_sink)
+    assert live is not None and live.__self__ is screen  # a reply still streams
+    quiet = master_ai._not_the_reply(
+        lambda: master_ai._call_with_hard_timeout(master_ai._stream_sink)
+    )
+    assert quiet() is None  # marked on this thread, still quiet on the worker
+    assert master_ai._call_with_hard_timeout(master_ai._stream_sink) is not None
