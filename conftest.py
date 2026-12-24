@@ -99,43 +99,110 @@ def pytest_collection_modifyitems(config, items):
                 break
 
 
-# Lijah's approval queue, the `pending` page built from it, and the audit
-# logs. Resolved once at import, before any test can patch HOME.
-_REAL_QUEUE_AND_AUDIT_FILES = {
+# Lijah's real files that no test may write: the approval queue, the
+# `pending` page built from it, the audit logs, and suggestive thinking's
+# log and its record of the nudges sent to his phone. Resolved once at
+# import, before any test can patch HOME.
+_REAL_FILES_TESTS_MUST_NOT_WRITE = {
     "JSONL_FILE": Path.home() / "scripts" / ".pending_actions.jsonl",
     "MD_FILE": Path.home() / "scripts" / "pending_actions.md",
     "AUDIT_LOG": Path.home() / ".master_ai_audit.log",
     "AUDIT_LOG_JSONL": Path.home() / ".master_ai_audit_typed.jsonl",
+    "LOG": Path.home() / "master-ai-cli" / "memory" / "suggestive-thinking-log.jsonl",
+    "STATE_PATH": Path.home()
+    / "master-ai-cli"
+    / "memory"
+    / "suggestive-notify-state.json",
 }
+
+# Loaded up front so they are patched below, including when the code under
+# test imports them inside a function (deliver_default does).
+_MODULES_THAT_WRITE_THEM = (
+    "approval_queue",
+    "suggestive_thinking",
+    "suggestive_notify",
+)
+
+
+def _tests_never_send(text, reply_markup=None):
+    """Stands in for suggestive_notify's Telegram sender in every test."""
+    return {"ok": False, "error": "tests never send to Telegram", "message_id": None}
+
+
+def _swap_real_defaults(monkeypatch, mod, scratch_for):
+    """A function default is fixed when its module loads, so patching the
+    module's constant does not reach it (suggestive_notify's functions take
+    state_path=STATE_PATH). Swap any default that is one of the real files."""
+
+    def real(d):
+        return isinstance(d, (str, Path)) and str(d) in scratch_for
+
+    for fn in list(vars(mod).values()):
+        if not callable(fn) or getattr(fn, "__module__", None) != mod.__name__:
+            continue
+        defaults = getattr(fn, "__defaults__", None)
+        if defaults and any(real(d) for d in defaults):
+            monkeypatch.setattr(
+                fn,
+                "__defaults__",
+                tuple(scratch_for[str(d)] if real(d) else d for d in defaults),
+            )
+        kwdefaults = getattr(fn, "__kwdefaults__", None)
+        if kwdefaults and any(real(d) for d in kwdefaults.values()):
+            monkeypatch.setattr(
+                fn,
+                "__kwdefaults__",
+                {
+                    k: scratch_for[str(d)] if real(d) else d
+                    for k, d in kwdefaults.items()
+                },
+            )
 
 
 @pytest.fixture(autouse=True)
-def _keep_tests_out_of_the_real_approval_queue(monkeypatch, tmp_path):
-    """No test may write the real approval queue, its page or the audit logs.
+def _keep_tests_out_of_lijahs_real_files(monkeypatch, tmp_path):
+    """No test may write the real approval queue, its page, the audit logs
+    or suggestive thinking's files, or send a nudge to Lijah's phone.
 
     Tests that pointed JSONL_FILE at a scratch file still rewrote the real
     pending_actions.md (render_md runs on every queue/approve/reject) and
     appended to ~/.master_ai_audit.log, which both approval_queue and
     sensei_tables (Sensei's own audit lines) write. By 2026-12-24 that was
     4,753 test lines in the audit log and 40 test entries in the queue.
-    Every loaded module still pointing at one of these files gets a
-    throwaway file for the test; a test that points one at its own file
-    still wins, since that happens after this runs.
+    The same day: 411 test rows in the suggestive-thinking log since
+    October, and the delivery tests recorded nudges in the real notify
+    state and handed them to the real Telegram sender ("quiet nudge" and
+    "loud nudge" got message numbers in October; on 12-24 they failed only
+    because the bot token was missing). Every loaded module still pointing
+    at one of these files gets a throwaway file for the test; a test that
+    points one at its own file still wins, since that happens after this.
     """
-    try:
-        import approval_queue  # noqa: F401 - loaded so it is patched below
-    except Exception:  # noqa: BLE001 - a run without the module has nothing to guard
-        pass
+    for name in _MODULES_THAT_WRITE_THEM:
+        try:
+            __import__(name)
+        except Exception:  # noqa: BLE001 - a run without the module has nothing to guard
+            pass
     scratch = tmp_path / "queue_and_audit"
     scratch.mkdir(exist_ok=True)
+    scratch_for = {
+        str(real): scratch / real.name
+        for real in _REAL_FILES_TESTS_MUST_NOT_WRITE.values()
+    }
     for mod in list(sys.modules.values()):
-        for name, real in _REAL_QUEUE_AND_AUDIT_FILES.items():
+        holds_one = False
+        for name, real in _REAL_FILES_TESTS_MUST_NOT_WRITE.items():
             try:
                 current = getattr(mod, name, None)
             except Exception:  # noqa: BLE001 - lazy or odd modules must not break a test
                 continue
             if current is not None and str(current) == str(real):
-                monkeypatch.setattr(mod, name, scratch / real.name)
+                monkeypatch.setattr(mod, name, scratch_for[str(real)])
+                holds_one = True
+        if holds_one:
+            _swap_real_defaults(monkeypatch, mod, scratch_for)
+    notify = sys.modules.get("suggestive_notify")
+    if notify is not None and hasattr(notify, "_default_send"):
+        monkeypatch.setattr(notify, "_default_send", _tests_never_send)
     yield
 
 
