@@ -1505,13 +1505,21 @@ def _ask_for_suggestion(messages: Any) -> Any:
     return _ask_cloud_for_label(messages)
 
 
-def maybe_suggest_next_prompt(history: Any) -> None:
+def maybe_suggest_next_prompt(history: Any, sink: Any = None) -> None:
     """After a finished turn, guess the user's next message and show it as
     ghost text in the TUI input (Tab takes it). Runs in the background on
     whichever free cloud lane is live; never blocks the prompt, never adds
-    to history, never runs anything. See prompt_suggestion.py."""
+    to history, never runs anything. See prompt_suggestion.py.
+
+    `sink` (2026-12-24, Lijah: "bring the prompt suggestion to the web app
+    chat"): a caller that is not the terminal screen -- the web app's bridge
+    keeps the guess for the page to offer. Called as sink(text) once a usable
+    guess exists; returning True means the caller kept the guess, which also
+    marks it as offered so the back-off learns whether Lijah takes them. With
+    no sink the terminal screen stays the destination, exactly as before.
+    """
     app = _SENSEI_APP
-    if app is None or not prompt_suggestion.enabled():
+    if not prompt_suggestion.enabled() or (app is None and sink is None):
         return
     last_user = next(
         (m.get("content", "") for m in reversed(history) if m.get("role") == "user"),
@@ -1525,22 +1533,46 @@ def maybe_suggest_next_prompt(history: Any) -> None:
         # Nothing pinned to a cloud lane: private stays on the machine.
         log("SUGGEST: skipped (private turn, no pinned cloud model)")
         return
-    token = app.suggestion_token()
     snapshot = list(history)
     # A private turn already went to the pinned model (picking it is the
     # approval, see _check_cloud_send_allowed); the guess goes there too,
     # never to the shared free lanes.
     ask = _ask_pinned_only if private else _ask_for_suggestion
 
+    if sink is not None:
+
+        def _deliver(text: str) -> bool:
+            # A web caller must never break the guess: a raising sink just
+            # means the guess was not kept.
+            try:
+                kept = bool(sink(text))
+            except Exception as e:
+                log(f"SUGGEST: sink failed ({e})")
+                return False
+            if kept:
+                _SUGGEST_BACKOFF.offered = text
+                log(f"SUGGEST: shown {text!r}")
+            else:
+                log("SUGGEST: dropped (the caller no longer wants it)")
+            return kept
+
+    else:
+        token = app.suggestion_token()
+
+        def _deliver(text: str) -> bool:
+            if app.set_suggestion(text, token):
+                _SUGGEST_BACKOFF.offered = text
+                log(f"SUGGEST: shown {text!r}")
+                return True
+            log("SUGGEST: dropped (user typed or sent something first)")
+            return False
+
     def _bg() -> None:
         text = prompt_suggestion.predict(snapshot, ask)
         if not text:
             log("SUGGEST: no usable guess (every lane failed or answered NONE)")
-        elif app.set_suggestion(text, token):
-            _SUGGEST_BACKOFF.offered = text
-            log(f"SUGGEST: shown {text!r}")
         else:
-            log("SUGGEST: dropped (user typed or sent something first)")
+            _deliver(text)
 
     threading.Thread(target=_bg, daemon=True).start()
 

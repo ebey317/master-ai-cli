@@ -335,6 +335,14 @@ def _predict_api_handle_lane(history, api_user_text, requested_model=""):
 
 _API_HISTORY_LOCK = threading.Lock()
 _API_HISTORIES: dict[str, Any] = {}
+# 2026-12-24 (Lijah: "bring the prompt suggestion to the web app chat"): the
+# guess for his next message, per session, made after a real web turn by
+# master_ai.maybe_suggest_next_prompt() and read by the page through
+# GET /suggestion. Memory only: a guess is worth a couple of minutes, and a
+# bridge restart should not resurrect yesterday's.
+_WEB_SUGGESTIONS: dict[str, Any] = {}
+_WEB_SUGGESTIONS_LOCK = threading.Lock()
+_WEB_SUGGESTION_MAX_AGE_S = 1800
 # 2026-12-19: was 24, which silently dropped everything older than ~12
 # exchanges. 200 matches context.compact_history(); handle() still trims to
 # each model's budget per route.
@@ -769,6 +777,54 @@ def _api_session_key(source, session_id):
         return ""
     source = (source or "pupil").strip()[:80] or "pupil"
     return f"{source}:{session_id[:160]}"
+
+
+def _web_suggestion_keep(session_key, text, turn_id=""):
+    """Keep `text` as the next-message guess for `session_key` (True = kept)."""
+    text = (text or "").strip()
+    if not session_key or not text:
+        return False
+    with _WEB_SUGGESTIONS_LOCK:
+        _WEB_SUGGESTIONS[session_key] = {
+            "text": text[:300],
+            "turn_id": str(turn_id or ""),
+            "created": time.time(),
+        }
+    return True
+
+
+def _web_suggestion_for(session_key):
+    """The fresh guess for `session_key`, or {} when there is none."""
+    now = time.time()
+    with _WEB_SUGGESTIONS_LOCK:
+        entry = _WEB_SUGGESTIONS.get(session_key)
+        if not entry:
+            return {}
+        age = now - float(entry.get("created") or 0)
+        if age > _WEB_SUGGESTION_MAX_AGE_S:
+            _WEB_SUGGESTIONS.pop(session_key, None)
+            return {}
+        return {
+            "text": entry.get("text") or "",
+            "turn_id": entry.get("turn_id") or "",
+            "age_s": int(age),
+        }
+
+
+def _spawn_web_suggestion(module, session_key, history, reply, turn_id=""):
+    """Ask master_ai for his next-message guess after a web turn.
+
+    Background and best effort: the harness decides whether to ask at all
+    (prompt_suggestion enabled, a real reply, its own back-off, private turns
+    on the pinned model only), and a guess must never slow or break a reply.
+    """
+    guess_history = [m for m in (history or []) if isinstance(m, dict)]
+    if not guess_history or guess_history[-1].get("role") != "assistant":
+        guess_history = guess_history + [{"role": "assistant", "content": reply or ""}]
+    module.maybe_suggest_next_prompt(
+        guess_history,
+        sink=lambda text: _web_suggestion_keep(session_key, text, turn_id),
+    )
 
 
 def _trim_api_history(history):
@@ -3559,6 +3615,19 @@ def api_handle(payload):
         with _API_HISTORY_LOCK:
             _API_HISTORIES[session_key] = _trim_api_history(history)
 
+    # 2026-12-24 (Lijah: "bring the prompt suggestion to the web app chat"):
+    # after a real Pupil reply, guess his next message so the page can offer
+    # it above the composer. Background and best effort -- the harness decides
+    # whether to ask -- and it never touches the reply path.
+    if source == "pupil" and session_key and (reply or "").strip():
+        try:
+            _spawn_web_suggestion(_m, session_key, history, reply, turn_id)
+        except Exception as _sug_err:  # never break a reply over a guess
+            try:
+                print(f"WEB_SUGGEST: skipped ({_sug_err})", file=sys.stderr)
+            except Exception:
+                pass
+
     # M9 termination signal. Browser actions keep the turn open until the
     # extension reports real results; DONE is terminal only with no actions.
     round_remaining = max(0, round_budget - round_num)
@@ -4285,6 +4354,24 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
             except Exception as e:
                 payload['error'] = f'model picker unavailable: {e}'
             self._json(payload)
+            return
+
+        # GET /suggestion — the guess for Lijah's next message in this web
+        # session (2026-12-24: "bring the prompt suggestion to the web app
+        # chat"). Read-only: master_ai made the guess after a turn; nothing
+        # runs here. {"text": ""} means there is no fresh guess.
+        if self.path == '/suggestion' or self.path.startswith('/suggestion?'):
+            if not self._require_local_or_token():
+                return
+            src_req, sid_req = 'pupil', ''
+            try:
+                from urllib.parse import urlparse, parse_qs as _pqs
+                _q = _pqs(urlparse(self.path).query)
+                src_req = (_q.get('source', ['pupil'])[0] or 'pupil').strip() or 'pupil'
+                sid_req = (_q.get('session_id', [''])[0] or '').strip()
+            except Exception:
+                pass
+            self._json(_web_suggestion_for(_api_session_key(src_req, sid_req)))
             return
 
         # GET /skills — Pupil IDE skills panel. Walks ~/.master_ai_skills/

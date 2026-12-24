@@ -196,3 +196,73 @@ def test_private_turn_uses_only_the_pinned_model(monkeypatch):
     )
     master_ai.maybe_suggest_next_prompt(CHAT)
     assert sent == []
+
+
+def test_a_web_caller_gets_the_guess_when_no_screen_is_open(monkeypatch):
+    # 2026-12-24, Lijah: "bring the prompt suggestion to the web app chat".
+    # With no terminal screen open the harness used to return before asking;
+    # a sink lets the web bridge keep the guess instead.
+    import threading
+
+    import master_ai
+
+    got, done = [], threading.Event()
+    monkeypatch.setattr(master_ai, "_SENSEI_APP", None, raising=False)
+    monkeypatch.setattr(master_ai, "_SUGGEST_BACKOFF", ps.Backoff(), raising=False)
+    monkeypatch.setattr(master_ai, "_TURN_PRIVATE", False, raising=False)
+    monkeypatch.setattr(
+        master_ai, "PINNED_MODEL", "opencode-go::some-model", raising=False
+    )
+    monkeypatch.setattr(
+        master_ai, "_ask_opencode_go", lambda m, a, b: "yes add those modes"
+    )
+
+    def sink(text):
+        got.append(text)
+        done.set()
+        return True
+
+    master_ai.maybe_suggest_next_prompt(CHAT, sink=sink)
+    assert done.wait(5)
+    assert got == ["yes add those modes"]
+    assert master_ai._SUGGEST_BACKOFF.offered == "yes add those modes"
+
+
+def test_a_sink_that_says_no_leaves_the_guess_unoffered(monkeypatch):
+    import threading
+
+    import master_ai
+
+    done = threading.Event()
+    monkeypatch.setattr(master_ai, "_SENSEI_APP", None, raising=False)
+    monkeypatch.setattr(master_ai, "_SUGGEST_BACKOFF", ps.Backoff(), raising=False)
+    monkeypatch.setattr(master_ai, "_TURN_PRIVATE", False, raising=False)
+    monkeypatch.setattr(
+        master_ai, "PINNED_MODEL", "opencode-go::some-model", raising=False
+    )
+    monkeypatch.setattr(
+        master_ai, "_ask_opencode_go", lambda m, a, b: "yes add those modes"
+    )
+
+    def sink(text):
+        done.set()
+        return False
+
+    master_ai.maybe_suggest_next_prompt(CHAT, sink=sink)
+    assert done.wait(5)
+    assert master_ai._SUGGEST_BACKOFF.offered is None
+
+
+def test_no_screen_and_no_sink_still_asks_nothing(monkeypatch):
+    import time
+
+    import master_ai
+
+    called = []
+    monkeypatch.setattr(master_ai, "_SENSEI_APP", None, raising=False)
+    monkeypatch.setattr(
+        master_ai, "_ask_opencode_go", lambda m, a, b: called.append(1) or "x"
+    )
+    master_ai.maybe_suggest_next_prompt(CHAT)  # no sink, no screen
+    time.sleep(0.2)
+    assert called == []
