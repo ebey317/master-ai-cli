@@ -273,14 +273,30 @@ def restore_pending_approvals(entries: Any) -> int:
     payload so the registered handlers can replay it after Elijah approves.
     A restore can never mark anything approved: entries land PENDING with a
     new id and fresh timestamp (the original id is preserved in `why`).
+
+    Only an entry the queue file no longer has comes back (the file was lost
+    or replaced). The file outlives restarts, so an entry still in it --
+    pending, approved or rejected -- is already where it belongs.
     """
     if not isinstance(entries, list):
         return 0
     import approval_queue
 
+    # 2026-12-24: re-adding entries the queue still had made a copy on every
+    # restart -- 5,308 copies of two leftover test entries since 12-12 -- and
+    # one pending command doubled with each restart (2, 4, 8). Read once, so
+    # one snapshot restored into an empty queue still brings back all of it.
+    try:
+        known = {
+            str(q.get("id")) for q in approval_queue._read_all() if isinstance(q, dict)
+        }
+    except Exception:
+        known = set()
     restored = 0
     for e in entries:
         if not isinstance(e, dict):
+            continue
+        if str(e.get("id")) in known:
             continue
         try:
             payload = e.get("payload")

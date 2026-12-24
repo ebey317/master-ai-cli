@@ -227,6 +227,36 @@ class TestRestore(unittest.TestCase):
         )
         self.assertEqual(n, 2)
 
+    def test_an_entry_still_in_the_queue_is_not_copied_each_restart(self):
+        # 2026-12-24: one pending command became 2, 4, 8 over three restarts.
+        approval_queue.queue(
+            "run_command",
+            who="test",
+            what="echo hi",
+            where="~",
+            why="demo",
+            payload={"cmd": "echo hi"},
+        )
+        for _ in range(3):
+            saved = [dict(e) for e in approval_queue.list_pending()]
+            runtime_state.restore_pending_approvals(saved)
+        self.assertEqual(len(approval_queue.list_pending()), 1)
+        self.assertEqual(len(approval_queue.list_all()), 1)
+
+    def test_an_entry_rejected_since_the_save_stays_rejected(self):
+        eid = approval_queue.queue(
+            "run_command",
+            who="test",
+            what="echo hi",
+            where="~",
+            why="demo",
+            payload={"cmd": "echo hi"},
+        )
+        saved = [dict(e) for e in approval_queue.list_pending()]
+        approval_queue.reject(eid)
+        self.assertEqual(runtime_state.restore_pending_approvals(saved), 0)
+        self.assertEqual(approval_queue.list_pending(), [])
+
     def test_restore_subagents_injects_context_turns(self):
         history: list = []
         n = runtime_state.restore_subagents(
