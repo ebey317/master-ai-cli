@@ -20995,9 +20995,45 @@ def _idle_chores(idle_s: float) -> list[str]:
         window = int(_context_watermark()[0])
     except Exception:
         window = 0
-    return idle_care.plan(
+    chores = idle_care.plan(
         idle_s, used, window, _code_changed(), idle_care.Settings.from_env()
     )
+    # The skill-drafting pass (/reflect on). Its only other trigger is the old
+    # line-mode tips loop, which the boxed screen never starts, so REFLECT=1
+    # did nothing there (found 2026-12-24). Same rules: on, away 2 min, hourly.
+    try:
+        import idle_reflect
+
+        if idle_reflect.should_run(idle_s):
+            chores.append("reflect")
+    except Exception:
+        pass
+    return chores
+
+
+_IDLE_REFLECT_BUSY = threading.Lock()
+
+
+def _start_idle_reflect() -> bool:
+    """Boxed screen: run one skill-drafting pass off the main thread, unless one is
+    already running. Says what is waiting as a plain line: the pass's own
+    announce moves the cursor, which only suits the old line-mode screen."""
+    if not _IDLE_REFLECT_BUSY.acquire(blocking=False):
+        return False
+
+    def run() -> None:
+        try:
+            result = _idle_reflect_pass(announce=False)
+            waiting = _idle_reflect_waiting(result)
+            if waiting:
+                print(f"  \033[38;5;245m🥷 while you were away: {waiting}{X}")
+        except Exception as exc:
+            log(f"IDLE_REFLECT_ERROR: {exc}")
+        finally:
+            _IDLE_REFLECT_BUSY.release()
+
+    threading.Thread(target=run, name="idle-reflect", daemon=True).start()
+    return True
 
 
 def _idle_care_run(history: Any) -> None:
@@ -21021,7 +21057,12 @@ def _idle_care_run(history: Any) -> None:
                     f"  \033[38;5;245m● tidied the conversation while you were away: "
                     f"{before:,} → {after:,} characters{X}"
                 )
-    if "reload" in chores and _code_changed():
+    reloading = "reload" in chores and _code_changed()
+    # After compaction (the pass reads the history), and never right before a
+    # reload: that replaces the process and would cut the pass off halfway.
+    if "reflect" in chores and not reloading:
+        _start_idle_reflect()
+    if reloading:
         _reload_if_code_changed(history, "")  # saves, restores, never returns
 
 
@@ -24490,6 +24531,19 @@ def _memory_lines() -> list:
         return []
 
 
+def _idle_reflect_waiting(result: Any) -> str:
+    """What an idle pass left to look at, e.g. '2 skill draft(s): /skill inbox'.
+    Empty when it left nothing."""
+    bits = []
+    if getattr(result, "skills", None):
+        bits.append(f"{len(result.skills)} skill draft(s): /skill inbox")
+    if getattr(result, "notes", None):
+        bits.append(f"{len(result.notes)} note(s): /note inbox")
+    if getattr(result, "reviews", None):
+        bits.append(f"{len(result.reviews)} to review: /review inbox")
+    return "  ·  ".join(bits)
+
+
 def _idle_reflect_pass(announce: bool = True, force_review: bool = False) -> Any:
     """One bounded pass over this thread and the last day's chats. Skill drafts and
     memory-note proposals go to their inboxes only. Once a day (or when forced) it
@@ -24528,17 +24582,11 @@ def _idle_reflect_pass(announce: bool = True, force_review: bool = False) -> Any
         f"IDLE_REFLECT: {len(names)} draft(s): {', '.join(names) or '-'}; "
         f"{len(result.notes)} note(s); {len(result.reviews)} to review"
     )
-    if (names or result.notes or result.reviews) and announce:
+    waiting = _idle_reflect_waiting(result)
+    if waiting and announce:
         try:
             cols = shutil.get_terminal_size((80, 24)).columns
-            bits = []
-            if names:
-                bits.append(f"{len(names)} skill draft(s): /skill inbox")
-            if result.notes:
-                bits.append(f"{len(result.notes)} note(s): /note inbox")
-            if result.reviews:
-                bits.append(f"{len(result.reviews)} to review: /review inbox")
-            msg = "      🥷  waiting: " + "  ·  ".join(bits)
+            msg = "      🥷  waiting: " + waiting
             sys.stdout.write(
                 "\x1b[s\x1b[1A\r\x1b[2K" + msg[: max(0, cols - 2)] + "\x1b[u"
             )

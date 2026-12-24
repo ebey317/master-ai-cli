@@ -8,6 +8,7 @@ model hanging the pass, and `skill inbox save` skipping the guarded writer.
 """
 
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -518,3 +519,144 @@ def test_slash_commands_variable_paths_and_optional_files_are_not_flagged(home):
     )
     gone = ir.missing_paths(text)
     assert [p.split("/")[-1] for p in gone] == ["really-gone-repo"]
+
+
+# ── The boxed screen must start the pass too (2026-12-24) ─────────────────────
+# Lijah had REFLECT=1 on since 12-21 and no pass ever ran: the only trigger lived
+# in the old line-mode tips loop, which the boxed (TUI) screen never starts. The
+# rules come from idle_reflect's own contract: on, away IDLE_AFTER_S (2 min),
+# at most one pass per MIN_GAP_S (1 hour).
+
+
+class _Care:
+    """Stands in for idle_care.IdleCare: the chores the last tick was sent for."""
+
+    def __init__(self, chores):
+        self._chores = list(chores)
+
+    def due_chores(self):
+        return list(self._chores)
+
+
+def _wait_for(pred, seconds=3.0):
+    end = time.time() + seconds
+    while time.time() < end:
+        if pred():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def test_tui_idle_timer_ticks_for_the_pass_once_away_long_enough(home, monkeypatch):
+    import idle_care
+
+    ir.set_enabled(True)
+    monkeypatch.setattr(master_ai, "_code_changed", lambda: False)
+    now = [0.0]
+    sent = []
+    care = idle_care.IdleCare(sent.append, master_ai._idle_chores, clock=lambda: now[0])
+    care.at_prompt(True)
+    now[0] = 60.0
+    assert not care.check()  # not away long enough yet
+    now[0] = ir.IDLE_AFTER_S + 5
+    assert care.check()
+    assert sent == [idle_care.TICK]
+    assert "reflect" in care.due_chores()
+
+
+@pytest.mark.parametrize(
+    "on, idle_s, ran_ago_s",
+    [
+        (False, 600.0, None),  # switched off
+        (True, 60.0, None),  # not away long enough
+        (True, 600.0, 600.0),  # already ran 10 minutes ago
+    ],
+)
+def test_tui_idle_timer_holds_the_pass_back(home, monkeypatch, on, idle_s, ran_ago_s):
+    ir.set_enabled(on)
+    if ran_ago_s is not None:
+        ir.mark_run(now=time.time() - ran_ago_s)
+    monkeypatch.setattr(master_ai, "_code_changed", lambda: False)
+    assert "reflect" not in master_ai._idle_chores(idle_s)
+
+
+def test_tui_tick_tidies_first_then_drafts_in_background_in_plain_text(
+    home, monkeypatch, capsys
+):
+    order = []
+
+    def fake_compact(history):
+        order.append("compact")
+        return False
+
+    def fake_pass(announce=True, force_review=False):
+        on_main = threading.current_thread() is threading.main_thread()
+        order.append(("reflect", announce, on_main))
+        return ir.PassResult(skills=["weekly-report"], notes=["n-1234abcd"])
+
+    monkeypatch.setattr(master_ai, "_compact_history_in_place", fake_compact)
+    monkeypatch.setattr(master_ai, "_idle_reflect_pass", fake_pass)
+    monkeypatch.setattr(master_ai, "_code_changed", lambda: False)
+    monkeypatch.setattr(
+        master_ai, "_IDLE_CARE", _Care(["compact", "reflect"]), raising=False
+    )
+    master_ai._idle_care_run([])
+
+    seen = []
+    assert _wait_for(
+        lambda: seen.append(capsys.readouterr().out) or "/note inbox" in "".join(seen)
+    )
+    out = "".join(seen)
+    # Tidy on the main thread first, then draft off it, without the old
+    # screen's cursor-moving announce (it garbles the boxed screen).
+    assert order == ["compact", ("reflect", False, False)]
+    assert "1 skill draft(s): /skill inbox" in out
+    assert "1 note(s): /note inbox" in out
+    assert "\x1b[s" not in out and "\x1b[1A" not in out
+
+
+def test_tui_tick_leaves_the_pass_for_after_a_due_code_reload(home, monkeypatch):
+    calls = []
+
+    def fake_pass(announce=True, force_review=False):
+        calls.append("reflect")
+        return ir.PassResult()
+
+    monkeypatch.setattr(master_ai, "_idle_reflect_pass", fake_pass)
+    monkeypatch.setattr(master_ai, "_code_changed", lambda: True)
+    monkeypatch.setattr(
+        master_ai, "_reload_if_code_changed", lambda h, c: calls.append("reload")
+    )
+    monkeypatch.setattr(
+        master_ai, "_IDLE_CARE", _Care(["reflect", "reload"]), raising=False
+    )
+    master_ai._idle_care_run([])
+    time.sleep(0.3)
+    # A reload replaces the process and would cut a pass off halfway.
+    assert calls == ["reload"]
+
+
+def test_tui_never_runs_two_passes_at_once(home, monkeypatch):
+    release = threading.Event()
+    calls = []
+
+    def slow_pass(announce=True, force_review=False):
+        calls.append("reflect")
+        release.wait(5)
+        return ir.PassResult()
+
+    monkeypatch.setattr(master_ai, "_idle_reflect_pass", slow_pass)
+    monkeypatch.setattr(master_ai, "_code_changed", lambda: False)
+    monkeypatch.setattr(master_ai, "_IDLE_CARE", _Care(["reflect"]), raising=False)
+    try:
+        master_ai._idle_care_run([])
+        assert _wait_for(lambda: calls == ["reflect"])
+        master_ai._idle_care_run([])  # a second tick while the first pass runs
+        time.sleep(0.3)
+        assert calls == ["reflect"]
+    finally:
+        release.set()
+    # Once it finishes, a later tick may start a new pass.
+    time.sleep(0.3)
+    master_ai._idle_care_run([])
+    assert _wait_for(lambda: calls == ["reflect", "reflect"])
