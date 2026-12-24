@@ -1386,7 +1386,9 @@ def _ask_cloud_for_label(messages: Any) -> Any:
         (ask_cloud_gemini, "gemini"),
     ):
         try:
-            result = _call_with_hard_timeout(asker, messages, cloud_provider=_label)
+            result = _call_with_hard_timeout(
+                _not_the_reply(asker), messages, cloud_provider=_label
+            )
             if result:
                 return result
         except Exception:
@@ -1481,7 +1483,7 @@ def _ask_pinned_only(messages: Any) -> Any:
     if asker is None:
         return None
     try:
-        return _call_with_hard_timeout(asker, messages, timeout=20)
+        return _call_with_hard_timeout(_not_the_reply(asker), messages, timeout=20)
     except Exception as e:
         log(f"SUGGEST: active model failed ({e})")
         return None
@@ -1493,7 +1495,7 @@ def _ask_for_suggestion(messages: Any) -> Any:
     asker = _active_model_asker()
     if asker is not None:
         try:
-            got = _call_with_hard_timeout(asker, messages, timeout=20)
+            got = _call_with_hard_timeout(_not_the_reply(asker), messages, timeout=20)
             if got:
                 return got
             log("SUGGEST: active model gave no answer, trying free lanes")
@@ -5269,11 +5271,42 @@ def _model_rejects_think(model: Any) -> bool:
 _STREAM_LOCK = threading.Lock()
 _STREAM_OWNER: int | None = None  # one lane draws at a time (hedged calls)
 _STREAM_MIN_INTERVAL = 0.05
+# 2026-12-24, Lijah ("fix the ghost prompt showing up in the thread"): set on a
+# thread by _not_the_reply() while a helper request runs there, so that request
+# is never drawn as the live reply. Per thread, because _call_with_hard_timeout
+# runs the request on a pool thread while a real reply may stream on another.
+_STREAM_QUIET = threading.local()
+
+
+def _not_the_reply(fn: Any) -> Any:
+    """`fn` with the live reply preview switched off, for a request that is not
+    the user's reply.
+
+    Every plain chat request made while the Sensei screen is open types its
+    answer out live at the bottom of the thread (_chat_completion_raw). The
+    requests that guess the next prompt, name the chat or summarize it are not
+    replies, yet theirs was drawn there: 2026-12-24 14:22 the guess "Can you
+    compare them and tell me which to use?" sat under the reply and stayed,
+    because nothing is written after a guess to wipe a finished preview. Only
+    these helper calls opt out; a real reply still streams.
+    """
+
+    def run(*args: Any, **kwargs: Any) -> Any:
+        before = getattr(_STREAM_QUIET, "off", False)
+        _STREAM_QUIET.off = True
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _STREAM_QUIET.off = before
+
+    return run
 
 
 def _stream_sink() -> Any:
     """The TUI's live-preview callback, or None when nothing is listening."""
     if os.environ.get("MASTER_AI_NO_STREAM"):
+        return None
+    if getattr(_STREAM_QUIET, "off", False):
         return None
     fn = getattr(_SENSEI_APP, "stream_update", None)
     return fn if callable(fn) else None

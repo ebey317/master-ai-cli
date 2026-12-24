@@ -219,3 +219,128 @@ def test_tui_shows_the_preview_then_swaps_it_for_the_real_reply():
     text = shown()
     assert "You have 16 public repositories." in text
     assert "Sixteen public repos" not in text
+
+
+# ── Helper requests are not the reply (2026-12-24) ─────────────────────
+# Seen live 2026-12-24 14:22: the guess for the next prompt ("Can you compare
+# them and tell me which to use?") was drawn at the bottom of the thread under
+# the reply, then stayed there. The guess, the chat name and the chat summary
+# are plain chat requests, so the live preview drew their answer as if it were
+# the reply being typed -- and nothing is written after a guess to wipe a
+# finished preview. Lijah: "fix the ghost prompt showing up in the thread".
+
+
+class _FakeLane:
+    """Stands in for a lane's endpoint. Records whether each request asked for
+    a stream and answers whole, or types the reply out live when asked to."""
+
+    def __init__(self):
+        self.asked = []
+
+    def __call__(self, req, timeout=None):
+        live = json.loads(req.data).get("stream") is True
+        self.asked.append(live)
+        return _FakeReply(live)
+
+
+class _FakeReply:
+    def __init__(self, live):
+        self.headers = {
+            "Content-Type": "text/event-stream" if live else "application/json"
+        }
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        out = {
+            "choices": [
+                {
+                    "message": {"role": "assistant", "content": "".join(PIECES)},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"total_tokens": 7},
+        }
+        return json.dumps(out).encode()
+
+    def __iter__(self):
+        events = [{"choices": [{"delta": {"content": p}}]} for p in PIECES]
+        events[-1]["choices"][0]["finish_reason"] = "stop"
+        events.append({"choices": [], "usage": {"total_tokens": 7}})
+        for ev in events:
+            yield b"data: " + json.dumps(ev).encode() + b"\n\n"
+
+
+def _answer():
+    result = master_ai._chat_completion_json(_req("http://lane.test/c"), 5)
+    return result["choices"][0]["message"]["content"]
+
+
+def _screen_and_lane(monkeypatch):
+    screen, lane = _Screen(), _FakeLane()
+    monkeypatch.setattr(master_ai, "_SENSEI_APP", screen)
+    monkeypatch.setattr(master_ai, "_STREAM_MIN_INTERVAL", 0.0)
+    monkeypatch.setattr(master_ai.urllib.request, "urlopen", lane)
+    return screen, lane
+
+
+def test_the_next_prompt_guess_never_reaches_the_live_preview(monkeypatch):
+    screen, lane = _screen_and_lane(monkeypatch)
+    monkeypatch.setattr(
+        master_ai, "PINNED_MODEL", "opencode-go::some-model", raising=False
+    )
+    monkeypatch.setattr(
+        master_ai, "_ask_opencode_go", lambda m, a, b: _answer(), raising=False
+    )
+    guess = master_ai._ask_for_suggestion([{"role": "user", "content": "x"}])
+    assert screen.updates == []  # nothing drawn in the thread
+    assert lane.asked == [False]  # fetched whole, not typed out live
+    assert guess == "".join(PIECES)  # the guess itself still arrives
+
+
+def test_the_chat_name_request_never_reaches_the_live_preview(monkeypatch):
+    screen, lane = _screen_and_lane(monkeypatch)
+    monkeypatch.setattr(
+        master_ai, "ask_cloud_openrouter", lambda m: _answer(), raising=False
+    )
+    label = master_ai._ask_cloud_for_label([{"role": "user", "content": "x"}])
+    assert screen.updates == []
+    assert lane.asked == [False]
+    assert label == "".join(PIECES)
+
+
+def test_the_private_turn_guess_is_quiet_too(monkeypatch):
+    screen, lane = _screen_and_lane(monkeypatch)
+    monkeypatch.setattr(
+        master_ai, "PINNED_MODEL", "opencode-go::some-model", raising=False
+    )
+    monkeypatch.setattr(
+        master_ai, "_ask_opencode_go", lambda m, a, b: _answer(), raising=False
+    )
+    guess = master_ai._ask_pinned_only([{"role": "user", "content": "x"}])
+    assert screen.updates == []
+    assert lane.asked == [False]
+    assert guess == "".join(PIECES)
+
+
+def test_a_quiet_call_does_not_switch_the_preview_off_for_the_reply_after_it(
+    monkeypatch,
+):
+    # The flag lives on the thread that makes the request, and the pool reuses
+    # that thread: the reply asked right after a quiet helper call on the same
+    # thread must still be typed out live.
+    screen, lane = _screen_and_lane(monkeypatch)
+
+    def quiet_then_reply():
+        master_ai._not_the_reply(_answer)()
+        return _answer()
+
+    result = master_ai._call_with_hard_timeout(quiet_then_reply)
+    assert lane.asked == [False, True]  # the helper whole, the reply after it live
+    assert [u for u in screen.updates if u][-1] == "".join(PIECES)
+    assert screen.updates[-1] is None
+    assert result == "".join(PIECES)
