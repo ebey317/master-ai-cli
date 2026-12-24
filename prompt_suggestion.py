@@ -34,6 +34,7 @@ CONTEXT_CHARS_EACH = 600
 # After this many unused suggestions in a row, only guess every Nth turn
 # until one is taken again: an unused guess still costs a request.
 BACKOFF_AFTER = 20
+NOTES_CHARS = 1500  # saved notes on where the chat left off, after a restart
 BACKOFF_EVERY = 10
 
 PROMPT = (
@@ -76,7 +77,7 @@ def worth_predicting(history: list) -> bool:
     return sum(1 for m in chat if m.get("role") == "assistant") >= 2
 
 
-def build_messages(history: list) -> list[dict]:
+def build_messages(history: list, notes: str = "") -> list[dict]:
     chat = [
         m
         for m in history
@@ -85,7 +86,13 @@ def build_messages(history: list) -> list[dict]:
     transcript = "\n\n".join(
         f"{m['role']}: {_text(m)[:CONTEXT_CHARS_EACH]}" for m in chat
     )
-    return [{"role": "user", "content": f"{PROMPT}\n\nChat so far:\n\n{transcript}"}]
+    head = PROMPT
+    if notes.strip():
+        head += (
+            "\n\nNotes saved before a restart, on where the chat left off:"
+            f"\n\n{notes.strip()[:NOTES_CHARS]}"
+        )
+    return [{"role": "user", "content": f"{head}\n\nChat so far:\n\n{transcript}"}]
 
 
 def clean(raw: Any) -> str | None:
@@ -138,9 +145,11 @@ class Backoff:
         return self.skipped % BACKOFF_EVERY == 0
 
 
-def predict(history: list, ask: Callable[[list[dict]], Any]) -> str | None:
+def predict(
+    history: list, ask: Callable[[list[dict]], Any], notes: str = ""
+) -> str | None:
     """Ask once for the next prompt; return the cleaned suggestion or None."""
     try:
-        return clean(ask(build_messages(history)))
+        return clean(ask(build_messages(history, notes)))
     except Exception:
         return None

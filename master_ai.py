@@ -167,6 +167,7 @@ import runtime_host
 
 _PLAN_DECISION_QUEUE: queue.Queue[str] | None = None
 import reply_bodies
+import restart_resume
 import secret_redact
 import shell_colors
 import subagent_status
@@ -1540,6 +1541,34 @@ def maybe_suggest_next_prompt(history: Any) -> None:
             log(f"SUGGEST: shown {text!r}")
         else:
             log("SUGGEST: dropped (user typed or sent something first)")
+
+    threading.Thread(target=_bg, daemon=True).start()
+
+
+def _suggest_after_restart(messages: list, notes: str = "") -> None:
+    """After a restart that waits, guess the operator's next message from the
+    saved chat and the notes saved with it (each restart starts a new chat
+    file, so the chat alone can be a single exchange), and put it as faint
+    text in the empty input box. It goes only to the session's own model,
+    which already saw the whole chat: the last turn may have been private,
+    and a fresh process cannot tell."""
+    app = _SENSEI_APP
+    if app is None or not prompt_suggestion.enabled():
+        return
+    if not (prompt_suggestion.worth_predicting(messages) or notes.strip()):
+        return
+    token = app.suggestion_token()
+    snapshot = list(messages)
+
+    def _bg() -> None:
+        text = prompt_suggestion.predict(snapshot, _ask_pinned_only, notes)
+        if not text:
+            log("SUGGEST: no guess after restart (no pinned model or no answer)")
+        elif app.set_suggestion(text, token):
+            _SUGGEST_BACKOFF.offered = text
+            log(f"SUGGEST: shown after restart {text!r}")
+        else:
+            log("SUGGEST: dropped after restart (user typed or sent something first)")
 
     threading.Thread(target=_bg, daemon=True).start()
 
@@ -20694,7 +20723,7 @@ def handle_save_refresh(history: Any) -> None:
     except Exception as e:
         log(f"SAVE_REFRESH_SAVE_ERROR: {e}")
     try:
-        _atomic_write_text(RESUME_FLAG, str(CHATS_DIR / f"{SESSION_TS}.chat"))
+        _atomic_write_text(RESUME_FLAG, _resume_source())
     except Exception as e:
         log(f"SAVE_REFRESH_FLAG_WRITE_ERROR: {e}")
     try:
@@ -21047,6 +21076,21 @@ def _strip_skill_frontmatter(text: str) -> Any:
     return text
 
 
+_RESUMED_FROM = ""  # the saved chat this process picked back up from
+
+
+def _resume_source() -> str:
+    """The saved chat the next restart picks back up from: this session's
+    once it has been saved, else the one this process itself resumed from.
+    save_session skips a session with fewer than two messages, so a window
+    that restarts twice with nothing said in between used to point at a file
+    that was never written and lose its place (RESUME_RECAP_ERROR)."""
+    own = CHATS_DIR / f"{SESSION_TS}.chat"
+    if own.exists() or not _RESUMED_FROM or not Path(_RESUMED_FROM).exists():
+        return str(own)
+    return _RESUMED_FROM
+
+
 def _reload_if_code_changed(history: Any, pending_cmd: Any) -> None:
     """If master_ai.py's own file has changed on disk since this process
     started, transparently save+restart (execvp) instead of continuing to
@@ -21077,7 +21121,7 @@ def _reload_if_code_changed(history: Any, pending_cmd: Any) -> None:
     )
     try:
         save_session(list(history), silent=True, summarize_timeout=15.0)
-        _atomic_write_text(RESUME_FLAG, str(CHATS_DIR / f"{SESSION_TS}.chat"))
+        _atomic_write_text(RESUME_FLAG, _resume_source())
     except Exception as e:
         log(f"AUTO_RELOAD_SAVE_ERROR: {e}")
     try:
@@ -22027,10 +22071,14 @@ def main() -> None:
     # on an actual hot-reload (never on `new`/`clear`, which don't write
     # this flag at all).
     resumed_from_notes = False
+    resumed_chat_text = ""
+    resumed_summary = ""
     try:
         if RESUME_FLAG.exists():
             flag_path = RESUME_FLAG.read_text().strip()
             RESUME_FLAG.unlink()
+            if flag_path and Path(flag_path).exists():
+                globals()["_RESUMED_FROM"] = flag_path
             if flag_path:
                 try:
                     # 2026-09-24: prefer the real 4-bullet summary
@@ -22083,6 +22131,13 @@ def main() -> None:
                             }
                         )
                         resumed_from_notes = True
+                        resumed_summary = summary_text
+                        try:
+                            resumed_chat_text = Path(flag_path).read_text(
+                                errors="replace"
+                            )
+                        except OSError:
+                            resumed_chat_text = ""
                         if not _restart_voice_on():
                             globals()["_QUIET_AFTER_RESTART"] = True
                         try:
@@ -22180,6 +22235,13 @@ def main() -> None:
     if resumed_from_notes and _agent_pane_active():
         log("AUTO_RESUME_SKIPPED: headless agent pane, waiting for the next goal")
         resumed_from_notes = False
+    # 2026-12-24: only an answer the restart actually cut off is finished
+    # on its own. A chat that ends on Sensei's own reply was finished, and
+    # "continue" there read an unanswered offer as a yes: after a 3:19 PM
+    # reload Sensei installed 17 skills nobody asked for (Lijah: "i never
+    # gave the command"). It now waits, with a suggested next prompt in the
+    # faint input box -- Tab takes it, typing replaces it. See restart_resume.
+    resume_waits = False
     if resumed_from_notes:
         # 2026-09-25: first live run of this exact mechanism surfaced a
         # real relevance bug, not a wiring bug -- Elijah: "it's still
@@ -22195,19 +22257,32 @@ def main() -> None:
         # Spell out explicitly that a finished task list does not mean a
         # finished conversation, so it can't be mistaken for the real
         # continuation signal.
-        globals()["PENDING_USER_NOTE"] = (
-            "Continue automatically from the conversation summary above — "
-            "resume the SAME topic/discussion that was in progress "
-            "(including finishing an answer a cloud outage or restart may "
-            "have cut off), not a new one. A separate task list showing "
-            "all tasks done is unrelated and does NOT mean the "
-            "conversation itself is finished — ignore it for this "
-            "purpose. Don't ask what to do next unless the summary above "
-            "is genuinely ambiguous about what was being discussed."
-        )
+        if restart_resume.answer_cut_off(
+            restart_resume.chat_messages(resumed_chat_text)
+        ):
+            globals()["PENDING_USER_NOTE"] = (
+                "Continue automatically from the conversation summary above — "
+                "resume the SAME topic/discussion that was in progress "
+                "(including finishing an answer a cloud outage or restart may "
+                "have cut off), not a new one. A separate task list showing "
+                "all tasks done is unrelated and does NOT mean the "
+                "conversation itself is finished — ignore it for this "
+                "purpose. Don't ask what to do next unless the summary above "
+                "is genuinely ambiguous about what was being discussed."
+            )
+        else:
+            resume_waits = True
+            log(
+                "AUTO_RESUME_HELD: the last answer was finished, "
+                "waiting for the operator"
+            )
     _carried = _restore_reload_carry()
     if _carried:
         globals()["PENDING_USER_NOTE"] = _carried
+    elif resume_waits:
+        _suggest_after_restart(
+            restart_resume.chat_messages(resumed_chat_text), resumed_summary
+        )
 
     # Save on any exit — force-close, terminal close, SIGTERM. Also summarize
     # so the session shows up in `sessions list` / `sessions resume` without
