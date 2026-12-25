@@ -1369,6 +1369,67 @@ _AUTO_LABEL_LOCK = threading.Lock()
 _AUTO_LABEL_TRIED = False  # per-session flag so we only auto-fire once
 
 
+def _helper_go_model() -> str:
+    """The model for small helper jobs (chat summary, chat name): the one named
+    in MASTER_AI_HELPER_MODEL, else the first model in OpenCode Go's live list
+    whose id marks a fast tier, else "" so the old chain runs. No model id is
+    written here; the list comes from the provider (_opencode_go_model_catalog)."""
+    pinned = os.environ.get("MASTER_AI_HELPER_MODEL", "").strip()
+    if pinned:
+        return pinned
+    models = _opencode_go_model_catalog() or []
+    for tier in ("flash", "lite", "mini"):
+        for model in models:
+            if tier in str(model).lower():
+                return str(model)
+    return ""
+
+
+def _ask_helper_opencode_go(messages: Any) -> Any:
+    """A PLAIN OpenCode Go request for a helper job: the messages exactly as
+    given, without Sensei's agent prompt.
+
+    2026-12-25: Hermes warned it had no helper model, and Sensei's own helper
+    chain was failing: OpenRouter's free pool 404'd or rate-limited, Gemini
+    came back empty (SUMMARIZE_SESSION_CLOUD_EMPTY), and Groq got the full
+    17k-char agent prompt and answered "[RUN] bash -c ..." instead of a
+    summary (SUMMARIZE_SESSION_REJECTED 07:20). Groq's daily cap is also
+    shared with speech-to-text. OpenCode Go is Lijah's flat subscription."""
+    model, key = _helper_go_model(), _opencode_go_key()
+    if not model or not key:
+        return None
+    req = urllib.request.Request(
+        "https://opencode.ai/zen/go/v1/chat/completions",
+        data=json.dumps(
+            {
+                "model": model,
+                "messages": list(messages),
+                "max_tokens": 600,
+                "stream": False,
+            }
+        ).encode(),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {key}",
+            "x-opencode-session": _opencode_session_id(),
+            "User-Agent": "master-ai-cli/1.0 (Sensei helper)",
+            "Accept": "application/json",
+        },
+    )
+    try:
+        result = _chat_completion_json(req, 30)
+        choices = result.get("choices") or []
+        content = (
+            ((choices[0].get("message") or {}).get("content") or "") if choices else ""
+        )
+        if str(content).strip():
+            return str(content).strip()
+        log(f"HELPER_OPENCODE_GO_EMPTY [{model}]")
+    except Exception as e:
+        log(f"HELPER_OPENCODE_GO_FAILED [{model}]: {e}")
+    return None
+
+
 def _ask_cloud_for_label(messages: Any) -> Any:
     """Try whichever cloud key is actually live, not a single hardcoded
     provider — groq's key in the keychain has been a dead placeholder for
@@ -1383,6 +1444,7 @@ def _ask_cloud_for_label(messages: Any) -> Any:
     now cloud-only with no local fallback), so an unbounded hang here is
     a real quit-never-finishes risk, not a theoretical one."""
     for asker, _label in (
+        (_ask_helper_opencode_go, "opencode-go"),
         (ask_cloud_openrouter, "openrouter"),
         (ask_cloud_groq, "groq"),
         (ask_cloud_gemini, "gemini"),
