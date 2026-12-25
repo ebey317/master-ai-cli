@@ -1226,6 +1226,18 @@ _PROGRESSIVE_PROMISE_RE = re.compile(
 )
 
 
+def _background_work_started(history: list) -> bool:
+    """True when the newest message to the model says sub-agents just started
+    in the background (background_subagents.started_note). "On it, I'll report
+    back" is then simply true, not a promise with nothing behind it, so the
+    promise repairs below leave that one reply alone: re-asking would only make
+    the model ask for the same sub-agent again."""
+    for m in reversed(history[-3:]):
+        if m.get("role") == "user":
+            return str(m.get("content") or "").startswith("[SUBAGENT STARTED]")
+    return False
+
+
 def _announces_without_acting(narrative: str) -> bool:
     """True if the reply's last sentence promises work that is starting now."""
     sentences = [
@@ -2444,6 +2456,7 @@ def process_reply(
         and narrative
         and len(narrative) < 400
         and (_stall_pattern.search(narrative) or _announces_without_acting(narrative))
+        and not _background_work_started(history)
     )
     # 2026-12-16: Muse wrote "Inventorying the vendor tree first. RUN find
     # ~/x -type f # done." -- a real command buried mid-sentence, so nothing
@@ -3714,6 +3727,50 @@ def process_reply(
         print(_ma()._pill("DONE", f"{BG}{task}{X}{D}{suffix}{X}"))
         _ma().log(f"AUTO-MARK-DONE: project={proj!r} task={task!r} flipped={flipped}")
 
+    # 2026-12-25 (Lijah): "make sub-agents run in the background". With the
+    # Sensei screen open, each goal runs on its own thread: the chat stays
+    # free, its output goes to its own log, and its result comes back later
+    # as a new turn (background_subagents). Without the screen (plain
+    # terminal, web app, tests, an agent window whose caller waits for the
+    # whole answer) the goals still run here, inside the reply.
+    wake = _ma()._background_subagent_wake() if subagent_goals else None
+    if wake is not None:
+        import background_subagents as _bg
+        import delegate_runner as _dr
+
+        cwd = str(Path.cwd())
+        mode = _ma().MODE
+
+        def _run(goal: str) -> dict:
+            return _dr.delegate_task(
+                goal=goal,
+                context={"cwd": cwd, "mode": mode},
+                max_turns=10,
+                timeout_s=300,
+            )
+
+        started, refused = [], []
+        for goal in subagent_goals[:3]:
+            why = _bg.refuse_reason(goal)
+            if why:
+                refused.append((goal, why))
+                continue
+            _bg.start(
+                goal,
+                run=_ma()._not_the_reply(_run),
+                wake=wake,
+                log_dir=_ma().CHATS_DIR / ".agent-logs",
+            )
+            started.append(goal)
+            print(
+                _ma()._pill("SUBAGENT", f"{D}working in the background: {goal[:70]}{X}")
+            )
+        history.append({"role": "user", "content": _bg.started_note(started, refused)})
+        _ma().log(
+            f"SUBAGENT_BACKGROUND: started {len(started)}, refused {len(refused)}"
+        )
+        return None
+
     # 2026-09-03: dispatch SUBAGENT: goals before final return so delegated
     # work feeds back into the conversation like any other tool result.
     if subagent_goals:
@@ -3798,7 +3855,9 @@ def process_reply(
     if not _any_directive_found:
         # _reply_claims_unexecuted_action is implemented; the old
         # `except NotImplementedError` guard was stub-era scaffolding.
-        claims_action = _reply_claims_unexecuted_action(reply)
+        claims_action = _reply_claims_unexecuted_action(
+            reply
+        ) and not _background_work_started(history)
         if claims_action:
             print(
                 _ma()._pill(

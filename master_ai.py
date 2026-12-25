@@ -166,6 +166,7 @@ import provider_registry
 import runtime_host
 
 _PLAN_DECISION_QUEUE: queue.Queue[str] | None = None
+import background_subagents
 import reply_bodies
 import restart_resume
 import secret_redact
@@ -1682,6 +1683,10 @@ def _awaiting_confirm(fn: Any) -> Any:
     exception, sys.exit)."""
 
     def _wrap(*args, **kwargs) -> Any:
+        # A background sub-agent can't be answered: arming the flag from its
+        # thread would send Lijah's next message to the confirm queue.
+        if background_subagents.in_background():
+            return fn(*args, **kwargs)
         _AWAITING_CONFIRM.set()
         try:
             return fn(*args, **kwargs)
@@ -9004,6 +9009,8 @@ class _QuietCarryingExecutor(concurrent.futures.ThreadPoolExecutor):
     def submit(self, fn: Any, /, *args: Any, **kwargs: Any) -> Any:
         if getattr(_STREAM_QUIET, "off", False):
             fn = _not_the_reply(fn)
+        # A background sub-agent's model call prints to its log, not the thread.
+        fn = background_subagents.carry(fn)
         return super().submit(fn, *args, **kwargs)
 
 
@@ -15342,6 +15349,24 @@ def _opt_lines(options: Any, prefix: str = "║   ") -> list:
     return [f"{prefix}{style} {code}) {desc}{X}" for code, style, desc in options]
 
 
+def _no_one_to_ask(audit_cmd: Any) -> None:
+    """A background sub-agent's prompt gets the answer a window with nobody at
+    it gets (None), without touching the confirm queue Lijah's answers use."""
+    if audit_cmd is not None:
+        _audit("DENY-BACKGROUND", audit_cmd)
+    log("BACKGROUND_NO_ASK: a sub-agent step would have asked; nobody to ask")
+    return
+
+
+def _operator_answer(prompt: str) -> str:
+    """input() for the send-email/Telegram/Facebook prompts: "" (cancel) on a
+    background sub-agent's thread, which has nobody to ask."""
+    if background_subagents.in_background():
+        _no_one_to_ask(None)
+        return ""
+    return input(prompt) or ""
+
+
 def _safe_text(prompt: Any) -> Any:
     """Read FREE TEXT inside a confirm (the Edit / Ask follow-ups). Two
     deliberate differences from _safe_choice: no keys are armed, so a
@@ -15349,6 +15374,8 @@ def _safe_text(prompt: Any) -> Any:
     are drained first so an earlier prompt's leftover cannot be replayed as
     the text. Falls back to the original input() semantics when stdin is not
     a TTY."""
+    if background_subagents.in_background():
+        return _no_one_to_ask(None)
     _drain_queue(_CONFIRM_IQ)
     if not sys.stdin.isatty():
         return None
@@ -15395,6 +15422,8 @@ def _safe_choice(
     something keeps using _safe_input/input and still requires Enter — there
     is no single key that can answer it."""
     global _CHOICE_STATE
+    if background_subagents.in_background():
+        return _no_one_to_ask(audit_cmd)
     if options is not None:
         codes = {str(c).lower(): str(c) for c, _s, _d in options if len(str(c)) == 1}
     else:
@@ -15456,6 +15485,8 @@ def _safe_input(prompt: Any, audit_cmd: Any | None = None) -> Any:
     # inside an @_awaiting_confirm scope that means a stale value consumed as
     # this prompt's answer. _safe_choice and _safe_text already drain; doing it
     # here too closes the readers that bypass both.
+    if background_subagents.in_background():
+        return _no_one_to_ask(audit_cmd)
     _drain_queue(_CONFIRM_IQ)
     if not sys.stdin.isatty():
         if audit_cmd is not None:
@@ -15510,6 +15541,7 @@ def _queue_for_approval(
     print(f"{D}     review:  python3 ~/scripts/approval_queue.py pending{X}")
     print(f"{D}     approve: python3 ~/scripts/approval_queue.py approve {entry_id}{X}")
     _audit("QUEUED-NO-TTY", f"{entry_type}:{what}")
+    background_subagents.note_queued(f"[{entry_id}] {entry_type}: {what}")
     return entry_id
 
 
@@ -18773,7 +18805,7 @@ def confirm_send_email(spec: dict) -> Any:
     # In TUI mode builtins.input is patched to that closure (see _run_with_tui);
     # in plain-terminal mode input() is the real stdin input. Either way the
     # correct input source is builtins.input.
-    ans = (input("> ") or "").strip().lower()
+    ans = _operator_answer("> ").strip().lower()
     if ans in ("1", "y", "yes", "send"):
         result = send_email_via_smtp(to, subject, body, attach=attach)
         if result.get("ok"):
@@ -18817,7 +18849,7 @@ def confirm_send_telegram(spec: dict) -> Any:
     print(f"{D}╠══════════════════════════════════════════════════════╣{X}")
     print(f"{D}║  1) Send  2) Cancel{X}")
     print(f"{D}╚══════════════════════════════════════════════════════╝{X}")
-    ans = (input("> ") or "").strip().lower()
+    ans = _operator_answer("> ").strip().lower()
     if ans in ("1", "y", "yes", "send"):
         result = send_telegram_message(chat_id, text)
         if result.get("ok"):
@@ -18859,7 +18891,7 @@ def confirm_fb_post(spec: dict) -> Any:
     print(f"{D}╠══════════════════════════════════════════════════════╣{X}")
     print(f"{D}║  1) Post  2) Cancel{X}")
     print(f"{D}╚══════════════════════════════════════════════════════╝{X}")
-    ans = (input("> ") or "").strip().lower()
+    ans = _operator_answer("> ").strip().lower()
     if ans in ("1", "y", "yes", "post"):
         result = post_to_facebook_page(message, link=link, page_id=page_id)
         if result.get("ok"):
@@ -20751,6 +20783,7 @@ def handle_save_refresh(history: Any) -> None:
     pointing at the just-saved chat, so the existing resume-recap logic on
     the read side (below) picks it up automatically."""
     _RESTART_STARTED.set()
+    _say_background_agents_stopping(history)
     print(f"\n  {BO}════════════════════════════════════════════════════{X}")
     print(f"  {BO}🥷  SAVE + REFRESH{X}")
     print(f"  {BO}════════════════════════════════════════════════════{X}")
@@ -21257,6 +21290,8 @@ def _reload_if_code_changed(history: Any, pending_cmd: Any) -> None:
         return
     if current_mtime == _STARTUP_CODE_MTIME:
         return
+    if _background_agents_hold_reload():
+        return
 
     print(
         f"{C}      🔄  Master AI's code changed since this session started — "
@@ -21501,6 +21536,72 @@ def _start_idle_reflect(tidied: str = "") -> bool:
     return True
 
 
+def _background_subagent_wake() -> Any:
+    """How a finished background sub-agent wakes the main loop, or None when
+    sub-agents run inside the reply instead: no Sensei screen (plain terminal,
+    web app, tests), an agent window (its caller waits for the whole answer),
+    or a sub-agent asking for one of its own."""
+    q = globals().get("_TUI_INPUT_QUEUE")
+    if q is None or _SENSEI_APP is None or _agent_pane_active():
+        return None
+    if background_subagents.in_background():
+        return None
+    return lambda: q.put(background_subagents.DONE)
+
+
+def _background_agents_hold_reload() -> bool:
+    """A code reload replaces this process, which would end every background
+    sub-agent mid-job; it waits until they are done (each stops by 5 min)."""
+    busy = background_subagents.running()
+    if busy and not globals().get("_RELOAD_HELD_FOR_AGENTS"):
+        log(f"RELOAD_WAITING: {len(busy)} background sub-agent(s) still running")
+    globals()["_RELOAD_HELD_FOR_AGENTS"] = bool(busy)
+    return bool(busy)
+
+
+def _say_background_agents_stopping(history: Any) -> None:
+    """A restart Lijah asked for goes ahead; say which sub-agents it ends, in
+    the thread and to the model, so nobody waits for a result that won't come."""
+    busy = background_subagents.running()
+    if not busy:
+        return
+    for info in busy:
+        print(_pill("SUBAGENT", f"{D}stopped by the restart: {info['goal'][:70]}{X}"))
+    history.append(
+        {
+            "role": "user",
+            "content": "\n".join(
+                f"[SUBAGENT STOPPED] goal={i['goal']!r}: the restart ended it, "
+                "so its result will not come back."
+                for i in busy
+            ),
+        }
+    )
+    log(f"RESTART_STOPPED_SUBAGENTS: {len(busy)}")
+
+
+def _deliver_subagent_results(history: Any) -> None:
+    """Main thread: hand finished background sub-agents' results to the model
+    as one new turn, so the answer arrives in the thread like any reply."""
+    done = background_subagents.take_results()
+    if not done:
+        return
+    for item in done:
+        print(_pill("SUBAGENT", f"{D}{background_subagents.headline(item)}{X}"))
+    log(f"SUBAGENT_RESULTS_BACK: {len(done)}")
+    text = background_subagents.result_message(done)
+    try:
+        reply = handle(text, history)
+        reply = sanitize(reply) if reply else reply
+        if TTS_ENABLED and reply:
+            threading.Thread(target=speak, args=(reply,), daemon=True).start()
+        globals()["CHARS_SINCE_SAVE"] = CHARS_SINCE_SAVE + len(text) + len(reply or "")
+        _request_auto_save(history)
+    except Exception as e:
+        log(f"SUBAGENT_RESULTS_ERROR: {e}")
+        print(f"  {R}error: {e}{X}")
+
+
 def _idle_care_run(history: Any) -> None:
     """Main thread, at the prompt, nobody typing: do the idle chores."""
     care = globals().get("_IDLE_CARE")
@@ -21522,7 +21623,9 @@ def _idle_care_run(history: Any) -> None:
             # Said every time now (Lijah 12-24: "i don't know it's ran"); the
             # 12-14 rule hid any change under 5% as noise.
             tidied = _tidied_text(before, after)
-    reloading = "reload" in chores and _code_changed()
+    reloading = (
+        "reload" in chores and _code_changed() and not _background_agents_hold_reload()
+    )
     # After compaction (the pass reads the history), and never right before a
     # reload: that replaces the process and would cut the pass off halfway.
     started = False
@@ -22555,6 +22658,10 @@ def main() -> None:
             cmd = PENDING_USER_NOTE
             globals()["PENDING_USER_NOTE"] = ""
             print(glyphs.tag("▶", f"{C}Redirecting to AI:{X} {cmd}"))
+        elif background_subagents.has_results():
+            # Its wake-up word can be drained after an interrupt; the result
+            # itself waits in the outbox, so it is never lost.
+            cmd = background_subagents.DONE
         else:
             # A real prompt from the operator: the restart's quiet is over.
             globals()["_QUIET_AFTER_RESTART"] = False
@@ -22582,7 +22689,8 @@ def main() -> None:
                     _raw = input("")
                     if _IDLE_CARE is not None:
                         _IDLE_CARE.at_prompt(False)
-                    cmd = _raw if _raw == idle_care.TICK else sanitize(_raw)
+                    _wake_words = (idle_care.TICK, background_subagents.DONE)
+                    cmd = _raw if _raw in _wake_words else sanitize(_raw)
             except KeyboardInterrupt:
                 if _SENSEI_APP is None:
                     stop_idle_tips()
@@ -22603,6 +22711,10 @@ def main() -> None:
 
         if cmd == idle_care.TICK:
             _idle_care_run(history)
+            continue
+
+        if cmd == background_subagents.DONE:
+            _deliver_subagent_results(history)
             continue
 
         if _agent_pane_active():
@@ -24742,6 +24854,10 @@ def _run_with_tui() -> Any:
         # from the confirm queue. Otherwise pull from the normal typing queue.
         # Keeps type-ahead of the next question from being stolen as a
         # 1/2/3/4 answer to the current confirm.
+        if background_subagents.in_background():
+            # Last guard: a read from a sub-agent's thread would take
+            # Lijah's next message or answer as its own.
+            raise EOFError("a background sub-agent has nobody to ask")
         q = _CONFIRM_IQ if _AWAITING_CONFIRM.is_set() else _iq
         return q.get()
 
@@ -26048,6 +26164,13 @@ def _handle_agents(cmd: str) -> str:
             print()
             for line in subagent_status.render_expanded(width):
                 print("  " + line if not line.startswith("SUBAGENTS") else line)
+            runs = background_subagents.run_lines(width - 2)
+            if runs:
+                print()
+            for line in runs:
+                print(
+                    f"  {C}{line}{X}" if line.startswith("Background") else f"  {line}"
+                )
             agents = _sr.list_subagents()
             print(f"\n  {C}Registered subagents ({len(agents)}):{X}")
             for a in agents:
@@ -26058,6 +26181,17 @@ def _handle_agents(cmd: str) -> str:
             for line in subagent_status.render_status_lines(_term_cols()):
                 print("  " + line)
             print()
+        elif sub == "log":
+            n = int(rest.strip()) if rest.strip().isdigit() else 1
+            info, tail = background_subagents.log_tail(n)
+            if info is None:
+                print(f"  {W}no background run {n} (type: agents){X}\n")
+            else:
+                print(f"\n  {C}{info['goal'][:100]}{X}")
+                print(f"  {D}{info['log']}{X}")
+                for line in tail:
+                    print(f"  {line}")
+                print()
         elif sub == "list":
             agents = _sr.list_subagents()
             print(f"\n  {C}Registered subagents ({len(agents)}):{X}")
@@ -26085,7 +26219,7 @@ def _handle_agents(cmd: str) -> str:
                 print(f"\n  {C}{_json.dumps(result, indent=2, default=str)}{X}\n")
         else:
             print(
-                f"  {W}usage: agents [live|compact|list|inspect <name>|run <name> <task>]{X}\n"
+                f"  {W}usage: agents [live|compact|log <n>|list|inspect <name>|run <name> <task>]{X}\n"
             )
     except Exception as e:
         print(f"  {W}agents command error: {e}{X}\n")

@@ -588,7 +588,12 @@ def _run_subagent_impl(
         {"role": "user", "content": clean_goal},
     ]
 
+    # The working folder belongs to the whole process. A background sub-agent
+    # (background_subagents) runs beside the main chat, so it only moves when
+    # it must, and only puts back a move of its own: restoring a folder it
+    # never left would undo a `cd` the main chat made meanwhile.
     old_cwd = os.getcwd()
+    moved = os.path.realpath(real_cwd) != os.path.realpath(old_cwd)
     turn_log: list[str] = []
     result_text = None
     ok = True
@@ -596,7 +601,8 @@ def _run_subagent_impl(
     turns = 0
     start = time.monotonic()
     try:
-        os.chdir(real_cwd)
+        if moved:
+            os.chdir(real_cwd)
         while result_text is None and turns < max_turns:
             remaining = timeout_s - (time.monotonic() - start)
             if remaining <= 0:
@@ -659,7 +665,8 @@ def _run_subagent_impl(
         ok = False
         err = f"{type(e).__name__}: {e}"
     finally:
-        os.chdir(old_cwd)
+        if moved:
+            os.chdir(old_cwd)
 
     summary = (result_text or err or "no result").strip()
     route_label = f"local:{local_model}" if use_local else str(provider)
