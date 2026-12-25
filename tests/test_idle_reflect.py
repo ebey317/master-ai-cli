@@ -597,7 +597,9 @@ def test_tui_tick_tidies_first_then_drafts_in_background_in_plain_text(
     def fake_pass(announce=True, force_review=False):
         on_main = threading.current_thread() is threading.main_thread()
         order.append(("reflect", announce, on_main))
-        return ir.PassResult(skills=["weekly-report"], notes=["n-1234abcd"])
+        return ir.reflect_pass(
+            [], lambda m: block("weekly-report") + note("Likes short replies")
+        )
 
     monkeypatch.setattr(master_ai, "_compact_history_in_place", fake_compact)
     monkeypatch.setattr(master_ai, "_idle_reflect_pass", fake_pass)
@@ -607,17 +609,22 @@ def test_tui_tick_tidies_first_then_drafts_in_background_in_plain_text(
     )
     master_ai._idle_care_run([])
 
-    seen = []
-    assert _wait_for(
-        lambda: seen.append(capsys.readouterr().out) or "/skill inbox" in "".join(seen)
-    )
-    out = "".join(seen)
+    # Since 12-24 the pass keeps what it found for when you come back
+    # (Lijah: "show it when i come back"): nothing goes into the empty thread.
+    assert _wait_for(lambda: master_ai._away_file().exists())
+    assert _wait_for(lambda: not master_ai._IDLE_REFLECT_BUSY.locked())
+    out = capsys.readouterr().out
     # Tidy on the main thread first, then draft off it, without the old
     # screen's cursor-moving announce (it garbles the boxed screen).
     assert order == ["compact", ("reflect", False, False)]
-    assert "while you were away:" in out
-    assert "waiting for you: 1 skill, 1 note → /skill inbox" in out
+    assert "/skill inbox" not in out and "while you were away" not in out.lower()
     assert "\x1b[s" not in out and "\x1b[1A" not in out
+    master_ai._show_away_notice()  # your next message
+    card = capsys.readouterr().out
+    assert "While you were away" in card and "weekly-report" in card
+    assert "New for you  1 skill · 1 note" in card and "/skill inbox" in card
+    master_ai._show_away_notice()  # and the one after: shown once
+    assert capsys.readouterr().out == ""
 
 
 def test_tui_tick_leaves_the_pass_for_after_a_due_code_reload(home, monkeypatch):
@@ -889,25 +896,159 @@ def test_skill_inbox_reads_in_plain_words_by_number_and_marks_repeats(home, caps
     assert "no draft number 9" in capsys.readouterr().out
 
 
-# ── 2026-12-24: every idle run says it ran ────────────────────────────────
-def test_the_away_line_says_it_ran_even_when_nothing_was_found(home):
-    line = master_ai._idle_away_line
-    assert line("", ir.PassResult()) == "looked for new skills, nothing new"
-    assert line("tidied the chat (12% smaller)") == "tidied the chat (12% smaller)"
-    assert line("", None, failed=True).startswith("could not look for new skills")
-    ir.reflect_pass(
-        [], lambda m: plain_block("plain-status-updates", "Keeps updates plain.")
-    )
-    got = line(
-        "tidied the chat (3% smaller)",
-        ir.PassResult(
-            added=["plain-status-updates"], skills=["a"], notes=["n-1"], reviews=["r"]
+# ── 2026-12-24: what the quiet passes found, shown when you come back ──
+def test_nothing_held_shows_nothing_and_nothing_new_is_one_line(home):
+    path = home / "away.json"
+    assert ir.away_card(ir.take_away(path)) == []
+    ir.hold_away(path, ir.PassResult(), now=1000.0)
+    ir.hold_away(path, ir.PassResult(), "tidied the chat (12% smaller)", now=4600.0)
+    ir.hold_away(path, None, failed=True, now=8200.0)
+    assert ir.away_card(ir.take_away(path)) == [
+        (
+            "line",
+            "tidied the chat (12% smaller) · looked for new skills 3 times, "
+            "nothing new · 1 pass could not run (see master.log)",
+        )
+    ]
+    assert ir.take_away(path) == []  # shown once
+
+
+def test_the_card_names_new_drafts_in_plain_words_and_marks_life_ones(home):
+    path = home / "away.json"
+    first = ir.reflect_pass(
+        [],
+        lambda m: (
+            plain_block("weekly-report", "Builds your weekly report.", RUNS)
+            + note("Prefers the free reviewer")
         ),
     )
-    assert got == (
-        "tidied the chat (3% smaller) · added 1 skill on its own: Keeps updates plain. · "
-        "waiting for you: 1 skill, 1 note, 1 to look at → /skill inbox"
+    ir.hold_away(path, first, now=time.mktime((2026, 12, 24, 16, 54, 0, 0, 0, -1)))
+    second = ir.reflect_pass(
+        [],
+        lambda m: life_block(
+            "school-dates", "Names the next school date when school comes up.", SCHOOL
+        ),
     )
+    ir.hold_away(path, second, now=time.mktime((2026, 12, 24, 18, 54, 0, 0, 0, -1)))
+    card = ir.away_card(ir.take_away(path))
+    assert card[:2] == [
+        ("title", "While you were away"),
+        ("sub", "2 quiet passes, 4:54 PM to 6:54 PM"),
+    ]
+    assert ("head", "New for you  2 skills · 1 note") in card
+    assert ("item", "weekly-report") in card
+    assert ("note", "Builds your weekly report.") in card
+    assert ("item", "school-dates  (about your life)") in card
+    assert ("sub", "Waiting in all  2 skills · 1 note · 0 to look at") in card
+    assert card[-1] == ("foot", "/skill inbox to choose · /note inbox for notes")
+
+
+def test_a_draft_you_already_handled_is_not_shown_as_new(home):
+    path = home / "away.json"
+    result = ir.reflect_pass([], lambda m: block("deploy-steps") + block("old-one"))
+    ir.hold_away(path, result, now=1000.0)
+    assert ir.drop_draft("old-one")  # you dropped it in another window meanwhile
+    card = ir.away_card(ir.take_away(path))
+    assert ("item", "deploy-steps") in card and ("item", "old-one") not in card
+    assert ("head", "New for you  1 skill") in card
+
+
+def test_a_skill_added_on_its_own_is_shown_with_what_it_does(home):
+    path = home / "away.json"
+    result = ir.reflect_pass(
+        [], lambda m: plain_block("plain-status-updates", "Keeps updates plain.")
+    )
+    ir.hold_away(path, result, now=1000.0)
+    card = ir.away_card(ir.take_away(path))
+    assert ("head", "Added on its own  1 skill") in card
+    assert ("item", "plain-status-updates") in card
+    assert ("note", "Keeps updates plain.") in card
+
+
+def test_held_passes_survive_a_reload_and_long_absences_stay_bounded(home):
+    path = home / "away.json"
+    for i in range(ir.AWAY_MAX_PASSES + 5):
+        ir.hold_away(path, ir.PassResult(), now=float(i))
+    # A fresh process reads the same file; only the newest passes are kept.
+    kept = ir.take_away(path)
+    assert len(kept) == ir.AWAY_MAX_PASSES and kept[0]["at"] == 5.0
+
+
+# ── 2026-12-24: one line when Sensei opens a skill on its own ──
+def _skill(home, name):
+    d = home / ".master_ai_skills" / name
+    d.mkdir(parents=True)
+    (d / "SKILL.md").write_text(f"---\nname: {name}\n---\n# {name}\n")
+    return d / "SKILL.md"
+
+
+def _turn(monkeypatch, home, runs=(), reads=()):
+    monkeypatch.setattr(
+        master_ai, "_MARKDOWN_SKILL_DIRS", (home / ".master_ai_skills",), raising=False
+    )
+    monkeypatch.setattr(
+        master_ai,
+        "_TURN_SUCCESSFUL_TOOLS",
+        [{"kind": "RUN", "target": r} for r in runs],
+        raising=False,
+    )
+    monkeypatch.setattr(master_ai, "_TURN_READ_PATHS", set(reads), raising=False)
+
+
+def test_opening_a_skills_steps_prints_one_line_under_the_reply(
+    home, monkeypatch, capsys
+):
+    _skill(home, "house-of-maat")
+    md = _skill(home, "course-guide")
+    _turn(
+        monkeypatch,
+        home,
+        runs=[
+            "head -80 ~/.master_ai_skills/house-of-maat/SKILL.md",
+            "cat ~/.master_ai_skills/house-of-maat/SKILL.md | wc -l",  # same skill twice
+        ],
+        reads=[str(md)],
+    )
+    master_ai._say_skills_read()
+    out = capsys.readouterr().out
+    assert "📘 read your skills:" in out
+    assert out.count("house-of-maat") == 1 and "course-guide" in out
+
+
+def test_no_line_when_no_skill_was_opened(home, monkeypatch, capsys):
+    _skill(home, "house-of-maat")
+    elsewhere = home / "projects" / "x" / "SKILL.md"
+    elsewhere.parent.mkdir(parents=True)
+    elsewhere.write_text("# not one of your skills\n")
+    _turn(
+        monkeypatch,
+        home,
+        runs=[
+            "ls ~/.master_ai_skills",  # looking at the folder is not opening a skill
+            f"cat {elsewhere}",  # a SKILL.md outside your skill folders
+            "cat ~/.master_ai_skills/gone/SKILL.md",  # no such skill
+            "grep -l x ~/.master_ai_skills/*/SKILL.md",  # a search, not one skill
+        ],
+    )
+    master_ai._say_skills_read()
+    assert capsys.readouterr().out == ""
+
+
+def test_one_skill_reads_in_the_singular(home, monkeypatch, capsys):
+    _skill(home, "house-of-maat")
+    _turn(
+        monkeypatch,
+        home,
+        runs=["sed -n 1,40p ~/.master_ai_skills/house-of-maat/SKILL.md"],
+    )
+    master_ai._say_skills_read()
+    assert "📘 read your skill: house-of-maat" in _plain(capsys.readouterr().out)
+
+
+def _plain(text):
+    import re
+
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
 
 
 class _ActivityApp:
@@ -955,9 +1096,10 @@ def test_drafting_shows_in_the_status_bar_while_it_runs(home, monkeypatch, capsy
     master_ai._idle_care_run([])
     assert _wait_for(lambda: app.calls == ["drafting skills", None])
     assert seen_during == [["drafting skills"]]
-    assert _wait_for(
-        lambda: "looked for new skills, nothing new" in capsys.readouterr().out
-    )
+    assert _wait_for(lambda: master_ai._away_file().exists())
+    assert "while you were away" not in capsys.readouterr().out
+    master_ai._show_away_notice()  # you're back
+    assert "looked for new skills once, nothing new" in capsys.readouterr().out
 
 
 # ── 2026-12-24: the skill builder's request is not a reply ────────────────

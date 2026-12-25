@@ -1203,3 +1203,147 @@ def review_pass(
         save_finding(f)
         saved.append(f.id)
     return saved
+
+
+# ── telling you when you come back (Lijah 12-24: "show it when i come back") ──
+# Each pass keeps what it found in a small file instead of printing it into a
+# thread nobody is looking at. Your next message shows it once, as one card,
+# and the file is emptied. A file, so a reload while you are away loses nothing.
+AWAY_MAX_PASSES = 72  # three days of hourly passes; older ones are dropped
+AWAY_SHOWN_DRAFTS = 3
+
+
+def hold_away(
+    path: Path,
+    result: PassResult | None,
+    tidied: str = "",
+    failed: bool = False,
+    now: float | None = None,
+) -> None:
+    """Keep one pass's findings until you come back."""
+    r = result or PassResult()
+    record = {
+        "at": time.time() if now is None else now,
+        "skills": list(r.skills),
+        "added": list(r.added),
+        "notes": len(r.notes),
+        "reviews": len(r.reviews),
+        "tidied": tidied,
+        "failed": bool(failed),
+    }
+    items = (_read_away(path) + [record])[-AWAY_MAX_PASSES:]
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".away-", suffix=".tmp")
+    try:
+        with open(fd, "w", encoding="utf-8") as fh:
+            json.dump(items, fh)
+        Path(tmp).replace(path)
+    except OSError:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _read_away(path: Path) -> list[dict]:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [d for d in data if isinstance(d, dict)] if isinstance(data, list) else []
+
+
+def take_away(path: Path) -> list[dict]:
+    """Everything held since you left, and forget it: each pass is shown once."""
+    items = _read_away(path)
+    try:
+        Path(path).unlink(missing_ok=True)
+    except OSError:
+        pass
+    return items
+
+
+def _clock(t: float) -> str:
+    return time.strftime("%I:%M %p", time.localtime(t)).lstrip("0")
+
+
+def _count(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def away_card(items: list[dict]) -> list[tuple[str, str]]:
+    """What the passes since you left found, as (style, text) lines for the
+    thread. Style is one of: title, head, item, sub, note, foot, line.
+    Something new: a card. Nothing new: one 'line'. Nothing held: []."""
+    if not items:
+        return []
+    first, last = items[0].get("at", 0), items[-1].get("at", 0)
+    n = len(items)
+    when = (
+        f"1 quiet pass at {_clock(last)}"
+        if n == 1
+        else f"{n} quiet passes, {_clock(first)} to {_clock(last)}"
+    )
+    tidied = next((i["tidied"] for i in reversed(items) if i.get("tidied")), "")
+    failed = sum(1 for i in items if i.get("failed"))
+    waiting = set(d.name for d in list_drafts())
+    drafts: list[str] = []
+    for i in items:
+        for name in i.get("skills") or []:
+            if name in waiting and name not in drafts:
+                drafts.append(name)
+    added = []
+    for i in items:
+        for name in i.get("added") or []:
+            if name not in added:
+                added.append(name)
+    notes = sum(int(i.get("notes") or 0) for i in items)
+    reviews = sum(int(i.get("reviews") or 0) for i in items)
+    if not (drafts or added or notes or reviews):
+        bits = [tidied] if tidied else []
+        bits.append(
+            "looked for new skills once, nothing new"
+            if n == 1
+            else f"looked for new skills {n} times, nothing new"
+        )
+        if failed:
+            bits.append(f"{_count(failed, 'pass')} could not run (see master.log)")
+        return [("line", " · ".join(bits))]
+    card = [("title", "While you were away"), ("sub", when)]
+    if tidied:
+        card.append(("sub", tidied))
+    if failed:
+        card.append(("sub", f"{_count(failed, 'pass')} could not run (see master.log)"))
+    new = [_count(len(drafts), "skill")] if drafts else []
+    if notes:
+        new.append(_count(notes, "note"))
+    if reviews:
+        new.append(f"{reviews} to look at")
+    if new:
+        card.append(("gap", ""))
+        card.append(("head", "New for you  " + " · ".join(new)))
+        for name in drafts[:AWAY_SHOWN_DRAFTS]:
+            info = draft_info(name)
+            life = "  (about your life)" if info["hold"] == LIFE_HOLD else ""
+            card.append(("item", name + life))
+            if info["plain"]:
+                card.append(("note", info["plain"]))
+        if len(drafts) > AWAY_SHOWN_DRAFTS:
+            card.append(("note", f"+ {len(drafts) - AWAY_SHOWN_DRAFTS} more"))
+    if added:
+        known = {d.get("name"): d for d in list_auto_added()}
+        card.append(("gap", ""))
+        card.append(("head", f"Added on its own  {_count(len(added), 'skill')}"))
+        for name in added[:AWAY_SHOWN_DRAFTS]:
+            card.append(("item", name))
+            plain = (known.get(name) or {}).get("plain") or ""
+            if plain:
+                card.append(("note", plain))
+    card.append(("gap", ""))
+    total = [
+        _count(len(waiting), "skill"),
+        _count(len(list_notes()), "note"),
+        f"{len(list_findings())} to look at",
+    ]
+    card.append(("sub", "Waiting in all  " + " · ".join(total)))
+    card.append(("foot", "/skill inbox to choose · /note inbox for notes"))
+    return card

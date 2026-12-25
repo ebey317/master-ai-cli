@@ -161,8 +161,9 @@ def _swap_real_defaults(monkeypatch, mod, scratch_for):
 
 @pytest.fixture(autouse=True)
 def _keep_tests_out_of_lijahs_real_files(monkeypatch, tmp_path):
-    """No test may write the real approval queue, its page, the audit logs
-    or suggestive thinking's files, or send a nudge to Lijah's phone.
+    """No test may write the real approval queue, its page, the audit logs,
+    suggestive thinking's files or Sensei's away notice, or send a nudge to
+    Lijah's phone.
 
     Tests that pointed JSONL_FILE at a scratch file still rewrote the real
     pending_actions.md (render_md runs on every queue/approve/reject) and
@@ -188,6 +189,12 @@ def _keep_tests_out_of_lijahs_real_files(monkeypatch, tmp_path):
         str(real): scratch / real.name
         for real in _REAL_FILES_TESTS_MUST_NOT_WRITE.values()
     }
+    # Sensei's away notice (what the quiet passes found, held until Lijah is
+    # back) sits in the profile folder of whichever profile the test process
+    # started under, so it is swapped by name, not by path.
+    sensei = sys.modules.get("master_ai")
+    if sensei is not None and hasattr(sensei, "_AWAY_FILE"):
+        monkeypatch.setattr(sensei, "_AWAY_FILE", scratch / "away_notice.json")
     for mod in list(sys.modules.values()):
         holds_one = False
         for name, real in _REAL_FILES_TESTS_MUST_NOT_WRITE.items():

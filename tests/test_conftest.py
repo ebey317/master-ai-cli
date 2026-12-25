@@ -58,3 +58,14 @@ def test_a_delivery_in_a_test_never_reaches_telegram(monkeypatch, tmp_path):
     (record,) = sn._load_state()["items"].values()
     assert record["question"] == "quiet nudge"
     assert record["status"] == "send_failed"
+
+
+def test_a_held_pass_never_reaches_the_real_away_notice(tmp_path):
+    import idle_reflect as ir
+    import master_ai
+
+    real = master_ai._pfile("away_notice.json")  # the profile's own file
+    before = real.stat().st_mtime_ns if real.exists() else None
+    ir.hold_away(master_ai._away_file(), ir.PassResult(skills=["x"]))
+    assert master_ai._away_file().is_relative_to(tmp_path)
+    assert (real.stat().st_mtime_ns if real.exists() else None) == before

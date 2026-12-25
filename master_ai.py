@@ -1557,6 +1557,8 @@ def maybe_suggest_next_prompt(history: Any, sink: Any = None) -> None:
             return kept
 
     else:
+        if app is None:  # cannot happen: returned above when both are None
+            return
         token = app.suggestion_token()
 
         def _deliver(text: str) -> bool:
@@ -21263,43 +21265,98 @@ def _tidied_text(before: int, after: int) -> str:
     return "tidied the chat"
 
 
-def _idle_away_line(tidied: str = "", result: Any = None, failed: bool = False) -> str:
-    """The one line an idle run leaves in the chat, every time it runs, even when
-    it found nothing. Everything waiting points to one place, /skill inbox."""
-    bits = [tidied] if tidied else []
-    point = False  # something to look at: end with where it is
-    if failed:
-        bits.append("could not look for new skills this time (see master.log)")
-    elif result is not None:
-        import idle_reflect as ir
-
-        added = list(getattr(result, "added", None) or [])
-        if added:
-            known = {d.get("name"): d for d in ir.list_auto_added()}
-            shown = [(known.get(n) or {}).get("plain") or n for n in added[:2]]
-            word = "skill" if len(added) == 1 else "skills"
-            bits.append(f"added {len(added)} {word} on its own: " + "; ".join(shown))
-        waiting = []
-        n = len(getattr(result, "skills", None) or [])
-        if n:
-            waiting.append(f"{n} skill{'s' if n != 1 else ''}")
-        n = len(getattr(result, "notes", None) or [])
-        if n:
-            waiting.append(f"{n} note{'s' if n != 1 else ''}")
-        n = len(getattr(result, "reviews", None) or [])
-        if n:
-            waiting.append(f"{n} to look at")
-        if waiting:
-            bits.append("waiting for you: " + ", ".join(waiting))
-        if not added and not waiting:
-            bits.append("looked for new skills, nothing new")
-        point = bool(added or waiting)
-    line = " · ".join(bits) or "nothing needed doing"
-    return line + " → /skill inbox" if point else line
-
-
 def _say_idle_line(line: str) -> None:
     print(f"  {_NINJA}🥷 while you were away:{X} {line}")
+
+
+# Where the quiet passes keep what they found until you come back. A name the
+# root conftest swaps for a scratch file in every test.
+_AWAY_FILE = Path(_pfile("away_notice.json"))
+
+
+def _away_file() -> Path:
+    return Path(globals()["_AWAY_FILE"])
+
+
+_ITALIC = "\033[3m"  # readable on a light or dark screen (dim is not)
+
+
+def _show_away_notice() -> None:
+    """Your first message after the quiet passes ran: what they found, once
+    (Lijah 12-24: "show it when i come back"). A card when something is new,
+    one line when nothing was, nothing at all when no pass ran."""
+    import idle_reflect as ir
+
+    try:
+        lines = ir.away_card(ir.take_away(_away_file()))
+    except Exception as exc:
+        log(f"AWAY_NOTICE_ERROR: {exc}")
+        return
+    if not lines:
+        return
+    if len(lines) == 1 and lines[0][0] == "line":
+        _say_idle_line(lines[0][1])
+        return
+    bar = f"{_NINJA}│{X}"
+    shape = {
+        "title": lambda t: f"  {_NINJA}╭─ 🥷 {W}{t}{X}",
+        "sub": lambda t: f"  {bar}  {_ITALIC}{t}{X}",
+        "gap": lambda t: f"  {bar}",
+        "head": lambda t: f"  {bar}  {_NINJA}◆{X} {W}{t}{X}",
+        "item": lambda t: f"  {bar}      {t}",
+        "note": lambda t: f"  {bar}        {_ITALIC}{t}{X}",
+        "foot": lambda t: f"  {_NINJA}╰─{X} {t}",
+    }
+    print("\n" + "\n".join(shape.get(k, shape["sub"])(t) for k, t in lines) + "\n")
+
+
+_SKILL_FILE_RE = re.compile(
+    r"""(?:^|[\s'"=<(])((?:~|/)[^\s'";|&<>()]*/SKILL\.md)(?![\w.])"""
+)
+
+
+def _skills_read_this_turn() -> list[str]:
+    """Your skills whose instructions Sensei opened this turn on its own: a RUN
+    command or a READ of a SKILL.md inside one of the skill folders."""
+    found = [str(p) for p in globals().get("_TURN_READ_PATHS") or ()]
+    for tool in globals().get("_TURN_SUCCESSFUL_TOOLS") or []:
+        if str(tool.get("kind", "")).upper() == "RUN":
+            found += _SKILL_FILE_RE.findall(str(tool.get("target", "")))
+    roots = set()
+    for base in _MARKDOWN_SKILL_DIRS:
+        try:
+            roots.add(Path(base).resolve())
+        except OSError:
+            continue
+    names: list[str] = []
+    for raw in found:
+        path = Path.home() / raw[2:] if raw.startswith("~/") else Path(raw)
+        try:
+            path = path.resolve()
+        except OSError:
+            continue
+        if (
+            path.name == "SKILL.md"
+            and path.parent.parent in roots
+            and path.is_file()
+            and path.parent.name not in names
+        ):
+            names.append(path.parent.name)
+    return names
+
+
+def _say_skills_read() -> None:
+    """One line under the reply when Sensei opened a skill on its own (Lijah
+    12-24: "yes the one line"). It says read, not used: opening the steps is
+    what can be seen, and following them is not."""
+    try:
+        names = _skills_read_this_turn()
+    except Exception as exc:
+        log(f"SKILLS_READ_ERROR: {exc}")
+        return
+    if names:
+        word = "skill" if len(names) == 1 else "skills"
+        print(f"  {_NINJA}📘 read your {word}:{X} {', '.join(names)}")
 
 
 def _start_idle_reflect(tidied: str = "") -> bool:
@@ -21320,8 +21377,12 @@ def _start_idle_reflect(tidied: str = "") -> bool:
             log(f"IDLE_REFLECT_ERROR: {exc}")
         finally:
             _idle_activity(None)
+            # Kept for when you come back, not printed into an empty room
+            # (Lijah 12-24: "show it when i come back").
             try:
-                _say_idle_line(_idle_away_line(tidied, result, failed))
+                import idle_reflect as ir
+
+                ir.hold_away(_away_file(), result, tidied, failed)
             except Exception as exc:
                 log(f"IDLE_REFLECT_ERROR: {exc}")
             _IDLE_REFLECT_BUSY.release()
@@ -22423,6 +22484,7 @@ def main() -> None:
             continue
 
         _aoe_status("running")  # real command in hand -- turn starts now
+        _show_away_notice()  # you're back: what the quiet passes found, once
 
         if os.environ.get("MASTER_AI_RELOAD", "").lower() == "eager":
             _reload_if_code_changed(history, cmd)  # never returns if it reloads
@@ -24455,6 +24517,7 @@ def main() -> None:
             reply = handle(
                 user_text, history, image_path=image_path, context_policy=context_policy
             )
+            _say_skills_read()
             reply = sanitize(reply) if reply else reply
             cache_store(user_text, reply)
             if TTS_ENABLED:
