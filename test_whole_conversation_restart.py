@@ -104,3 +104,18 @@ def test_a_subagent_result_already_in_the_conversation_is_not_added_twice():
     fresh: list = []
     assert runtime_state.restore_subagents([("sa-1", result)], fresh) == 1
     assert result in fresh[0]["content"]
+
+
+def test_an_agent_window_that_already_has_its_conversation_gets_no_second_copy(
+    window, tmp_path
+):
+    # agent_pane.restore() puts an agent window's conversation back from its
+    # history.json before the restart code runs (12-24: Tahuti's window went
+    # 40 -> 80 -> 120 messages, the same 40 again on every restart).
+    chat = tmp_path / "1798164785.chat"
+    master_ai.SESSION_TS = "1798164785"
+    master_ai.save_session(list(CONVERSATION), silent=True)
+    history = [dict(m) for m in CONVERSATION]  # what agent_pane.restore() gave
+
+    assert master_ai._restore_whole_conversation(chat, history)
+    assert history == CONVERSATION

@@ -21207,6 +21207,13 @@ def _restore_whole_conversation(chat_path: Path, history: list) -> str:
     messages = restart_resume.chat_messages(text)
     if not messages:
         return ""
+    # An agent window (MASTER_AI_AGENT_DIR) already put its conversation back
+    # from history.json (agent_pane.restore) before this runs. Adding the
+    # chat too stacked one more copy on every restart (Tahuti's window went
+    # 40 -> 80 -> 120 messages on 12-24), so the conversation is back as is.
+    if any(m.get("role") in ("user", "assistant") for m in history):
+        log(f"RESUME_WHOLE: conversation already back, {chat_path.name} not added")
+        return text
     history.extend(messages)
     log(f"RESUME_WHOLE: {len(messages)} message(s) back from {chat_path.name}")
     print(
