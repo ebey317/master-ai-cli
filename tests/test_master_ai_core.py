@@ -1421,7 +1421,7 @@ class TestReloadSummarizeTimeoutBound(unittest.TestCase):
         self.assertFalse(
             master_ai._RELOAD_CARRY_FILE.exists(), "stale carry note must be deleted"
         )
-        self.assertTrue(master_ai.RESUME_FLAG.exists())
+        self.assertTrue(master_ai._own_resume_flag().exists())
 
     def test_reload_save_failure_still_restarts(self):
         """A save explosion on the reload path must not skip the execvp —

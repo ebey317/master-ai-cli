@@ -20766,7 +20766,7 @@ def handle_save_refresh(history: Any) -> None:
     except Exception as e:
         log(f"SAVE_REFRESH_SAVE_ERROR: {e}")
     try:
-        _atomic_write_text(RESUME_FLAG, _resume_source())
+        _write_resume_flag()
     except Exception as e:
         log(f"SAVE_REFRESH_FLAG_WRITE_ERROR: {e}")
     try:
@@ -21134,6 +21134,45 @@ def _resume_source() -> str:
     return _RESUMED_FROM
 
 
+def _own_resume_flag(pid: int | None = None) -> Path:
+    """This window's own resume note, keyed by process id.
+
+    2026-12-24: two Senseis on one profile shared one RESUME_FLAG. Both reload
+    when the code changes; the one with nothing saved pointed the note at a
+    chat file that was never written, and Lijah's window came back with an
+    empty thread (RESUME_RECAP_ERROR: missing <ts>.chat, a few seconds off
+    his real one). A code reload restarts with os.execvp, which keeps the
+    process id, so a note keyed by pid is read back by the same window only.
+    """
+    return RESUME_FLAG.with_name(f"{RESUME_FLAG.name}.{pid or os.getpid()}")
+
+
+def _write_resume_flag(pid: int | None = None) -> None:
+    """Point this window's next start at the chat it should reopen."""
+    _atomic_write_text(_own_resume_flag(pid), _resume_source())
+
+
+def _resume_flag_pending(pid: int | None = None) -> bool:
+    return _own_resume_flag(pid).exists() or RESUME_FLAG.exists()
+
+
+def _take_resume_flag(pid: int | None = None) -> str:
+    """Read and remove this window's resume note. Falls back to the shared
+    RESUME_FLAG, which builds before 2026-12-24 wrote, so the first reload
+    onto this code still picks its thread back up."""
+    for flag in (_own_resume_flag(pid), RESUME_FLAG):
+        if flag.exists():
+            text = flag.read_text().strip()
+            flag.unlink(missing_ok=True)
+            return text
+    return ""
+
+
+def _clear_resume_flags(pid: int | None = None) -> None:
+    _own_resume_flag(pid).unlink(missing_ok=True)
+    RESUME_FLAG.unlink(missing_ok=True)
+
+
 def _reload_if_code_changed(history: Any, pending_cmd: Any) -> None:
     """If master_ai.py's own file has changed on disk since this process
     started, transparently save+restart (execvp) instead of continuing to
@@ -21164,7 +21203,7 @@ def _reload_if_code_changed(history: Any, pending_cmd: Any) -> None:
     )
     try:
         save_session(list(history), silent=True, summarize_timeout=15.0)
-        _atomic_write_text(RESUME_FLAG, _resume_source())
+        _write_resume_flag()
     except Exception as e:
         log(f"AUTO_RELOAD_SAVE_ERROR: {e}")
     try:
@@ -22145,7 +22184,7 @@ def main() -> None:
 
     # A brand-new chat with no prior content has no label. If a stale label is
     # left over, clear it so the bottom rule only shows the chat ID.
-    if not RESUME_FLAG.exists():
+    if not _resume_flag_pending():
         save_thread_label("")
 
     # ── 2026-09-15: auto-resume-with-full-thread retired at the user's ──
@@ -22176,10 +22215,9 @@ def main() -> None:
     resumed_chat_text = ""
     resumed_summary = ""
     try:
-        if RESUME_FLAG.exists():
-            flag_path = RESUME_FLAG.read_text().strip()
-            RESUME_FLAG.unlink()
-            if flag_path and Path(flag_path).exists():
+        flag_path = _take_resume_flag()
+        if flag_path:
+            if Path(flag_path).exists():
                 globals()["_RESUMED_FROM"] = flag_path
             if flag_path:
                 try:
@@ -22397,13 +22435,13 @@ def main() -> None:
         # Always clear any stale resume flag so a closed session doesn't
         # auto-load back into the next window.
         try:
-            RESUME_FLAG.unlink(missing_ok=True)
+            _clear_resume_flags()
         except Exception:
             pass
         sys.exit(0)
 
     atexit.register(lambda: _bounded_save_session(GLOBAL_HISTORY))
-    atexit.register(lambda: RESUME_FLAG.unlink(missing_ok=True))
+    atexit.register(_clear_resume_flags)
     _start_stall_watchdog()
     # signal.signal() only works in the MAIN thread. In TUI mode main() runs
     # in a worker thread, so installing handlers here would raise ValueError
@@ -26171,9 +26209,7 @@ def _handle_new(history: list) -> str:
     """
     _RESTART_STARTED.set()
     try:
-        RESUME_FLAG.unlink()
-    except FileNotFoundError:
-        pass
+        _clear_resume_flags()
     except Exception as e:
         log(f"REFRESH_RESUME_CLEAR_ERROR: {e}")
     try:
