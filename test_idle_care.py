@@ -56,3 +56,17 @@ def test_a_command_arriving_during_the_check_cancels_the_tick():
     care.at_prompt(True)
     now[0] = 2000.0
     assert care.check() is False and sent == []
+
+
+def test_the_idle_tidy_keeps_its_own_setting_when_live_compaction_moves(monkeypatch):
+    # Lijah, 2026-12-24: live compaction at 85%, the tidy while away stays at
+    # 35%. They used to share MASTER_AI_COMPACT_AT, so one moved the other.
+    monkeypatch.delenv("MASTER_AI_IDLE_COMPACT_AT", raising=False)
+    monkeypatch.setenv("MASTER_AI_COMPACT_AT", "0.85")
+    settings = Settings.from_env()
+    assert settings.compact_at == 0.35
+    # A chat at 40% of the window, idle 15 minutes, is still tidied.
+    assert plan(900, 400_000, 1_000_000, False, settings) == ["compact"]
+
+    monkeypatch.setenv("MASTER_AI_IDLE_COMPACT_AT", "0.5")
+    assert plan(900, 400_000, 1_000_000, False, Settings.from_env()) == []

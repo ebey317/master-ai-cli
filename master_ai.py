@@ -12770,8 +12770,8 @@ def _compaction_due(
     """True when context reached the compaction point, not the fill point.
 
     Prefers native token counts; falls back to the char estimate scaled to the
-    same ratio. 80% on the CTX meter now means compaction, leaving the rest
-    of the window free for writing the summary into.
+    same ratio. COMPACT_AT_RATIO (85%) on the CTX meter means compaction,
+    leaving the rest of the window free for writing the summary into.
     """
     if real_tokens is not None and window_tokens:
         limit = _compaction_limit_tokens(window_tokens)
@@ -19921,13 +19921,22 @@ def draw_status_bar(history: Any | None = None) -> Any:
             # active_model()'s docstring for why this matters.
             _real_tok = _real_ctx_tokens_for_active_model()
             if _real_tok is not None and _wm_tok:
-                # Percent of the REAL window, so 80% on the meter is exactly
-                # the compaction point — not 80% of the old 95% fill budget.
+                # Percent of the REAL window, so COMPACT_AT_RATIO (85%) on the
+                # meter is exactly the compaction point.
                 ctx_pct = round(100 * _real_tok / _wm_tok)
             else:
+                # 2026-12-24: this used to divide by the compaction point, so
+                # the estimate read 1/COMPACT_AT_RATIO times higher than the
+                # real-token branch above for the same chat. Scaled so both
+                # mean the share of the window, and the meter reads exactly
+                # COMPACT_AT_RATIO when _compaction_due() fires.
                 total_chars = sum(len(m.get("content", "") or "") for m in history)
-                _denom = _compaction_limit_chars(_wm) if _wm_tok else _wm
-                ctx_pct = round(100 * total_chars / _denom) if _denom else 0
+                _limit = _compaction_limit_chars(_wm)
+                ctx_pct = (
+                    round(100 * COMPACT_AT_RATIO * total_chars / _limit)
+                    if _limit
+                    else 0
+                )
         except Exception:
             ctx_pct = 0
 

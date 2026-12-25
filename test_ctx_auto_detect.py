@@ -131,23 +131,22 @@ def test_failure_log_does_not_echo_key_or_exception_body(provider_env, monkeypat
     assert SECRET not in "\n".join(provider_env["logs"])
 
 
-def test_compaction_triggers_at_80_percent_not_95(monkeypatch):
-    assert pytest.approx(0.80) == master_ai.COMPACT_AT_RATIO
+def test_compaction_triggers_at_85_percent_not_95(monkeypatch):
+    # Lijah, 2026-12-24: compact at 85% of the model's real window.
+    assert pytest.approx(0.85) == master_ai.COMPACT_AT_RATIO
     assert pytest.approx(0.95) == master_ai.CONTEXT_FILL_RATIO
-    assert master_ai._compaction_limit_tokens(100_000) == 80_000
-    assert not master_ai._compaction_due(79_999, 100_000)
-    assert master_ai._compaction_due(80_000, 100_000)
-    # 85% of the real window is past the old 95% watermark-free path but is
-    # now firmly in compaction territory.
+    assert master_ai._compaction_limit_tokens(100_000) == 85_000
+    assert not master_ai._compaction_due(80_000, 100_000)
+    assert not master_ai._compaction_due(84_999, 100_000)
     assert master_ai._compaction_due(85_000, 100_000)
 
     # Char fallback scales the same way (watermark chars are built at 0.95).
-    assert master_ai._compaction_limit_chars(380_000) == 320_000
+    assert master_ai._compaction_limit_chars(380_000) == 340_000
     assert not master_ai._compaction_due(
-        None, 100_000, chars_used=319_999, watermark_chars=380_000
+        None, 100_000, chars_used=339_999, watermark_chars=380_000
     )
     assert master_ai._compaction_due(
-        None, 100_000, chars_used=320_000, watermark_chars=380_000
+        None, 100_000, chars_used=340_000, watermark_chars=380_000
     )
 
     # One named constant, overridable in the field.
@@ -196,3 +195,53 @@ def test_meter_text_renders_ten_cell_bar_of_real_window(monkeypatch, tmp_path):
     monkeypatch.setattr(master_ai, "_real_ctx_tokens_for_active_model", lambda: 80_000)
     master_ai.draw_status_bar([{"content": "x"}])
     assert ctx_text() == "[████████░░] 80%"
+
+
+def test_estimated_meter_is_share_of_the_window_and_reads_85_at_compaction(
+    monkeypatch, tmp_path
+):
+    """Without a real token count the meter estimates from characters. It must
+    mean what the real-token meter means: share of the model's window. Before
+    2026-12-24 it divided by the compaction point instead, so a chat filling
+    half the window read 59%, not 50%."""
+
+    class _App:
+        def __init__(self):
+            self.parts = None
+
+        def set_status(self, parts):
+            self.parts = parts
+
+    app = _App()
+    monkeypatch.setattr(master_ai, "_SENSEI_APP", app, raising=False)
+    monkeypatch.setattr(master_ai, "MEMORY_FILE", tmp_path / "MEMORY.md", raising=False)
+    monkeypatch.setattr(master_ai, "active_task_count", lambda: 0)
+    monkeypatch.setattr(master_ai, "PINNED_MODEL", "fake-model", raising=False)
+    monkeypatch.setattr(master_ai, "_reasoning_level", lambda: "auto")
+    monkeypatch.setattr(master_ai, "ACTIVE_PROJECT", "", raising=False)
+    monkeypatch.setattr(master_ai, "ACTIVE_TASK", "", raising=False)
+    # A 100k-token window, its chars built the way _context_watermark builds
+    # them: 100_000 tokens x 0.95 fill x 3.6 chars per token = 342_000.
+    monkeypatch.setattr(
+        master_ai, "_context_watermark", lambda: (342_000, 100_000, "fake")
+    )
+    monkeypatch.setattr(master_ai, "_real_ctx_tokens_for_active_model", lambda: None)
+
+    def ctx_text():
+        return next(
+            "".join(text for _tag, text in field)
+            for field in app.parts
+            if any(tag == "ctx" for tag, _text in field)
+        )
+
+    # Half the window: 50_000 tokens x 3.6 chars = 180_000 chars.
+    master_ai.draw_status_bar([{"content": "x" * 180_000}])
+    assert ctx_text().endswith(" 50%")
+
+    # Where compaction fires, the meter reads 85%.
+    at_compaction = master_ai._compaction_limit_chars(342_000)
+    assert master_ai._compaction_due(
+        None, 100_000, chars_used=at_compaction, watermark_chars=342_000
+    )
+    master_ai.draw_status_bar([{"content": "x" * at_compaction}])
+    assert ctx_text().endswith(" 85%")

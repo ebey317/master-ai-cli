@@ -342,7 +342,7 @@ def orchestrate(history: Any, user_text: Any, image_path: Any | None = None) -> 
 
     # 1. Context pressure — compact before the window is full
     total_chars = sum(len(m.get("content", "") or "") for m in history)
-    # 2026-12-16: compaction starts at COMPACT_AT_RATIO (80% by default) of
+    # 2026-12-16: compaction starts at COMPACT_AT_RATIO (85% by default since 2026-12-24) of
     # the ACTIVE model's real window, leaving room to write the summary.
     # MASTER_AI_COMPACT_AT is the one override, owned by sensei_tables.py.
     _wm, _wm_tokens, _wm_src = _context_watermark()

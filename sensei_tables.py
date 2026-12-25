@@ -424,11 +424,14 @@ CONTEXT_FILL_RATIO = 0.95  # char-watermark estimate; keep separate from compact
 
 # Compaction point as a fraction of the model's REAL window. Elijah, 2026-12-16:
 # the old 95% budget left no room to write the summary itself, so compaction
-# fired too late to help. One named constant, overridable in the field.
+# fired too late to help. Lijah, 2026-12-24: compact at 85%. One named
+# constant, overridable in the field with MASTER_AI_COMPACT_AT. The idle tidy
+# (idle_care.py) has its own setting, MASTER_AI_IDLE_COMPACT_AT, so moving one
+# never moves the other.
 try:
-    COMPACT_AT_RATIO = float(os.environ.get("MASTER_AI_COMPACT_AT", "0.80"))
+    COMPACT_AT_RATIO = float(os.environ.get("MASTER_AI_COMPACT_AT", "0.85"))
 except (TypeError, ValueError):
-    COMPACT_AT_RATIO = 0.80
+    COMPACT_AT_RATIO = 0.85
 COMPACT_AT_RATIO = min(max(COMPACT_AT_RATIO, 0.05), CONTEXT_FILL_RATIO)
 
 CONTEXT_WATERMARK_FLOOR = 60000  # never below the pre-fix local guard

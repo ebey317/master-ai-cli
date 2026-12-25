@@ -42,7 +42,9 @@ class Settings:
         return cls(
             compact_after_s=_env_float("MASTER_AI_IDLE_COMPACT_MIN", 6) * 60,
             reload_after_s=_env_float("MASTER_AI_IDLE_RELOAD_MIN", 3) * 60,
-            compact_at=_env_float("MASTER_AI_COMPACT_AT", 0.35),
+            # Its own setting: MASTER_AI_COMPACT_AT is the live compaction
+            # point (85%, sensei_tables.py); sharing it moved both at once.
+            compact_at=_env_float("MASTER_AI_IDLE_COMPACT_AT", 0.35),
         )
 
 
