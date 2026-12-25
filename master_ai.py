@@ -21120,6 +21120,7 @@ def _strip_skill_frontmatter(text: str) -> Any:
 
 
 _RESUMED_FROM = ""  # the saved chat this process picked back up from
+_SESSION_TS_CLAIMED: Any = None  # SESSION_TS once session_store claimed it
 
 
 def _resume_source() -> str:
@@ -21129,9 +21130,16 @@ def _resume_source() -> str:
     that restarts twice with nothing said in between used to point at a file
     that was never written and lose its place (RESUME_RECAP_ERROR)."""
     own = CHATS_DIR / f"{SESSION_TS}.chat"
-    if own.exists() or not _RESUMED_FROM or not Path(_RESUMED_FROM).exists():
+    # 2026-12-24: a chat with this window's name is only its own once this
+    # window saved it (session_store claims the name on the first save).
+    # Two windows that started in the same second share the name until then,
+    # and pointing at the other window's chat reopened its thread here.
+    mine = _SESSION_TS_CLAIMED == SESSION_TS or not str(SESSION_TS).isdigit()
+    if own.exists() and mine:
         return str(own)
-    return _RESUMED_FROM
+    if _RESUMED_FROM and Path(_RESUMED_FROM).exists():
+        return _RESUMED_FROM
+    return "" if own.exists() else str(own)
 
 
 def _own_resume_flag(pid: int | None = None) -> Path:
@@ -21173,7 +21181,9 @@ def _take_resume_flag(pid: int | None = None) -> tuple[str, bool]:
     wrote, so the first reload onto this code still picks its thread up."""
     for flag in (_own_resume_flag(pid), RESUME_FLAG):
         if flag.exists():
-            lines = flag.read_text().strip().splitlines() or [""]
+            # No .strip() first: an empty first line means "no chat to
+            # reopen", and stripping it would turn the second line into one.
+            lines = flag.read_text().splitlines() or [""]
             flag.unlink(missing_ok=True)
             how = lines[1].strip() if len(lines) > 1 else _RESUME_WHOLE
             return lines[0].strip(), how != _RESUME_SUMMARY

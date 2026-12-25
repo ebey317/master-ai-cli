@@ -181,10 +181,14 @@ def test_a_restart_with_nothing_new_keeps_its_place(tmp_path, monkeypatch):
     monkeypatch.setattr(master_ai, "CHATS_DIR", chats)
     monkeypatch.setattr(master_ai, "SESSION_TS", "1798146032")
     monkeypatch.setattr(master_ai, "_RESUMED_FROM", str(earlier), raising=False)
+    monkeypatch.setattr(master_ai, "_SESSION_TS_CLAIMED", None, raising=False)
     assert master_ai._resume_source() == str(earlier)
 
     # Once this session has said something and been saved, it is the place.
-    own = chats / "1798146032.chat"
+    # (save_session claims the name first; see tests/test_session_store.py.)
+    import session_store
+
+    own = chats / f"{session_store._own_session_ts(master_ai)}.chat"
     own.write_text(ONE_EXCHANGE)
     assert master_ai._resume_source() == str(own)
 

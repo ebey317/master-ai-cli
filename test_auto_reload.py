@@ -24,6 +24,7 @@ class AutoReloadTests(unittest.TestCase):
         self._orig_carry_file = master_ai._RELOAD_CARRY_FILE
         self._orig_chats_dir = master_ai.CHATS_DIR
         self._orig_session_ts = master_ai.SESSION_TS
+        self._orig_claimed = master_ai._SESSION_TS_CLAIMED
         self._orig_startup_mtime = master_ai._STARTUP_CODE_MTIME
         self._orig_execvp = os.execvp
         self._orig_save_session = master_ai.save_session
@@ -52,6 +53,7 @@ class AutoReloadTests(unittest.TestCase):
         master_ai._RELOAD_CARRY_FILE = self._orig_carry_file
         master_ai.CHATS_DIR = self._orig_chats_dir
         master_ai.SESSION_TS = self._orig_session_ts
+        master_ai._SESSION_TS_CLAIMED = self._orig_claimed
         master_ai._STARTUP_CODE_MTIME = self._orig_startup_mtime
         os.execvp = self._orig_execvp
         master_ai.save_session = self._orig_save_session
@@ -110,6 +112,7 @@ class AutoReloadTests(unittest.TestCase):
 
         with mock.patch("os.getpid", return_value=111):
             master_ai.SESSION_TS = "1000"
+            master_ai._SESSION_TS_CLAIMED = "1000"  # its save claimed the name
             master_ai._reload_if_code_changed([{"role": "user", "content": "x"}], None)
         with mock.patch("os.getpid", return_value=222):
             master_ai.SESSION_TS = "1001"  # said nothing, so no 1001.chat

@@ -46,6 +46,72 @@ __all__ = [
 ]
 
 
+# 2026-12-24: a chat file is named after the second its window started. Two
+# windows on one profile restart together whenever the code changes, and at
+# 9:13:03 PM two started in the same second: both saved to 1798164783.chat
+# and took turns overwriting each other's conversation until 11:03 PM, so a
+# restart could reopen the other window's thread. The first save now claims
+# the name; a window that finds it taken moves to the next free second.
+_CLAIMS_DIRNAME = ".claims"
+_CLAIM_KEEP_S = 3 * 24 * 3600
+
+
+def claim_session_ts(chats_dir: Any, ts: int, pid: int) -> int:
+    """The first second at or after `ts` that no other window has claimed and
+    no saved chat already uses. Claims it for `pid` and returns it. When the
+    claims folder can't be written, returns `ts` (the old behaviour)."""
+    chats = Path(chats_dir)
+    claims = chats / _CLAIMS_DIRNAME
+    try:
+        claims.mkdir(parents=True, exist_ok=True)
+        cutoff = time.time() - _CLAIM_KEEP_S
+        for old in claims.iterdir():
+            try:
+                if old.stat().st_mtime < cutoff:
+                    old.unlink()
+            except OSError:
+                pass
+    except OSError:
+        return ts
+    for _ in range(600):
+        if not (chats / f"{ts}.chat").exists():
+            try:
+                fd = os.open(
+                    claims / str(ts), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600
+                )
+            except FileExistsError:
+                pass
+            except OSError:
+                return ts
+            else:
+                with os.fdopen(fd, "w") as fh:
+                    fh.write(str(pid))
+                return ts
+        ts += 1
+    return ts
+
+
+def _own_session_ts(master_ai: Any) -> Any:
+    """This window's SESSION_TS, claimed on first use (see claim_session_ts).
+    Names that aren't a number (tests use "unittest-s1") are kept as they are."""
+    ts = master_ai.SESSION_TS
+    if master_ai.__dict__.get("_SESSION_TS_CLAIMED") == ts:
+        return ts
+    try:
+        start = int(ts)
+    except (TypeError, ValueError):
+        return ts
+    claimed = claim_session_ts(master_ai.CHATS_DIR, start, os.getpid())
+    if claimed != start:
+        master_ai.log(
+            f"SESSION_TS_TAKEN: {start}.chat is another window's; "
+            f"this window saves as {claimed}.chat"
+        )
+    master_ai.SESSION_TS = claimed
+    master_ai._SESSION_TS_CLAIMED = claimed
+    return claimed
+
+
 def _atomic_write_text(path: Any, text: str) -> None:
     """Write *text* to *path* atomically via a sibling temp file.
 
@@ -100,7 +166,9 @@ def save_session(
             safe_msgs.append(safe)
         msgs = safe_msgs
         master_ai.CHATS_DIR.mkdir(exist_ok=True)
-        ts = master_ai.SESSION_TS  # always same file — overwrites, never duplicates
+        # Always the same file — overwrites, never duplicates — and never
+        # another window's (claimed on the first save).
+        ts = _own_session_ts(master_ai)
         date_str = master_ai._fmt_ampm()
         master_ai.CHARS_SINCE_SAVE = 0
 
