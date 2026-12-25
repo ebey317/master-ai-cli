@@ -47,6 +47,9 @@ def window(tmp_path, monkeypatch):
     monkeypatch.setattr(
         master_ai, "summarize_session", lambda h: ("Biodiesel", "• the summary")
     )
+    # The test home links ~/scripts to the real one: keep test lines out of
+    # Sensei's real master.log (they read like a live restart).
+    monkeypatch.setattr(master_ai, "log", lambda *a, **k: None)
     monkeypatch.setattr(master_ai, "_clear_tmux_scrollback", lambda *a, **k: None)
     monkeypatch.setattr(master_ai, "play_anim", lambda *a, **k: None)
     monkeypatch.setattr(master_ai.time, "sleep", lambda s: None)
