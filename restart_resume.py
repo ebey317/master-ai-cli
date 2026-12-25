@@ -1,7 +1,8 @@
 """After a restart: was the last answer cut off, or was it finished?
 
-A restart (a code reload, or save + refresh at the 35% compact) brings the
-conversation back from the saved .chat file. Two rules from Lijah decide
+A restart brings the conversation back from the saved .chat file: the whole
+conversation after a code reload (2026-12-24), its summary after save +
+refresh. Two rules from Lijah decide
 what happens next:
 
 - 2026-09-25: an answer the restart cut off gets finished without him
@@ -26,10 +27,20 @@ _HEADER = re.compile(
     r"^\[\d{4}-\d{2}-\d{2} \d{1,2}:\d{2}(?::\d{2})? [AP]M\] (You|AI): ?(.*)$"
 )
 _ROLES = {"You": "user", "AI": "assistant"}
+# save_session() writes a tool or subagent result as its own block:
+# "[2026-12-24 09:09 PM] ── SUBAGENT ──" and the result on the lines below.
+# It was a user-role message and comes back as one.
+_BLOCK = re.compile(
+    r"^\[\d{4}-\d{2}-\d{2} \d{1,2}:\d{2}(?::\d{2})? [AP]M\] ── [A-Z]+ ──$"
+)
 
 
 def chat_messages(text: str) -> list[dict]:
-    """The saved .chat transcript as user/assistant messages, oldest first."""
+    """The saved .chat transcript as user/assistant messages, oldest first.
+
+    2026-12-24: a code reload now puts these back as the conversation itself,
+    so a tool or subagent result block is its own user message again, not
+    text glued onto the reply before it."""
     messages: list[dict] = []
     for line in (text or "").splitlines():
         header = _HEADER.match(line)
@@ -37,6 +48,8 @@ def chat_messages(text: str) -> list[dict]:
             messages.append(
                 {"role": _ROLES[header.group(1)], "content": header.group(2)}
             )
+        elif _BLOCK.match(line):
+            messages.append({"role": "user", "content": ""})
         elif messages:
             messages[-1]["content"] += "\n" + line
     for message in messages:

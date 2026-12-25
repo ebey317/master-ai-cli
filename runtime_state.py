@@ -331,6 +331,10 @@ def restore_subagents(recent: Any, history: list) -> int:
     if not isinstance(recent, list) or not isinstance(history, list):
         return 0
     restored = 0
+    # 2026-12-24: a code reload now brings the whole conversation back, and a
+    # subagent result is already in it. Adding it again stacked one more copy
+    # on every restart. Both sides were redacted the same way on save.
+    already = [m.get("content") or "" for m in history if isinstance(m, dict)]
     for item in recent:
         if not (
             isinstance(item, (list, tuple))
@@ -340,6 +344,8 @@ def restore_subagents(recent: Any, history: list) -> int:
         ):
             continue
         content = item[1]
+        if any(content.strip() in seen for seen in already):
+            continue
         history.append(
             {
                 "role": "user",

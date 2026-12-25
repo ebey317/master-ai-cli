@@ -95,7 +95,7 @@ class AutoReloadTests(unittest.TestCase):
         master_ai._STARTUP_CODE_MTIME = 1.0
         master_ai._reload_if_code_changed([], "go")
         expected = str(master_ai.CHATS_DIR / f"{master_ai.SESSION_TS}.chat")
-        self.assertEqual(master_ai._own_resume_flag().read_text(), expected)
+        self.assertEqual(master_ai._take_resume_flag(), (expected, True))
 
     def test_two_windows_on_one_profile_each_reopen_their_own_thread(self):
         """2026-12-24: a second Sensei on the same profile reloaded a second
@@ -118,12 +118,13 @@ class AutoReloadTests(unittest.TestCase):
         self.assertEqual(len(self.execvp_calls), 2)
         # After the restart, Lijah's window (same pid) reopens his thread...
         with mock.patch("os.getpid", return_value=111):
-            self.assertEqual(master_ai._take_resume_flag(), str(lijah_chat))
-            self.assertEqual(master_ai._take_resume_flag(), "")  # used once
+            self.assertEqual(master_ai._take_resume_flag(), (str(lijah_chat), True))
+            self.assertEqual(master_ai._take_resume_flag(), ("", False))  # used once
         # ...and the other window gets only its own (empty) one.
         with mock.patch("os.getpid", return_value=222):
             self.assertEqual(
-                master_ai._take_resume_flag(), str(self._tmpdir / "1001.chat")
+                master_ai._take_resume_flag(),
+                (str(self._tmpdir / "1001.chat"), True),
             )
 
     def test_carried_command_is_restored_as_pending_user_note(self):

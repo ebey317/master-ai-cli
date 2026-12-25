@@ -198,3 +198,35 @@ def test_a_fresh_window_points_at_its_own_chat(tmp_path, monkeypatch):
         master_ai, "_RESUMED_FROM", str(tmp_path / "gone.chat"), raising=False
     )
     assert master_ai._resume_source() == str(tmp_path / "1798146100.chat")
+
+
+# The shape save_session() writes when a subagent result lands after a reply:
+# a blank line, a "── SUBAGENT ──" header, then the result itself.
+REPLY_THEN_SUBAGENT_RESULT = """\
+[2026-12-24 09:09 PM] You: so how do i winterize it at home
+[2026-12-24 09:09 PM] AI: Winterization is the physical fix.
+Store it above freezing.
+
+[2026-12-24 09:09 PM] ── SUBAGENT ──
+[SUBAGENT RESULT] goal='Research cold-flow improvers'
+Cloud point drops 3-5 C at 1% blend.
+"""
+
+
+def test_a_result_block_comes_back_as_its_own_message():
+    assert rr.chat_messages(REPLY_THEN_SUBAGENT_RESULT) == [
+        {"role": "user", "content": "so how do i winterize it at home"},
+        {
+            "role": "assistant",
+            "content": "Winterization is the physical fix.\nStore it above freezing.",
+        },
+        {
+            "role": "user",
+            "content": "[SUBAGENT RESULT] goal='Research cold-flow improvers'\n"
+            "Cloud point drops 3-5 C at 1% blend.",
+        },
+    ]
+
+
+def test_a_result_nobody_answered_yet_was_cut_off():
+    assert rr.answer_cut_off(rr.chat_messages(REPLY_THEN_SUBAGENT_RESULT)) is True

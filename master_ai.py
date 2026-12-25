@@ -20766,7 +20766,7 @@ def handle_save_refresh(history: Any) -> None:
     except Exception as e:
         log(f"SAVE_REFRESH_SAVE_ERROR: {e}")
     try:
-        _write_resume_flag()
+        _write_resume_flag(whole=False)
     except Exception as e:
         log(f"SAVE_REFRESH_FLAG_WRITE_ERROR: {e}")
     try:
@@ -21147,25 +21147,70 @@ def _own_resume_flag(pid: int | None = None) -> Path:
     return RESUME_FLAG.with_name(f"{RESUME_FLAG.name}.{pid or os.getpid()}")
 
 
-def _write_resume_flag(pid: int | None = None) -> None:
+# 2026-12-24: which way the next start brings the thread back. A code reload
+# is the same window carrying on, so the whole conversation comes back
+# (Lijah: "bring back the whole conversation"). Save + refresh is the
+# deliberate compaction, so it comes back as its summary. A note with no
+# second line comes from a build before this change; it is a reload.
+_RESUME_WHOLE = "whole"
+_RESUME_SUMMARY = "summary"
+
+
+def _write_resume_flag(pid: int | None = None, whole: bool = True) -> None:
     """Point this window's next start at the chat it should reopen."""
-    _atomic_write_text(_own_resume_flag(pid), _resume_source())
+    how = _RESUME_WHOLE if whole else _RESUME_SUMMARY
+    _atomic_write_text(_own_resume_flag(pid), f"{_resume_source()}\n{how}")
 
 
 def _resume_flag_pending(pid: int | None = None) -> bool:
     return _own_resume_flag(pid).exists() or RESUME_FLAG.exists()
 
 
-def _take_resume_flag(pid: int | None = None) -> str:
-    """Read and remove this window's resume note. Falls back to the shared
-    RESUME_FLAG, which builds before 2026-12-24 wrote, so the first reload
-    onto this code still picks its thread back up."""
+def _take_resume_flag(pid: int | None = None) -> tuple[str, bool]:
+    """Read and remove this window's resume note: (chat path, whole?).
+
+    Falls back to the shared RESUME_FLAG, which builds before 2026-12-24
+    wrote, so the first reload onto this code still picks its thread up."""
     for flag in (_own_resume_flag(pid), RESUME_FLAG):
         if flag.exists():
-            text = flag.read_text().strip()
+            lines = flag.read_text().strip().splitlines() or [""]
             flag.unlink(missing_ok=True)
-            return text
-    return ""
+            how = lines[1].strip() if len(lines) > 1 else _RESUME_WHOLE
+            return lines[0].strip(), how != _RESUME_SUMMARY
+    return "", False
+
+
+def _restore_whole_conversation(chat_path: Path, history: list) -> str:
+    """Put every saved message of chat_path back into history, show the last
+    few on screen, and return the chat text ("" when nothing came back).
+
+    2026-12-24: a restart used to bring back only a few-line summary, so every
+    code change by any agent cut Lijah's thread down (5 times that evening).
+    The .chat file already holds every user/assistant message, redacted, in
+    order; restart_resume.chat_messages() reads it back."""
+    import restart_resume
+
+    try:
+        text = chat_path.read_text(errors="replace")
+    except OSError:
+        return ""
+    messages = restart_resume.chat_messages(text)
+    if not messages:
+        return ""
+    history.extend(messages)
+    log(f"RESUME_WHOLE: {len(messages)} message(s) back from {chat_path.name}")
+    print(
+        f"\n{C}      🔄  Picked back up after an update — the whole "
+        f"conversation is back ({len(messages)} messages).{X}"
+    )
+    said = [m for m in messages if not m["content"].lstrip().startswith("[")]
+    for m in said[-4:]:
+        who = "You" if m["role"] == "user" else "AI"
+        line = " ".join(m["content"].split())
+        line = line[:280] + ("…" if len(line) > 280 else "")
+        print(f"  {D}{who}: {line}{X}")
+    print()
+    return text
 
 
 def _clear_resume_flags(pid: int | None = None) -> None:
@@ -22215,10 +22260,29 @@ def main() -> None:
     resumed_chat_text = ""
     resumed_summary = ""
     try:
-        flag_path = _take_resume_flag()
+        flag_path, whole = _take_resume_flag()
+        whole_back = False
         if flag_path:
             if Path(flag_path).exists():
                 globals()["_RESUMED_FROM"] = flag_path
+            if whole:
+                resumed_chat_text = _restore_whole_conversation(
+                    Path(flag_path), history
+                )
+                whole_back = bool(resumed_chat_text)
+            if whole_back:
+                resumed_from_notes = True
+                try:
+                    raw = (
+                        Path(flag_path)
+                        .with_suffix(".summary")
+                        .read_text(errors="replace")
+                    )
+                    resumed_summary = "\n".join(raw.splitlines()[1:]).strip()
+                except OSError:
+                    resumed_summary = ""
+                if not _restart_voice_on():
+                    globals()["_QUIET_AFTER_RESTART"] = True
             if flag_path:
                 try:
                     # 2026-09-24: prefer the real 4-bullet summary
@@ -22234,7 +22298,7 @@ def main() -> None:
                     # design rather than blocking shutdown on a retry).
                     summary_path = Path(flag_path).with_suffix(".summary")
                     summary_text = ""
-                    if summary_path.exists():
+                    if summary_path.exists() and not whole_back:
                         raw = summary_path.read_text(errors="replace").strip()
                         # Drop the leading "[Session ...]" header line --
                         # the recap already has its own framing below.
@@ -22297,7 +22361,7 @@ def main() -> None:
                                 ).start()
                         except Exception:
                             pass
-                    else:
+                    elif not whole_back:
                         chat_text = Path(flag_path).read_text(errors="replace")
                         last_you = None
                         for line in chat_text.splitlines():
@@ -22401,7 +22465,7 @@ def main() -> None:
             restart_resume.chat_messages(resumed_chat_text)
         ):
             globals()["PENDING_USER_NOTE"] = (
-                "Continue automatically from the conversation summary above — "
+                "Continue automatically from the conversation above — "
                 "resume the SAME topic/discussion that was in progress "
                 "(including finishing an answer a cloud outage or restart may "
                 "have cut off), not a new one. A separate task list showing "
