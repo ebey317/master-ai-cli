@@ -88,6 +88,8 @@ KNOWN_UNMAPPED = {
     # test_<module>.py, so these cannot follow the name rule.
     "test_web_suggestion.py",  # stt_server.py: the guess kept for the web chat
     "test_suggestive_thinking_compose.py",  # suggestive_thinking.py: the compose seam
+    # 2026-12-24 (Claude): the running-agents bar above the input box.
+    "test_subagent_status_bar.py",  # subagent_status.py + delegate_runner.py + sensei_tui.py
 }
 
 # Subdirectories under tests/ that are allowed (not name-mapped to a module).

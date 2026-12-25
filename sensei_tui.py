@@ -1023,6 +1023,19 @@ class SenseiApp:
             style="class:tip",
         )
 
+        # 2026-12-24: running sub-agents, one line each, right above the input
+        # box (Lijah: "there's a missing feature ... you have dots that's
+        # saying you're sending agents to do stuff ... I don't have that").
+        # The board was stored by set_subagents() but never drawn. It reads the
+        # live board on every repaint (refresh_interval), so the spinner and
+        # elapsed time move on their own, and the row is gone when none run.
+        self._subagent_bar_control = FormattedTextControl(self._render_subagent_bar)
+        self._subagent_bar_window = Window(
+            content=self._subagent_bar_control,
+            height=self._subagent_bar_height,
+            style="class:subagent.bar",
+        )
+
         # Tip/thinking slot ABOVE the ninja — rotating idle hints (💭) or
         # thinking animation (🥷  [thinking] ...) depending on state.
         # Restored 2026-04-20 per Elijah: "make sure the thoughts for
@@ -1051,6 +1064,10 @@ class SenseiApp:
                     self._tip_window, filter=Condition(self._show_tip_row)
                 ),
                 Window(height=1, char="─", style="class:sep"),
+                ConditionalContainer(
+                    self._subagent_bar_window,
+                    filter=Condition(self._show_subagent_bar),
+                ),
                 self._status_window,
                 self._input,
                 self._legend_window,
@@ -1199,6 +1216,9 @@ class SenseiApp:
                 "status.model_pinned": "#81c784 bold",
                 "status.model_auto": "#bb9af7 bold",
                 "status.ctx": "#ffa726 bold",
+                # Running sub-agents above the input box: the same cyan the
+                # status row uses for live things, so it reads as "working".
+                "subagent.bar": "#4dd0e1",
                 "status.mem": "#c0ca33 bold",
                 "status.tasks": "#fdd835 bold",
                 "status.proj": "#7aa2f7 bold",
@@ -1506,6 +1526,23 @@ class SenseiApp:
             fragments.append(("class:status.sep", sep_text + "…"))
         fragments.append(("class:status.sep", " "))
         return FormattedText(fragments)
+
+    def _subagent_bar_lines(self):
+        width = max(40, _term_size().columns - 4)
+        try:
+            return subagent_status.render_bar_lines(width)
+        except Exception:
+            return []
+
+    def _show_subagent_bar(self):
+        return bool(self._subagent_bar_lines())
+
+    def _subagent_bar_height(self):
+        return max(1, len(self._subagent_bar_lines()))
+
+    def _render_subagent_bar(self):
+        lines = self._subagent_bar_lines()
+        return FormattedText([("class:subagent.bar", "\n".join(lines))])
 
     def _render_subagents(self):
         # Live sub-agent board, rendered as the same fragments the TUI uses.

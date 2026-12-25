@@ -616,11 +616,16 @@ def _run_subagent_impl(
                 streamed = False
             turns += 1
             if _track_key:
+                # Each turn sends the whole sub-conversation again, so this is
+                # what the turn cost: everything sent plus the reply.
+                sent = sum(len(str(m.get("content") or "")) for m in history)
+                per_token = getattr(_ma, "CHARS_PER_TOKEN", 3.6) or 3.6
                 _ss.update(
                     _track_key,
                     state="working",
                     activity=f"turn {turns} model reply",
                     progress=min(0.95, turns / max(1, max_turns)),
+                    add_tokens=int((sent + len(reply or "")) / per_token),
                 )
             if not reply:
                 err = f"model returned no reply (route={'local:' + str(local_model) if use_local else provider})"
