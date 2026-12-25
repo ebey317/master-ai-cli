@@ -586,6 +586,39 @@ def _same_command(recorded: Any, cmd: Any) -> bool:
     return a == b or (bool(a) and bool(b) and (a in b or b in a))
 
 
+# 2026-12-25: DeepSeek V4.1 (opencode-go) also answers with a bare tag pair named
+# after the directive itself, "<RUN>\ngrep ... | head -20\n</RUN>", with no "RUN:"
+# anywhere. Nothing ran and the chat showed a bare 🥋, twice in a row in Lijah's
+# session (master.log 07:23 and 07:29; the saved chat kept the raw tags). Each such
+# block becomes one directive line per command line, a trailing backslash joining a
+# line to the next. Only a tag that opens its line counts, so a tag quoted inside a
+# sentence comes back unchanged.
+_BARE_DIRECTIVE_TAG_RE = re.compile(
+    r"^[ \t]*<(RUN|RUNTERM|READ)>[ \t]*\n?(.*?)\n?[ \t]*</\1>[ \t]*$",
+    re.IGNORECASE | re.MULTILINE | re.DOTALL,
+)
+
+
+def _bare_directive_tags_to_directives(reply: str) -> str:
+    def _one(m: Any) -> str:
+        name = m.group(1).upper()
+        out, pending = [], ""
+        for raw in m.group(2).splitlines():
+            line = raw.strip()
+            if not line:
+                continue
+            if line.endswith("\\"):
+                pending += line[:-1].rstrip() + " "
+                continue
+            out.append(f"{name}: {pending}{line}")
+            pending = ""
+        if pending.strip():
+            out.append(f"{name}: {pending.strip()}")
+        return "\n".join(out) if out else m.group(0)
+
+    return _BARE_DIRECTIVE_TAG_RE.sub(_one, reply)
+
+
 def _xml_tool_calls_to_directives(reply: str) -> Any:
     """Translate native tool-call shapes into bare `X: payload` directives
     (one line, whitespace-collapsed inside the payload so a multi-line
@@ -607,6 +640,7 @@ def _xml_tool_calls_to_directives(reply: str) -> Any:
     rather than guessing at a payload from malformed JSON."""
     if not reply:
         return reply
+    reply = _bare_directive_tags_to_directives(reply)
 
     # 2026-09-25: root-caused live via a delegated subagent call routed to
     # deepseek-v4-pro (opencode-go::deepseek-v4-pro): this model wraps the

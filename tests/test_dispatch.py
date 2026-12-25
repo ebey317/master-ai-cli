@@ -181,6 +181,37 @@ def _directive_lines(out):
     return [line.strip() for line in out.splitlines() if line.strip()]
 
 
+def test_bare_run_tag_block_becomes_a_run_directive():
+    # The exact reply DeepSeek V4.1 gave in Lijah's chat 2026-12-25 07:29; it ran
+    # nothing and the chat showed a bare 🥋.
+    reply = "<RUN>\ngrep -lE '^18[.):] ' /home/elijah/.master_ai_profiles/default/chats/*.chat | head -20\n</RUN>"
+    out = dispatch._xml_tool_calls_to_directives(reply)
+    assert _directive_lines(out) == [
+        "RUN: grep -lE '^18[.):] ' /home/elijah/.master_ai_profiles/default/chats/*.chat | head -20"
+    ]
+
+
+def test_bare_tag_block_with_two_commands_runs_both_and_joins_a_continued_line():
+    reply = "Checking.\n<run>\ndf -h \\\n  /home\nfree -h\n</run>\nDone."
+    out = dispatch._xml_tool_calls_to_directives(reply)
+    assert _directive_lines(out) == [
+        "Checking.",
+        "RUN: df -h /home",
+        "RUN: free -h",
+        "Done.",
+    ]
+
+
+def test_bare_read_tag_on_one_line_becomes_a_read_directive():
+    out = dispatch._xml_tool_calls_to_directives("<READ>/etc/hostname</READ>")
+    assert _directive_lines(out) == ["READ: /etc/hostname"]
+
+
+def test_a_run_tag_quoted_inside_a_sentence_is_left_alone():
+    reply = "Some models write <RUN>ls</RUN> instead of the plain form."
+    assert dispatch._xml_tool_calls_to_directives(reply) == reply
+
+
 def test_single_bar_dsml_tool_call_becomes_run_directive():
     reply = (
         '<｜DSML｜tool_calls><｜DSML｜invoke name="RUN">'
