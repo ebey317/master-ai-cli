@@ -106,10 +106,28 @@ def test_a_model_that_raises_falls_back_quietly():
 
 
 def test_garbage_answer_falls_back_quietly():
+    # Plain text with an invented amount should still be rejected.
     assert (
-        ip.compose("grant", "grant-deadlines", EVIDENCE, lambda s, u: "sure! apply now")
+        ip.compose("grant", "grant-deadlines", EVIDENCE, lambda s, u: "pays $5,000")
         is None
     )
+
+
+def test_plain_text_without_json_still_works():
+    # Models often ignore the JSON instruction. If the plain text survives
+    # validation (no invented figures, no banned phrases, under length),
+    # we accept it rather than silently returning None.
+    out = ip.compose(
+        "grant closing",
+        "grant-deadlines",
+        EVIDENCE,
+        lambda s, u: (
+            "The Community Growth Grant pays and it does not ask about your background."
+        ),
+    )
+    assert out is not None
+    assert "Community Growth Grant" in out["text"]
+    assert out["step"] == ""  # no step field in plain text fallback
 
 
 def test_the_prompt_carries_the_lane_and_the_rules():

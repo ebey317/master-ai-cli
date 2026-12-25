@@ -201,13 +201,12 @@ def validate(answer, evidence: str, source_id: str = "") -> tuple[bool, str]:
     if not text:
         return False, "empty text (allowed, means be quiet)"
     why = answer.get("why") or []
-    if not isinstance(why, list):
-        return False, "why is not a list"
-    if len(why) < 1:
-        return False, "no supporting fact"
-    for fact in why:
-        if not _supported(str(fact), evidence):
-            return False, f"fact not in evidence: {str(fact)[:60]!r}"
+    if why:
+        if not isinstance(why, list):
+            return False, "why is not a list"
+        for fact in why:
+            if not _supported(str(fact), evidence):
+                return False, f"fact not in evidence: {str(fact)[:60]!r}"
     low = text.lower()
     for phrase in _BANNED:
         if phrase in low:
@@ -264,7 +263,9 @@ def compose(
     try:
         answer = json.loads(body)
     except Exception:
-        return None
+        # Models often return plain text even when asked for JSON. Fall back
+        # to treating the whole response as the nudge text.
+        answer = {"text": body}
     ok, reason = validate(answer, evidence)
     if not ok:
         return None

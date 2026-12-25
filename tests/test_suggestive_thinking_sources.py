@@ -203,8 +203,8 @@ def test_composer_wiring_falls_back_when_answer_fails_validation(monkeypatch):
 
     def fake_ask(system: str, user: str, max_tokens: int = 400) -> str:
         called.append((system, user))
-        # missing why -> validate refuses
-        return '{"text": "No facts"}'
+        # invented amount -> validate refuses
+        return '{"text": "pays $5,000"}'
 
     import initiative_prompts
 
