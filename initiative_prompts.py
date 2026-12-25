@@ -239,6 +239,18 @@ def compose(
     if not (evidence or "").strip():
         return None
     system, user = build_prompt(headline, source, evidence, lane)
+
+    # 2026-12-24: if the project has state-of-play memory (stuck-for, distance
+    # to done, next deadline), prepend it to the user prompt so the model
+    # writes a nudge that respects history instead of repeating the same
+    # headline every week.
+    try:
+        from state_of_play import context_for_composer
+
+        user = context_for_composer(user, source) or user
+    except Exception:
+        pass
+
     try:
         raw = ask(system, user)
     except Exception:
