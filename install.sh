@@ -601,6 +601,42 @@ else
     echo -e "  ${D}   Chrome's native-messaging config path differs on $OS; skipped.${X}"
 fi
 
+# ── 9c. Web app (Master AI dashboard + chat, loopback only) ──
+# Installs the tagged web app for this user: asks for its own password,
+# binds 127.0.0.1 only, and starts a systemd user service (or background
+# process on macOS). Non-interactive runs skip it because it needs a prompt.
+WEBUI_REF="${MASTER_AI_WEBUI_REF:-master-ai-webui-v0.2.1}"
+WEBUI_INSTALLED=0
+WEBUI_SKIPPED=0
+WEBUI_MANUAL="curl -fsSL https://raw.githubusercontent.com/ebey317/hermes-webui/${WEBUI_REF}/scripts/release/install-customer.sh -o /tmp/master-ai-webui-install.sh && bash /tmp/master-ai-webui-install.sh"
+if [ "${MASTER_AI_NONINTERACTIVE:-0}" = "1" ]; then
+    echo ""
+    echo -e "  ${D}  non-interactive: skipping the web app (it needs a password prompt)${X}"
+    echo -e "  ${D}  install later: $WEBUI_MANUAL${X}"
+    WEBUI_SKIPPED=1
+else
+    ask_install "Master AI web app" "Browser dashboard + chat web app on http://127.0.0.1:18143, loopback only. You choose the password; nothing is exposed."
+    if [ "$REPLY_CHOICE" = "yes" ]; then
+        echo ""
+        echo -e "  ${BC}━━━ installing the Master AI web app ━━━${X}"
+        WEBUI_TMP=$(mktemp)
+        if curl -fsSL -o "$WEBUI_TMP" "https://raw.githubusercontent.com/ebey317/hermes-webui/${WEBUI_REF}/scripts/release/install-customer.sh" \
+            && MASTER_AI_WEBUI_REF="$WEBUI_REF" bash "$WEBUI_TMP"; then
+            WEBUI_INSTALLED=1
+        else
+            echo ""
+            echo -e "  ${BY}⚠ web app install did not finish.${X}"
+            echo -e "  ${D}   Run it again when ready (needs python3 3.11-3.13, git, curl):${X}"
+            echo -e "  ${D}   $WEBUI_MANUAL${X}"
+        fi
+        rm -f "$WEBUI_TMP"
+    else
+        WEBUI_SKIPPED=1
+        echo -e "  ${D}   Skipped. Install later:${X}"
+        echo -e "  ${D}   $WEBUI_MANUAL${X}"
+    fi
+fi
+
 # ── 10. Self-scan — what can this box run? ───────────────────
 if [ -x "$TARGET/selfscan.sh" ]; then
     echo ""
@@ -624,6 +660,15 @@ echo -e "    ${BG}·${X} Re-scan box: ${BW}bash $TARGET/selfscan.sh${X}  (or men
 if [ "$SENSEI_EXT_READY" = "1" ]; then
     echo -e "    ${BG}·${X} Browser:     in Chrome, open ${BW}chrome://extensions${X}, turn on Developer mode,"
     echo -e "                  click ${BW}Load unpacked${X}, pick ${BW}$TARGET/sensei_extension${X} (one-time)"
+fi
+if [ "$WEBUI_INSTALLED" = "1" ]; then
+    echo -e "    ${BG}·${X} Web app:     ${BW}http://127.0.0.1:18143${X}  (the password you chose; loopback only)"
+elif [ "$WEBUI_SKIPPED" = "1" ]; then
+    echo -e "    ${BG}·${X} Web app:     ${BW}not installed — install later:${X}"
+    echo -e "                  ${BW}$WEBUI_MANUAL${X}"
+else
+    echo -e "    ${BG}·${X} Web app:     ${BW}did not finish — rerun:${X}"
+    echo -e "                  ${BW}$WEBUI_MANUAL${X}"
 fi
 echo ""
 echo -e "  ${D}Log: $INSTALL_LOG${X}"
