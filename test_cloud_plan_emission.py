@@ -4,7 +4,7 @@
 The local 7B Modelfile teaching can't reliably push qwen2.5:7b past its
 instruction-following ceiling. The committed routing change at
 master_ai.py orchestrate() (commit 36faf18) auto-routes Chrome-extension
-automation turns to cloud_fast (Groq llama-3.3-70b) where the same
+automation turns to cloud_fast (Groq gpt-oss-120b) where the same
 CLOUD_SYSTEM teaching emits the spec block reliably.
 
 This test calls Groq DIRECTLY with the live CLOUD_SYSTEM string from
@@ -12,7 +12,7 @@ master_ai.py — no service restart required. It validates the teaching
 in isolation:
 
   - CLOUD_SYSTEM contains the PLAN-AS-BLOCK CONTRACT (commit 4246ef8)
-  - Groq llama-3.3-70b, given that system + an 11-action multi-step
+  - Groq gpt-oss-120b, given that system + an 11-action multi-step
     job-application prompt with the same envelope shape _api_prompt
     produces, emits a <PLAN>…</PLAN> block.
 
@@ -29,15 +29,35 @@ import sys
 import unittest
 import urllib.error
 import urllib.request
+from pathlib import Path
 
-sys.path.insert(0, "/home/user/scripts")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 # Importing master_ai pulls in the committed CLOUD_SYSTEM builder + the
 # key loader + the user-agent dance. We don't go through stt_server at
 # all — this is a direct teaching probe.
 import master_ai  # noqa: E402
 
-FIXTURE_URL = "file:///home/user/scripts/sensei_extension/test/job_app_smoke.html"
+
+def _find_fixture() -> Path:
+    """Locate job_app_smoke.html in this repo or a standard install."""
+    name = "sensei_extension/test/job_app_smoke.html"
+    candidates = [
+        Path(__file__).resolve().parent / name,
+        Path.home() / "scripts" / name,
+        Path.home() / ".local" / "share" / "master-ai" / name,
+        Path("/home/user/scripts") / name,
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    raise FileNotFoundError(
+        "job_app_smoke.html not found. Looked in:\n  "
+        + "\n  ".join(str(c) for c in candidates)
+    )
+
+
+FIXTURE_URL = f"file://{_find_fixture()}"
 INTERACTIVE_ELEMENTS = "\n".join(
     [
         '1. textbox "First name" selector=#firstName',
@@ -69,8 +89,8 @@ USER_PROMPT = (
     f"interactive_elements: {INTERACTIVE_ELEMENTS}\n"
     "\n"
     "[USER PROMPT]\n"
-    "Fill out this job application for Elijah W., 317-555-0100, "
-    "you@example.com, Indianapolis IN 46201, 10 years experience, "
+    "Fill out this job application for Jane Doe, 555-0100, "
+    "you@example.com, Springfield IL 62701, 10 years experience, "
     'authorized to work in the US, cover letter "I want this job", '
     "then submit."
 )
@@ -132,7 +152,7 @@ def _groq(messages, *, timeout=60):
     if not key:
         raise unittest.SkipTest("no groq key in ~/.master_ai_keys")
     payload = {
-        "model": "llama-3.3-70b-versatile",
+        "model": "openai/gpt-oss-120b",
         "messages": messages,
         "max_tokens": 1500,
         "stream": False,
@@ -143,7 +163,7 @@ def _groq(messages, *, timeout=60):
         headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {key}",
-            "User-Agent": "python-requests/2.31.0",
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
         },
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:

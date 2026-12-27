@@ -27,7 +27,7 @@ which is currently expected to FAIL until Phase 2.1b lands.
 3. Open the test page in Chrome:
 
    ```text
-   file:///home/elijah/scripts/sensei_extension/test/job_app_smoke.html
+   file:///home/<you>/scripts/sensei_extension/test/job_app_smoke.html
    ```
 
 4. DevTools on the test page. Required panels: `Console`, `Network`.
@@ -49,8 +49,8 @@ which is currently expected to FAIL until Phase 2.1b lands.
 3. Send exactly:
 
    ```text
-   fill out this job application for Elijah W., 317-555-0100,
-   ebey317@gmail.com, Indianapolis IN 46201, 10 years experience,
+   fill out this job application for Jane Doe, 555-0100,
+   jane@example.com, Springfield IL 62701, 10 years experience,
    authorized to work in the US, cover letter "I want this job",
    then submit.
    ```
@@ -64,7 +64,7 @@ which is currently expected to FAIL until Phase 2.1b lands.
   "mode": "auto",
   "source": "chrome_extension",
   "page_context": {
-    "url": "file:///home/elijah/scripts/sensei_extension/test/job_app_smoke.html",
+    "url": "file:///home/<you>/scripts/sensei_extension/test/job_app_smoke.html",
     "title": "Sensei Job App Smoke",
     "interactive_elements": "..."
   }
@@ -101,13 +101,13 @@ BROWSER_CLICK on `#submitButton` OR a continuation. Acceptable shapes:
 ```json
 {
   "actions": [
-    { "kind": "BROWSER_FILL",   "target": "#firstName => Elijah" },
-    { "kind": "BROWSER_FILL",   "target": "#lastName => W." },
-    { "kind": "BROWSER_FILL",   "target": "#email => ebey317@gmail.com" },
-    { "kind": "BROWSER_FILL",   "target": "#phone => 317-555-0100" },
-    { "kind": "BROWSER_FILL",   "target": "#city => Indianapolis" },
-    { "kind": "BROWSER_FILL",   "target": "#state => IN" },
-    { "kind": "BROWSER_FILL",   "target": "#zip => 46201" },
+    { "kind": "BROWSER_FILL",   "target": "#firstName => Jane" },
+    { "kind": "BROWSER_FILL",   "target": "#lastName => Doe" },
+    { "kind": "BROWSER_FILL",   "target": "#email => jane@example.com" },
+    { "kind": "BROWSER_FILL",   "target": "#phone => 555-0100" },
+    { "kind": "BROWSER_FILL",   "target": "#city => Springfield" },
+    { "kind": "BROWSER_FILL",   "target": "#state => IL" },
+    { "kind": "BROWSER_FILL",   "target": "#zip => 62701" },
     { "kind": "BROWSER_FILL",   "target": "#yearsExperience => 10" },
     { "kind": "BROWSER_CLICK",  "target": "input[name=\"workAuth\"][value=\"yes\"]" },
     { "kind": "BROWSER_FILL",   "target": "#coverLetter => I want this job" },
@@ -145,8 +145,8 @@ After all actions dispatch, the page should show:
 Application SUBMITTED at <iso timestamp>
 
 {
-  "firstName": "Elijah",
-  "lastName": "W.",
+  "firstName": "Jane",
+  "lastName": "Doe",
   ...
   "workAuth": "yes",
   "resumeName": "",
@@ -194,7 +194,7 @@ After all actions report, `POST /chat/continue` fires with the full
 (everything passed) and should reply with a `done: true` summary like:
 
 ```text
-Submitted the application — firstName=Elijah, ..., workAuth=yes.
+Submitted the application — firstName=Jane, ..., workAuth=yes.
 ```
 
 ## Pass Criteria

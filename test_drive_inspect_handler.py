@@ -547,7 +547,7 @@ class DriveInspectHandlerTests(unittest.TestCase):
     def test_framework_fill_dispatches_input_and_change_events(self):
         action = {
             "kind": "BROWSER_FILL",
-            "target": "#firstName :: Elijah",
+            "target": "#firstName :: Jane",
         }
         result = _run_handler_on_fixture(FRAMEWORK_FILL_URL, action)
         print("\n=== FRAMEWORK-FILL RESULT ===")
@@ -555,7 +555,7 @@ class DriveInspectHandlerTests(unittest.TestCase):
 
         self.assertTrue(result.get("ok"), f"handler returned ok=false: {result}")
         framework = result.get("frameworkState") or {}
-        self.assertEqual(framework.get("value"), "Elijah")
+        self.assertEqual(framework.get("value"), "Jane")
         self.assertGreaterEqual(int(framework.get("inputEvents") or 0), 1)
         self.assertGreaterEqual(int(framework.get("changeEvents") or 0), 1)
         print("  ✓ framework fill updated native value and dispatched events")

@@ -2610,7 +2610,7 @@ async function renderActions(actions = [], blockedActions = []) {
     // Button-order rule: in "Act without asking" mode (auto), make
     // "Always allow site" the PRIMARY (filled-accent) button so the
     // path to the spec's auto-flow UX is obvious — observed 2026-05-14:
-    // Elijah set Auto, hit Google Drive, saw 11 "Action ready for
+    // the operator set Auto, hit Google Drive, saw 11 "Action ready for
     // review" cards in a row because drive.google.com wasn't yet on
     // approvedOrigins. The button was always there but ranked
     // secondary, easy to miss. In Review/Plan modes "Allow once" stays

@@ -161,13 +161,13 @@ FIXTURE_URL = f"file://{FIXTURE_PATH}"
 # and is fast: the question this test answers is "if the model emits
 # the right actions, does the page actually accept them?"
 ACTIONS = [
-    {"kind": "BROWSER_FILL", "target": "#firstName :: Elijah"},
-    {"kind": "BROWSER_FILL", "target": "#lastName :: W."},
+    {"kind": "BROWSER_FILL", "target": "#firstName :: Jane"},
+    {"kind": "BROWSER_FILL", "target": "#lastName :: Doe"},
     {"kind": "BROWSER_FILL", "target": "#email :: you@example.com"},
-    {"kind": "BROWSER_FILL", "target": "#phone :: 317-555-0100"},
-    {"kind": "BROWSER_FILL", "target": "#city :: Indianapolis"},
-    {"kind": "BROWSER_FILL", "target": "#state :: IN"},
-    {"kind": "BROWSER_FILL", "target": "#zip :: 46201"},
+    {"kind": "BROWSER_FILL", "target": "#phone :: 555-0100"},
+    {"kind": "BROWSER_FILL", "target": "#city :: Springfield"},
+    {"kind": "BROWSER_FILL", "target": "#state :: IL"},
+    {"kind": "BROWSER_FILL", "target": "#zip :: 62701"},
     {"kind": "BROWSER_FILL", "target": "#yearsExperience :: 10"},
     {"kind": "BROWSER_CLICK", "target": 'input[name="workAuth"][value="yes"]'},
     {"kind": "BROWSER_FILL", "target": "#coverLetter :: I want this job"},

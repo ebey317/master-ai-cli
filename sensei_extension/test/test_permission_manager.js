@@ -59,7 +59,7 @@ eq(PM.typeFor({kind:"BROWSER_JS", target:"document.title"}, ""), PT.EXEC_JAVASCR
 eq(PM.typeFor({kind:"BROWSER_CONSOLE", target:"error"}, ""), PT.READ_PAGE_CONTENT, "BROWSER_CONSOLE → READ_PAGE_CONTENT");
 eq(PM.typeFor({kind:"BROWSER_NETWORK", target:"all"}, ""), PT.READ_PAGE_CONTENT, "BROWSER_NETWORK → READ_PAGE_CONTENT");
 eq(PM.typeFor({kind:"BROWSER_RESIZE_WINDOW", target:"1280x800"}, ""), PT.NAVIGATE, "BROWSER_RESIZE_WINDOW → NAVIGATE");
-eq(PM.typeFor({kind:"BROWSER_FILL", target:"#name :: Elijah"}, ""), PT.TYPE, "FILL text → TYPE");
+eq(PM.typeFor({kind:"BROWSER_FILL", target:"#name :: Jane"}, ""), PT.TYPE, "FILL text → TYPE");
 eq(PM.typeFor({kind:"BROWSER_FILL", target:"#r :: file:///home/x.pdf"}, ""), PT.UPLOAD_IMAGE, "FILL file:// → UPLOAD_IMAGE");
 eq(PM.typeFor({kind:"BROWSER_FILL", target:"#r", file_payload:{}}, ""), PT.UPLOAD_IMAGE, "FILL with payload → UPLOAD_IMAGE");
 eq(PM.typeFor({kind:"BROWSER_SCREENSHOT"}, ""), PT.READ_PAGE_CONTENT, "SCREENSHOT → READ_PAGE_CONTENT");

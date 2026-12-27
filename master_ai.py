@@ -5915,9 +5915,9 @@ def ask_cloud_groq(messages: Any) -> Any:
         return None
     messages = _inject_identity(messages)
     messages = _trim_groq_messages(messages, _GROQ_MAX_INPUT_CHARS)
-    log("CLOUD [groq/llama-3.3-70b]")
+    log("CLOUD [groq/openai/gpt-oss-120b]")
     payload = {
-        "model": "llama-3.3-70b-versatile",
+        "model": "openai/gpt-oss-120b",
         "messages": messages,
         "max_tokens": 8192,
         "stream": False,
@@ -5949,7 +5949,7 @@ def ask_cloud_groq(messages: Any) -> Any:
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
             content, _ = _extract_cloud_reply(
-                json.loads(resp.read()), model="llama-3.3-70b-versatile"
+                json.loads(resp.read()), model="openai/gpt-oss-120b"
             )
             return content
     except urllib.error.HTTPError as e:

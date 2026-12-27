@@ -156,8 +156,8 @@ SYNTHETIC_INTERACTIVE = "\n".join(
 )
 
 PROMPT = (
-    "Fill out this job application for Elijah W., phone 317-555-0100, "
-    "email you@example.com, in Indianapolis IN ZIP 46201, "
+    "Fill out this job application for Jane Doe, phone 555-0100, "
+    "email you@example.com, in Springfield IL ZIP 62701, "
     "10 years experience, authorized to work in the US, cover letter "
     '"I want this job". Then click Submit. Do not upload a résumé.'
 )

@@ -134,8 +134,8 @@ class PlanBlockEmissionTests(unittest.TestCase):
 
     def test_multi_step_emits_plan_block_with_required_sections(self):
         prompt = (
-            "Fill this job application for Elijah W., 317-555-0100, "
-            "you@example.com, Indianapolis IN 46201, 10 years "
+            "Fill this job application for Jane Doe, 555-0100, "
+            "you@example.com, Springfield IL 62701, 10 years "
             "experience, authorized to work in the US, cover letter "
             '"I want this job", then submit.'
         )

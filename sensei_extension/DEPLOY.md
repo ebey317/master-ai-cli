@@ -25,13 +25,17 @@ systemctl --user restart master-ai-ui.service
 # → reload the Sensei extension (the circular-arrow icon on its
 # tile). Then refresh the target tab.
 
-# Verify with the deterministic smoke suite (each test stands alone):
-python3 ~/scripts/test_api_handle_wedge.py            # 2 tests, ~0.5s
-python3 ~/scripts/test_extension_e2e_smoke.py         # 1 test, ~5-15s
-python3 ~/scripts/test_chrome_headless_e2e.py         # 1 test, ~1-2s
-python3 ~/scripts/test_cloud_plan_emission.py         # 1 test, ~1s
-python3 ~/scripts/test_plan_block_emission.py         # 2 tests, ~10s
-python3 ~/scripts/test_drive_inspect_handler.py       # 2 tests, ~3s
+# Verify with the deterministic smoke suite (each test stands alone).
+# Run from the repo root with a Python that has pytest + beautifulsoup4;
+# on this box that is /usr/bin/python3, not the Hermes venv python3.
+cd ~/projects/master-ai-cli
+export PYTHONPATH="$PWD"
+/usr/bin/python3 test_api_handle_wedge.py            # 2 tests, ~0.5s
+/usr/bin/python3 test_extension_e2e_smoke.py         # 1 test, ~5-15s
+/usr/bin/python3 test_chrome_headless_e2e.py         # 1 test, ~1-2s
+/usr/bin/python3 test_cloud_plan_emission.py         # 1 test, ~1s
+/usr/bin/python3 test_plan_block_emission.py         # 2 tests, ~10s
+/usr/bin/python3 test_drive_inspect_handler.py       # 2 tests, ~3s
 ```
 
 If every test prints `OK`, the spec UX is live on the cloud lane and
@@ -53,7 +57,7 @@ picks up this session's backend commits:
   cloud-lane models emit `<PLAN>…</PLAN>` on multi-step browser
   turns per the Anthropic spec.
 - **`36faf18`** — orchestrate() auto-routes Chrome-extension turns
-  with `[BROWSER PAGE CONTEXT]` to `cloud_fast` (Groq llama-3.3-70b)
+  with `[BROWSER PAGE CONTEXT]` to `cloud_fast` (Groq openai/gpt-oss-120b)
   whenever a Groq key is present. No `fast:` prefix needed — the
   system self-determines.
 
@@ -78,10 +82,10 @@ picks up the UI commits:
 
 ```text
 1. Open chrome://extensions, reload Sensei.
-2. Open file:///home/elijah/scripts/sensei_extension/test/job_app_smoke.html
+2. Open file:///home/<you>/scripts/sensei_extension/test/job_app_smoke.html
 3. Open the side panel; mode = "Ask before acting".
-4. Send: fill out this job application for Elijah W., 317-555-0100,
-   ebey317@gmail.com, Indianapolis IN 46201, 10 years experience,
+4. Send: fill out this job application for Jane Doe, 555-0100,
+   jane@example.com, Springfield IL 62701, 10 years experience,
    authorized to work in the US, cover letter "I want this job",
    then submit.
 5. Expected: ONE Approve-All card listing 11 actions, brand-accent
@@ -113,7 +117,7 @@ the same spec UX regardless.
 Every commit this session is independently revertable:
 
 ```bash
-cd ~/scripts && git revert <commit-sha>
+cd ~/projects/master-ai-cli && git revert <commit-sha>
 ```
 
 The risky surfaces are limited: `522b3b8` (lock timeout — if 120s
@@ -133,7 +137,7 @@ seam:
 | `test_api_handle_wedge.py` | Lock timeout + ApiHandleBusy raise on contended `_API_HANDLE_LOCK` | Nothing external |
 | `test_extension_e2e_smoke.py` | Backend produces 11 correctly-ordered actions; selectors resolve on fixture HTML; required fields covered | Running stt_server, Ollama up |
 | `test_chrome_headless_e2e.py` | Real headless Chrome executes 11 actions on the fixture; submit handler fires; `__senseiJobAppSmoke.submitted === true` | `google-chrome` installed |
-| `test_cloud_plan_emission.py` | Groq llama-3.3-70b emits the spec `<PLAN>…</PLAN>` block on the committed CLOUD_SYSTEM teaching | Groq key in `~/.master_ai_keys` |
+| `test_cloud_plan_emission.py` | Groq openai/gpt-oss-120b emits the spec `<PLAN>…</PLAN>` block on the committed CLOUD_SYSTEM teaching | Groq key in `~/.master_ai_keys` |
 | `test_plan_block_emission.py` | Same as above but routed through the live `/chat` endpoint after restart | Running stt_server (post-restart), Groq key |
 
 The deterministic-verify standard lives in
