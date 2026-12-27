@@ -16264,8 +16264,11 @@ def _is_script_execution_part(part: Any) -> Any:
 
 
 def _missing_execution_targets(cmd: Any) -> Any:
+    import print_and_exit
+
     missing = []
-    for part in _shell_and_parts(cmd):
+    # Cut at ; | || too, or "a.md; cat b" reports "a.md;" as a missing file.
+    for part in print_and_exit.split_top_level(str(cmd or ""))[0::2]:
         try:
             toks = shlex.split(part)
         except Exception:

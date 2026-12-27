@@ -1594,5 +1594,37 @@ class DirectiveParserTests(unittest.TestCase):
             )
 
 
+class MissingExecutionTargetsTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+
+        # Under home: the check only inspects ~ / /home/ / ./ paths.
+        self._tmp = tempfile.TemporaryDirectory(dir=Path.home(), prefix=".mxt_test_")
+        self.dir = Path(self._tmp.name)
+        (self.dir / "TASKS.md").write_text("x")
+        (self.dir / "VERSION").write_text("1.1.0")
+        (self.dir / "tests").mkdir()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_semicolon_chain_of_existing_files_reports_nothing_missing(self):
+        d = self.dir
+        cmd = f"ls -la {d}/TASKS.md; cat {d}/VERSION; ls {d}/tests"
+        self.assertEqual(master_ai._missing_execution_targets(cmd), [])
+
+    def test_semicolon_chain_still_reports_a_really_missing_file(self):
+        d = self.dir
+        cmd = f"cat {d}/VERSION; cat {d}/NOPE.md; ls {d}/tests"
+        self.assertEqual(
+            master_ai._missing_execution_targets(cmd), [str(d / "NOPE.md")]
+        )
+
+    def test_pipe_and_or_chains_split_too(self):
+        d = self.dir
+        cmd = f"cat {d}/VERSION | head -1 || ls {d}/TASKS.md && ls {d}/tests"
+        self.assertEqual(master_ai._missing_execution_targets(cmd), [])
+
+
 if __name__ == "__main__":
     unittest.main()
