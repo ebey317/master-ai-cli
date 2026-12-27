@@ -38,13 +38,13 @@ FIXTURES = {
     ),
     (
         "test_privacy_cloud_guard.py",
-        91,
+        92,
         "AWS",
         "457643f44d19aed85fd756aa50cc0cd6b57376d4e8f5a72f9f85972a522002a3",
     ),
     (
         "test_privacy_cloud_guard.py",
-        230,
+        231,
         "AWS",
         "457643f44d19aed85fd756aa50cc0cd6b57376d4e8f5a72f9f85972a522002a3",
     ),
