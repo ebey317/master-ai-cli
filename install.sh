@@ -577,6 +577,30 @@ case ":$PATH:" in
         ;;
 esac
 
+# ── 9b. Browser bridge (Sensei Chrome extension) ──────────────
+# Wires up the native-messaging host so the Chrome extension can talk to
+# Sensei. Loading the unpacked extension itself is a one-time manual
+# step only Chrome's own UI can do (chrome://extensions); this just makes
+# sure the bridge it needs is ready the moment that's done.
+SENSEI_EXT_READY=0
+if [ "$OS" = "linux" ] || [ "$OS" = "wsl" ]; then
+    if [ -x "$TARGET/sensei_extension/install_native_host.sh" ]; then
+        if bash "$TARGET/sensei_extension/install_native_host.sh" >/dev/null 2>&1; then
+            echo ""
+            echo -e "  ${BG}✓ browser bridge installed${X} (native-messaging host registered)"
+            SENSEI_EXT_READY=1
+        else
+            echo ""
+            echo -e "  ${BY}⚠ browser bridge setup failed — rerun manually:${X}"
+            echo -e "  ${D}   bash $TARGET/sensei_extension/install_native_host.sh${X}"
+        fi
+    fi
+else
+    echo ""
+    echo -e "  ${BY}⚠ browser bridge auto-setup is Linux/WSL-only for now.${X}"
+    echo -e "  ${D}   Chrome's native-messaging config path differs on $OS; skipped.${X}"
+fi
+
 # ── 10. Self-scan — what can this box run? ───────────────────
 if [ -x "$TARGET/selfscan.sh" ]; then
     echo ""
@@ -597,6 +621,10 @@ echo -e "    ${BG}·${X} Sensei:      ${BW}sensei${X}  (direct terminal agent)"
 echo -e "    ${BG}·${X} Tour:        open ${BW}$TARGET/slideshow.html${X}"
 echo -e "    ${BG}·${X} Manual:      ${BW}$TARGET/README_FOR_BUYER.md${X}"
 echo -e "    ${BG}·${X} Re-scan box: ${BW}bash $TARGET/selfscan.sh${X}  (or menu 19)"
+if [ "$SENSEI_EXT_READY" = "1" ]; then
+    echo -e "    ${BG}·${X} Browser:     in Chrome, open ${BW}chrome://extensions${X}, turn on Developer mode,"
+    echo -e "                  click ${BW}Load unpacked${X}, pick ${BW}$TARGET/sensei_extension${X} (one-time)"
+fi
 echo ""
 echo -e "  ${D}Log: $INSTALL_LOG${X}"
 echo ""
