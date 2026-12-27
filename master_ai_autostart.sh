@@ -8,7 +8,7 @@
 #   2. write the desired name to ~/.master_ai_session_name
 # Falls back to "master-ai".
 SESSION="${SENSEI_SESSION_NAME:-$(cat ~/.master_ai_session_name 2>/dev/null || echo master-ai)}"
-SUPERVISOR='cd ~ && while true; do python3 ~/scripts/master_ai.py; EXIT=$?; if [ $EXIT -eq 0 ]; then echo "Master AI exited cleanly."; break; fi; if [ $EXIT -eq 42 ]; then echo "kick requested — restarting..."; sleep 1; continue; fi; echo "[$(date)] Master AI crashed (exit=$EXIT) — restarting in 3s..." | tee -a ~/scripts/master.crash.log; sleep 3; done'
+SUPERVISOR='cd ~ && while true; do python3 ~/scripts/master_ai.py; EXIT=$?; if [ $EXIT -eq 99 ]; then echo "Master AI exited (user quit)."; break; fi; if [ $EXIT -eq 0 ]; then echo "Master AI exited cleanly."; break; fi; if [ $EXIT -eq 42 ]; then echo "kick requested — restarting..."; sleep 1; continue; fi; echo "[$(date)] Master AI crashed (exit=$EXIT) — restarting in 3s..." | tee -a ~/scripts/master.crash.log; sleep 3; done'
 
 # Use current client dimensions instead of a hardcoded size so the TUI auto-fits
 # any terminal (small phone, big monitor, resized window).
