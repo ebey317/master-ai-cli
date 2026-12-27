@@ -280,13 +280,15 @@ def test_the_card_says_what_it_is_in_plain_words(what, is_command, head, note):
     assert what.splitlines()[-1].strip("+- ") in text  # the real thing is never hidden
 
 
-def test_private_cloud_send_asks_on_a_card_not_in_the_frozen_pane(tahuti_cards):
-    """Tahuti's pane froze for hours on a typed 'Send to cloud anyway? (y/N)'.
-    In pane mode that question must be a card, and a No keeps the data local."""
+def test_private_cloud_send_asks_on_a_card_not_in_the_frozen_pane(
+    tahuti_cards, monkeypatch
+):
+    """Tahuti's pane froze for hours on a typed 'Send to cloud anyway? (y/N)'. In pane mode that question must be a card, and a No keeps the data local."""
     master_ai, shown, taps = tahuti_cards
-    master_ai._check_cloud_send_allowed = lambda: (
-        False,
-        "private term: RUN email_check",
+    monkeypatch.setattr(
+        master_ai,
+        "_check_cloud_send_allowed",
+        lambda: (False, "private term: RUN email_check"),
     )
     taps += [False]
     assert master_ai.ask_cloud([{"role": "user", "content": "my mail"}]) is None

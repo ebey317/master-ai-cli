@@ -5,6 +5,8 @@ rule that bare `skill` must list what is installed, not fail in the marketplace.
 All folders are temporary; the real ~/.agents, ~/.claude and ~/.master_ai_skills
 are never read."""
 
+import re
+
 import pytest
 
 import skill_library as lib
@@ -101,13 +103,38 @@ def test_the_list_groups_by_folder_and_cuts_a_long_description(two_folders):
     assert text.startswith("your skills (2)")
     assert text.index("short") < text.index("long")
     long_line = next(
-        line for line in text.splitlines() if line.strip().startswith("long")
+        line for line in text.splitlines() if re.match(r"^\s*\d+\.\s+long\b", line)
     )
     assert long_line.rstrip().endswith("…") and len(long_line) < 28 + lib.DESC_MAX + 10
 
 
 def test_an_empty_library_says_how_to_make_a_skill(two_folders):
     assert "skill learn" in lib.format_library()
+
+
+def test_the_printed_numbers_match_what_skill_by_index_resolves(two_folders):
+    # This is the exact bug being fixed: a person reads a number off the
+    # printed list and expects `skill run <that number>` to mean the skill
+    # on that line. Prove the two agree by deriving the expected name
+    # straight from format_library()'s own output, not from installed_skills()
+    # (which could silently drift out of the same order without this test
+    # noticing).
+    a, b = two_folders
+    _skill(a, "alpha", "---\ndescription: a\n---\n")
+    _skill(a, "beta", "---\ndescription: b\n---\n")
+    _skill(b, "gamma", "---\ndescription: c\n---\n")
+    text = lib.format_library()
+    numbered = {}
+    for line in text.splitlines():
+        m = re.match(r"^\s*(\d+)\.\s+(\S+)", line)
+        if m:
+            numbered[int(m.group(1))] = m.group(2)
+    assert numbered == {1: "alpha", 2: "beta", 3: "gamma"}
+    for n, expected_name in numbered.items():
+        picked = lib.skill_by_index(n)
+        assert picked is not None and picked.name == expected_name
+    assert lib.skill_by_index(0) is None
+    assert lib.skill_by_index(len(numbered) + 1) is None
 
 
 def test_bare_skill_lists_installed_skills_and_never_touches_the_marketplace(

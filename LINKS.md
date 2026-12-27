@@ -146,7 +146,7 @@ If you want newer versions, check wherever you bought this (Gumroad / direct).
 
 ## 7. Support + community
 
-- **Included docs**: `README_FOR_BUYER.md` (full manual) · `slideshow.html` (click-through tour) · `howwework.txt` (reference).
+- **Included docs**: `README_FOR_BUYER.md` (full manual) · `slideshow.html` (click-through tour) · `~/.sensei_behavior.md` (working agreement).
 - **In-app help**: `menu 10` (How We Work) · inside Sensei type `help` · inside Pupil open the ? panel.
 - **Self-scan**: `menu 19` (or `bash ~/scripts/selfscan.sh`) — tells you what your box can run.
 

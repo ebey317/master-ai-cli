@@ -1629,16 +1629,6 @@ def handle(
     # only for reasoning/build (cloud_deep or explicit `fast:`/`deep:` cloud).
     is_chat_fast = decision.get("route") == "cloud_fast"
     how_we_work = ""
-    try:
-        hww_path = Path.home() / "scripts" / "howwework.txt"
-        full_hww = hww_path.read_text()
-        # Cloud gets full context EXCEPT chat-fast lane; local skips howwework
-        # to keep TTFT fast on CPU.
-        how_we_work = (
-            full_hww if (route in ("cloud", "web") and not is_chat_fast) else ""
-        )
-    except Exception:
-        pass
     os_info = (
         subprocess.run(
             "lsb_release -d | cut -f2",

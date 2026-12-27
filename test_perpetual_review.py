@@ -26,7 +26,7 @@ Some commits happened.
 ## Integration Plan
 - [ ] Review each commit for applicability
 - [ ] Create skill: `~/.master_ai_skills/<name>/` (for new skills)
-- [ ] Update config: `~/scripts/howwework.txt` or `~/.master_ai_settings`
+- [ ] Update config: `~/.sensei_behavior.md` or `~/.master_ai_settings`
 - [ ] Modify core: `~/scripts/master_ai.py` (specific functions)
 - [ ] Add tests: `~/tests/...`
 

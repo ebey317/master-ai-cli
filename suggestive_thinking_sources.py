@@ -11,6 +11,7 @@ import email
 import json
 import re
 import subprocess
+import sys
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 from email.header import decode_header, make_header
@@ -50,6 +51,34 @@ GOOGLE_API_PYTHON = Path(
     "/home/elijah/.hermes/installs/97e06b4023a304c4/environments/"
     "4cd46783f536493a8b03a9429422ef87/venv/bin/python"
 )
+HERMES_INSTALLS = Path.home() / ".hermes" / "installs"
+
+
+def current_hermes_python(wanted: Path, installs: Path | None = None) -> Path | None:
+    """`wanted` if it still exists, else the newest Hermes Python that has
+    Google's libraries installed; None when there is none.
+
+    2026-12-25: Hermes rebuilds its environments under fresh random folder
+    names when it updates, so a stored path like
+    installs/<id>/environments/<hash>/venv/bin/python goes missing. The
+    Attorney Shield card's check then said "No such file or directory", and
+    the unread-Gmail source above skipped itself without a word."""
+    wanted = Path(wanted)
+    if wanted.exists():
+        return wanted
+    root = HERMES_INSTALLS if installs is None else Path(installs)
+    found = []
+    for py in root.glob("*/environments/*/venv/bin/python"):
+        if not py.exists():
+            continue
+        has_google = any(
+            (py.parent.parent / "lib").glob("python*/site-packages/googleapiclient")
+        )
+        if has_google:
+            found.append((py.parent.parent.stat().st_mtime, py))
+    return max(found)[1] if found else None
+
+
 GMAIL_UNREAD_QUERY = "is:unread in:inbox -category:promotions -category:social"
 
 # The operator's actual multi-address "sensei email bridge" (2026-10-20:
@@ -217,12 +246,13 @@ def gather_gmail_unread() -> list[Candidate]:
     inbox full of mail is one fact ("you have N unread"), not N facts. Raw
     snippet/body text never leaves this function or lands in the candidate/
     audit trail -- only the count and the single newest subject line do."""
-    if not GOOGLE_API_PY.exists() or not GOOGLE_API_PYTHON.exists():
+    google_python = current_hermes_python(GOOGLE_API_PYTHON)
+    if not GOOGLE_API_PY.exists() or google_python is None:
         return []
     try:
         out = subprocess.run(
             [
-                str(GOOGLE_API_PYTHON),
+                str(google_python),
                 str(GOOGLE_API_PY),
                 "gmail",
                 "search",
@@ -593,7 +623,11 @@ def _run_repo_test_check(entry: dict) -> str:
         or (repo / "pytest.ini").exists()
         or (repo / "tests").is_dir()
     ):
-        cmd = ["python3", "-m", "pytest", "-q"]
+        # sys.executable, not PATH "python3": the interpreter running this
+        # product is the one whose site-packages the scheduler installed
+        # pytest into (2026-12-27: PATH python3 was a Hermes venv without
+        # pytest, so every "GREEN" check came back spuriously RED).
+        cmd = [sys.executable, "-m", "pytest", "-q"]
     elif (repo / "package.json").exists():
         cmd = ["npm", "test", "--silent"]
     else:
@@ -928,6 +962,10 @@ def _run_money_org_check(entry: dict) -> str:
             "refused: check_cmd must be a non-empty list of argv strings "
             "(state-file format) — never a shell string"
         )
+    if "/.hermes/installs/" in cmd[0] and not Path(cmd[0]).exists():
+        newer = current_hermes_python(Path(cmd[0]))
+        if newer is not None:
+            cmd = [str(newer), *cmd[1:]]
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     except Exception as e:

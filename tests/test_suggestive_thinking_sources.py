@@ -8,9 +8,14 @@ no network, no real inbox.
 
 from __future__ import annotations
 
+import subprocess
+import tempfile
+import unittest
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from email.utils import format_datetime
+from pathlib import Path
+from unittest import mock
 
 import suggestive_thinking_sources as sts
 from suggestive_thinking import Candidate
@@ -246,3 +251,62 @@ def test_composer_wiring_stops_at_cap(monkeypatch):
 
     sts._compose_count = sts.COMPOSE_CAP_PER_RUN
     assert sts._compose_for_delivery(candidate) is None
+
+
+class HermesPythonMovesTests(unittest.TestCase):
+    """2026-12-25: Hermes rebuilt its environments under new folder names and the
+    stored Python path went missing ("No such file or directory")."""
+
+    def _env(self, root, name, google=True):
+        py = Path(root) / "abc" / "environments" / name / "venv" / "bin" / "python"
+        py.parent.mkdir(parents=True)
+        py.write_text("")
+        if google:
+            (
+                py.parent.parent
+                / "lib"
+                / "python3.11"
+                / "site-packages"
+                / "googleapiclient"
+            ).mkdir(parents=True)
+        return py
+
+    def test_a_missing_path_finds_the_hermes_python_that_has_google(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._env(d, "plain", google=False)
+            good = self._env(d, "fresh")
+            gone = Path(d) / "abc" / "environments" / "old" / "venv" / "bin" / "python"
+            self.assertEqual(sts.current_hermes_python(gone, installs=Path(d)), good)
+
+    def test_a_path_that_still_exists_is_kept(self):
+        with tempfile.TemporaryDirectory() as d:
+            kept = self._env(d, "here", google=False)
+            self._env(d, "other")
+            self.assertEqual(sts.current_hermes_python(kept, installs=Path(d)), kept)
+
+    def test_none_when_no_hermes_python_has_google(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._env(d, "plain", google=False)
+            self.assertIsNone(
+                sts.current_hermes_python(Path(d) / "gone", installs=Path(d))
+            )
+
+    def test_the_money_check_runs_with_the_current_python(self):
+        with tempfile.TemporaryDirectory() as d:
+            good = self._env(d, "fresh")
+            stale = "/home/x/.hermes/installs/abc/environments/old/venv/bin/python"
+            seen = {}
+
+            def fake_run(cmd, **kw):
+                seen["cmd"] = cmd
+                return subprocess.CompletedProcess(cmd, 0, "found 0", "")
+
+            with (
+                mock.patch.object(sts, "HERMES_INSTALLS", Path(d)),
+                mock.patch.object(sts.subprocess, "run", fake_run),
+            ):
+                out = sts._run_money_org_check(
+                    {"payload": {"check_cmd": [stale, "google_api.py", "gmail"]}}
+                )
+            self.assertEqual(seen["cmd"], [str(good), "google_api.py", "gmail"])
+            self.assertTrue(out.startswith("exit 0"))

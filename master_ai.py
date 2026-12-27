@@ -9819,7 +9819,8 @@ def _notice_backup_answered(provider: Any, used_model: Any, slug: Any = None) ->
                 which = f"{used_model}"
             globals()["_BACKUP_ANSWERED"] = slug or str(used_model)
             globals()["_LAST_CLOUD_SLUG"] = slug or ""
-            print(glyphs.tag("→", f"{G}answering with backup:{X} {C}{which}{X}\n"))
+            # One line: glyphs.tag hangs a long model id onto a second line
+            print(f"      →   {G}answering with backup:{X} {C}{which}{X}\n")
         else:
             print(
                 f"{R}      →   no backup model answered either — whole chain failed.{X}\n"
@@ -22814,6 +22815,12 @@ def main() -> None:
         lo = re.sub(r"[.,;]+", " ", lo)
         lo = re.sub(r"\s+", " ", lo).strip()
 
+        # A bare number right after `skill list` or `skill inbox` was shown
+        # means "that one" — resolve it to the matching command directly,
+        # before the model ever sees it (see _LAST_NUMBERED_LIST above).
+        if _resolve_bare_numbered_choice(lo, history):
+            continue
+
         # ── Exit ──────────────────────────────────────────────
         if lo == "x":
             save_session(history)
@@ -22849,16 +22856,7 @@ def main() -> None:
         # uses voice-to-text and "how we work" often comes through as
         # variants like "hww" or "howwework" typed by the tab-completer.
         if lo in ("how we work", "how", "hww", "howwework", "how_we_work"):
-            hww_path = Path.home() / "scripts" / "howwework.txt"
-            try:
-                text = hww_path.read_text(errors="replace")
-            except FileNotFoundError:
-                print(f"  {Y}howwework.txt not found at {hww_path}{X}")
-                continue
-            except Exception as e:
-                print(f"  {R}couldn't read howwework.txt: {e}{X}")
-                continue
-            print(f"\n{BC}══ How We Work ══{X}\n{text}\n{D}──────────────────{X}")
+            print(f"  {Y}howwework.txt was retired - see ~/.sensei_behavior.md{X}")
             continue
 
         # ── Auto-advancing tips carousel ──────────────────────
@@ -25161,6 +25159,35 @@ def _print_skill_draft(p: Any, hint: str = "") -> None:
 
 _SKILL_INBOX_RECENT_S = 7 * 24 * 3600  # "added on their own" lists the last week
 
+# A bare number typed right after `skill list` or `skill inbox` means "that
+# one" — Lijah (2026-12-26): "I should be able to put the number in the chat
+# box and it knows." Sets which list the number refers to; the REPL loop
+# resolves it to `skill run <n>` or `skill inbox save <n>` before the number
+# ever reaches the model (which was never taught either numbering scheme).
+# Expires after _LAST_NUMBERED_LIST_TTL_S so a list shown long ago can't
+# silently hijack an unrelated later message that happens to be all digits.
+_LAST_NUMBERED_LIST: dict = {"kind": None, "at": 0.0}
+_LAST_NUMBERED_LIST_TTL_S = 600  # 10 minutes
+
+
+def _resolve_bare_numbered_choice(lo: str, history: list) -> bool:
+    """True (and dispatches) if `lo` is a bare number referring to the list
+    `_LAST_NUMBERED_LIST` says was shown within the TTL; False (does nothing)
+    otherwise, so the caller falls through to its normal handling."""
+    if not lo.isdigit():
+        return False
+    if not _LAST_NUMBERED_LIST.get("kind"):
+        return False
+    if time.time() - _LAST_NUMBERED_LIST.get("at", 0) > _LAST_NUMBERED_LIST_TTL_S:
+        return False
+    kind = _LAST_NUMBERED_LIST["kind"]
+    _LAST_NUMBERED_LIST["kind"] = None
+    if kind == "skill_list":
+        _handle_skill_cmd(f"skill run {lo}", history)
+    else:
+        _handle_skill_inbox(["save", lo])
+    return True
+
 
 def _skill_inbox_listing() -> None:
     """Everything the idle pass left, in plain words (Lijah 12-24: "i need it to be
@@ -25175,6 +25202,8 @@ def _skill_inbox_listing() -> None:
     ]
     notes, found = ir.list_notes(), ir.list_findings()
     if drafts:
+        _LAST_NUMBERED_LIST["kind"] = "skill_inbox"
+        _LAST_NUMBERED_LIST["at"] = time.time()
         print(f"\n  {_NINJA}🥷 skills waiting for you: {len(drafts)}{X}\n")
         for i, d in enumerate(drafts, 1):
             info = ir.draft_info(d.name)
@@ -25623,6 +25652,8 @@ def _handle_skill_cmd(cmd: str, history: list) -> str:
             # registered; `skill browse <source>` still does that.
             import skill_library as _lib
 
+            _LAST_NUMBERED_LIST["kind"] = "skill_list"
+            _LAST_NUMBERED_LIST["at"] = time.time()
             for _line in _lib.format_library().splitlines():
                 print(f"  {_line}" if _line else "")
         elif _sub == "browse":
@@ -25647,40 +25678,61 @@ def _handle_skill_cmd(cmd: str, history: list) -> str:
                 re.IGNORECASE | re.DOTALL,
             )
             if not _m:
-                print(f"  {W}usage: skill run <name> [<json-params>|<session-id>]{X}")
+                print(
+                    f"  {W}usage: skill run <name-or-number> [<json-params>|<session-id>]{X}"
+                )
                 print(
                     f'  {D}example: skill run google-workspace {{"command": "gmail.search", "args": {{"query": "is:unread", "max": 5}}}}{X}'
                 )
             else:
-                try:
-                    _spec = _parse_run_skill_payload(
-                        f"{_m.group(1)} {_m.group(2)}".strip()
-                    )
-                except Exception as e:
-                    print(f"  {W}invalid skill run payload: {e}{X}")
-                    _spec = None
-                if _spec is None:
-                    print(
-                        f"  {W}could not parse skill name/params — usage: skill run <name> [<json-params>]{X}"
-                    )
+                # A bare number (e.g. "skill run 3") refers to the position
+                # printed by `skill list` — resolve it to that skill's real
+                # name before anything else, since _parse_run_skill_payload
+                # only ever understood names, not list positions.
+                _run_target = _m.group(1)
+                if _run_target.isdigit():
+                    import skill_library as _lib
+
+                    _picked = _lib.skill_by_index(int(_run_target))
+                    if _picked is None:
+                        print(
+                            f"  {W}no skill at position {_run_target} — run `skill list` to see the numbers{X}"
+                        )
+                        _run_target = None
+                    else:
+                        _run_target = _picked.name
+                if _run_target is None:
+                    pass
                 else:
                     try:
-                        import skill_runtime as _sr
-
-                        _state = _sr.run_skill(
-                            _spec["name"],
-                            _spec.get("params") or {},
-                            session_id=_spec.get("session_id"),
-                            resume=bool(
-                                _spec.get("resume") and _spec.get("session_id")
-                            ),
+                        _spec = _parse_run_skill_payload(
+                            f"{_run_target} {_m.group(2)}".strip()
                         )
-                        log(
-                            f"SKILL_REPL_RUN: {_state.skill_name} session={_state.session_id} step={_state.current_step}"
-                        )
-                        print(f"  {_skill_state_reply(_state, history)}")
                     except Exception as e:
-                        print(f"  {W}skill run error: {type(e).__name__}: {e}{X}")
+                        print(f"  {W}invalid skill run payload: {e}{X}")
+                        _spec = None
+                    if _spec is None:
+                        print(
+                            f"  {W}could not parse skill name/params — usage: skill run <name-or-number> [<json-params>]{X}"
+                        )
+                    else:
+                        try:
+                            import skill_runtime as _sr
+
+                            _state = _sr.run_skill(
+                                _spec["name"],
+                                _spec.get("params") or {},
+                                session_id=_spec.get("session_id"),
+                                resume=bool(
+                                    _spec.get("resume") and _spec.get("session_id")
+                                ),
+                            )
+                            log(
+                                f"SKILL_REPL_RUN: {_state.skill_name} session={_state.session_id} step={_state.current_step}"
+                            )
+                            print(f"  {_skill_state_reply(_state, history)}")
+                        except Exception as e:
+                            print(f"  {W}skill run error: {type(e).__name__}: {e}{X}")
         elif _sub == "resume":
             # Distinct from `skill run <name> <session-id>` (same
             # effect) only in that it validates a session id is

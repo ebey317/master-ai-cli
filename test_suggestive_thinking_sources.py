@@ -319,6 +319,10 @@ def test_gather_all_combines_all_sources(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(src, "gather_gmail_unread", lambda: [])
     monkeypatch.setattr(src, "gather_email_bridge_unread", lambda: [])
+    # gather_mail_content too: unmocked, it imports gmail_mail and reads the
+    # operator's real inbox over the network — a live message then shows up
+    # as a phantom 4th candidate (2026-12-27: this is what broke this test).
+    monkeypatch.setattr(src, "gather_mail_content", lambda: [])
     monkeypatch.setattr(src, "gather_sensei_chats", lambda: [])
     monkeypatch.setattr(
         src, "gather_grant_deadlines", lambda: [Candidate(source="g", headline="gh")]

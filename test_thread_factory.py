@@ -428,7 +428,12 @@ def test_config_load_uses_the_callers_values_not_hardcoded_defaults(tmp_path):
     assert config.repo_visibility == "public"
     assert config.live_repo_cap == 5
     assert "ebey317" not in config.github_owner
-    assert str(Path.home() / ".hermes") not in str(config.sessions_dir)
+    # Guard against the hardcoded default, not against the string
+    # "~/.hermes" anywhere: pytest's tmp_path lives under
+    # ~/.hermes/cache/scratch on this box (TMPDIR), which made a substring
+    # check false-fail even though the caller's value was used verbatim
+    # (2026-12-27).
+    assert config.sessions_dir != Path.home() / ".hermes" / "webui" / "sessions"
 
 
 def test_config_load_fails_loudly_when_github_owner_missing(tmp_path):

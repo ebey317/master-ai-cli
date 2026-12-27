@@ -92,14 +92,17 @@ def installed_skills() -> list:
 
 
 def format_library(skills: Any = None) -> str:
-    """The list as plain lines, grouped by folder."""
+    """The list as plain lines, numbered, grouped by folder. The number is
+    position in this same list (1-based) — skill_by_index() uses the
+    identical order, so "skill run 3" matches what's printed here."""
     skills = installed_skills() if skills is None else list(skills)
     if not skills:
         return "no skills installed yet. `skill learn` makes one from this chat."
     out = [f"your skills ({len(skills)})"]
     width = min(max(len(s.name) for s in skills), 28)
+    num_width = len(str(len(skills)))
     folder = None
-    for s in skills:
+    for i, s in enumerate(skills, start=1):
         if s.folder != folder:
             folder = s.folder
             out.append(f"\n{folder}")
@@ -109,8 +112,20 @@ def format_library(skills: Any = None) -> str:
             else s.description[: DESC_MAX - 1].rstrip() + "…"
         )
         mark = "  [runs]" if s.runs else ""
-        out.append(f"  {s.name:<{width}}  {desc or '(no description)'}{mark}")
+        out.append(
+            f"  {i:>{num_width}}. {s.name:<{width}}  {desc or '(no description)'}{mark}"
+        )
     out.append(
-        "\nskill browse <source> finds more · skill learn makes one from this chat · skill run <name> runs one marked [runs]"
+        "\nskill browse <source> finds more · skill learn makes one from this chat · skill run <name-or-number> runs one marked [runs]"
     )
     return "\n".join(out)
+
+
+def skill_by_index(n: int, skills: Any = None) -> SkillInfo | None:
+    """The skill at position n (1-based) in the exact order format_library()
+    numbers them, or None if n is out of range. Lets a bare number from
+    `skill list` be used as `skill run <n>` without re-deriving the sort."""
+    skills = installed_skills() if skills is None else list(skills)
+    if n < 1 or n > len(skills):
+        return None
+    return skills[n - 1]

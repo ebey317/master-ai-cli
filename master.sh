@@ -652,7 +652,7 @@ main_menu() {
     row  "8" "Review chat sessions"           "9" "Capture idea or POC"
 
     section "SETUP"
-    row "10" "Working agreement"             "11" "API keys"
+    row "10" "Behavior profile"             "11" "API keys"
     row "12" "Clean and tune this PC"        "13" "Learn Python and AI"
     row "14" "Uninstall Master AI"           "15" "Add user profile"
     row "16" "Projects and pinned tasks"     "17" "Switch user profile"
@@ -705,7 +705,7 @@ main_menu() {
             pause_read ;;
         8)  view_sessions; pause_read ;;
         9)  prompt_idea; pause_read ;;
-        10) less ~/scripts/howwework.txt ;;
+        10) less ~/.sensei_behavior.md ;;
         11) bash ~/scripts/update_keys.sh; pause_read ;;
         12) sudo bash ~/scripts/system_tune.sh; pause_read ;;
         13) bash ~/scripts/learn.sh; pause_read ;;

@@ -1537,7 +1537,7 @@ def _api_prompt(prompt, *, source="", page_context=None, schedule_id="",
         "If the browser task depends on user-named documents, use local READ/RUN extraction first; browser screenshots are verification/fallback, not the document source.",
         "The HTTP API will return directives as actions[] for the extension to confirm.",
         "Do not say a browser action has been completed until [PREVIOUS ROUND RESULTS] shows the extension completed it.",
-        "Do not emit DONE in the same reply as BROWSER_* directives; wait for the extension's results first.",
+        "Normally do not emit DONE in the same reply as BROWSER_* directives; wait for the extension's results first. Exception: when the user explicitly asks you to emit a `DONE: <summary>` line in that same reply, include it on its own line - the backend keeps the turn open (non-terminal) while browser actions are pending, so the DONE line never claims the browser work finished.",
     ])
     if round_num and round_num > 1:
         lines.append(
