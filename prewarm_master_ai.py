@@ -14,6 +14,26 @@ import json
 import urllib.request
 
 
+def _pulled_models(timeout=5):
+    """Model names already on disk in local Ollama — never trigger a pull."""
+    req = urllib.request.Request("http://localhost:11434/api/tags")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = json.loads(r.read())
+    return [m.get("name", "") for m in data.get("models", []) if m.get("name")]
+
+
+def _router_local_model():
+    """The model the router really picks: hardware_model.pick_local_model()
+    (RAM tier + what's pulled), the same call routing.DEFAULT_LOCAL_MODEL
+    uses. Never a hard-coded model name."""
+    try:
+        import hardware_model
+
+        return hardware_model.pick_local_model()
+    except Exception:
+        return ""
+
+
 def _generate(model, prompt, timeout=360):
     payload = {
         "model": model,
@@ -31,8 +51,20 @@ def _generate(model, prompt, timeout=360):
 
 
 def main():
+    model = _router_local_model()
+    if not model:
+        print("prewarm skipped: no local model could be picked")
+        return
+    try:
+        have = _pulled_models()
+    except Exception as e:
+        print(f"prewarm skipped: ollama tags failed: {e}")
+        return
+    if model not in have:
+        print(f"prewarm skipped: {model} not pulled (no downloads)")
+        return
     warmups = [
-        ("master-ai", "You are Sensei. Reply with the single word: ready."),
+        (model, "You are Sensei. Reply with the single word: ready."),
     ]
     ok = []
     failed = []

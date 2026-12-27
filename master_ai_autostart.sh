@@ -8,7 +8,10 @@
 #   2. write the desired name to ~/.master_ai_session_name
 # Falls back to "master-ai".
 SESSION="${SENSEI_SESSION_NAME:-$(cat ~/.master_ai_session_name 2>/dev/null || echo master-ai)}"
-SUPERVISOR='cd ~ && while true; do python3 ~/scripts/master_ai.py; EXIT=$?; if [ $EXIT -eq 0 ]; then echo "Master AI exited cleanly."; break; fi; if [ $EXIT -eq 42 ]; then echo "kick requested — restarting..."; sleep 1; continue; fi; echo "[$(date)] Master AI crashed (exit=$EXIT) — restarting in 3s..." | tee -a ~/scripts/master.crash.log; sleep 3; done'
+# ASCII hyphens, not an em-dash -- harmless either way (the real bug fixed
+# below was the C-c/C-u pairing, not this), kept plain since this string
+# gets typed character-for-character into a real shell.
+SUPERVISOR='cd ~ && while true; do python3 ~/scripts/master_ai.py; EXIT=$?; if [ $EXIT -eq 99 ]; then echo "Master AI exited (user quit)."; break; fi; if [ $EXIT -eq 0 ]; then echo "Master AI exited cleanly."; break; fi; if [ $EXIT -eq 42 ]; then echo "kick requested - restarting..."; sleep 1; continue; fi; echo "[$(date)] Master AI crashed (exit=$EXIT) - restarting in 3s..." | tee -a ~/scripts/master.crash.log; sleep 3; done'
 
 # Use current client dimensions instead of a hardcoded size so the TUI auto-fits
 # any terminal (small phone, big monitor, resized window).
@@ -37,7 +40,19 @@ fi
 tmux resize-window -t "$SESSION" -A 2>/dev/null || true
 
 # If Master AI is not currently running inside the session, start it.
+#
+# C-c and C-u are sent as two SEPARATE tmux send-keys calls with their own
+# delays, never `tmux send-keys ... C-c C-u` in one call. Verified live,
+# isolated one variable at a time (2026-11-01): the combined-call form
+# reliably corrupts the SUPERVISOR line that follows into a mangled
+# "d: command not found" fragment and silently never launches Master AI
+# at all -- splitting the two keystrokes apart is what actually fixes it
+# (an em-dash in the string was a red herring from an earlier, confounded
+# test: removing it alone did nothing; this split is the real fix).
 if ! tmux list-panes -t "$SESSION" -F '#{pane_current_command}' 2>/dev/null | grep -q master_ai.py; then
-    tmux send-keys -t "$SESSION" C-c C-u
+    tmux send-keys -t "$SESSION" C-c
+    sleep 0.3
+    tmux send-keys -t "$SESSION" C-u
+    sleep 0.3
     tmux send-keys -t "$SESSION" "$SUPERVISOR" Enter
 fi
