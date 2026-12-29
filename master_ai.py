@@ -6549,6 +6549,21 @@ def _ask_groq(
         return None
 
 
+_KEY_CURSORS: dict[str, int] = {}
+
+
+def _rotating_keys(name: str, keys: Any) -> list:
+    """Round-robin key order: alternate the starting key each call so two
+    keys share the load (NVIDIA 40 RPM x 2; OpenRouter free key x 2).
+    Callers still fall through to the next key on a 429/401."""
+    pool = [k for k in keys if k]
+    if not pool:
+        return []
+    idx = _KEY_CURSORS.get(name, 0) % len(pool)
+    _KEY_CURSORS[name] = idx + 1
+    return pool[idx:] + pool[:idx]
+
+
 def _ask_nvidia(
     messages: Any,
     model: Any,
@@ -6578,7 +6593,7 @@ def _ask_nvidia(
             f"nvidia/{label}: model tombstoned (404 not found for account)"
         )
         return None
-    keys = [k for k in (KEYS.get("nvidia"), KEYS.get("nvidia2")) if k]
+    keys = _rotating_keys("nvidia", (KEYS.get("nvidia"), KEYS.get("nvidia2")))
     if not keys:
         globals()["_LAST_CLOUD_ERROR"] = f"nvidia/{label}: no NVIDIA_API_KEY found"
         return None
@@ -8000,7 +8015,10 @@ def _ask_openrouter(
     passes through, means no future caller (this file's own live self-edit
     loop included) can slip a non-":free" model past it again.
     2026-09-11: the 550B-parameter free models are very slow on OpenRouter;
-    give them a longer timeout so they don't get aborted mid-generation."""
+    give them a longer timeout so they don't get aborted mid-generation.
+    2026-12-29: rotate between the two real OpenRouter keys (openrouter +
+    openrouter2) so a free-tier 429 on one key tries the other before the
+    shared free-pool circuit trips."""
     if not str(model or "").endswith(":free"):
         log(
             f"OPENROUTER_BLOCKED [{label}]: non-free model '{model}' refused (free-only policy)"
@@ -8016,15 +8034,16 @@ def _ask_openrouter(
             f"openrouter/{label}: paused after an earlier {_why}, retrying in {_wait}s"
         )
         return None
-    key = KEYS.get("openrouter")
-    if not key:
+    keys = _rotating_keys(
+        "openrouter", (KEYS.get("openrouter"), KEYS.get("openrouter2"))
+    )
+    if not keys:
         globals()["_LAST_CLOUD_ERROR"] = (
             f"openrouter/{label}: no OPENROUTER_API_KEY found"
         )
         return None
     _orig_messages = messages
     messages = _inject_identity(messages)
-    log(f"CLOUD [openrouter/{label}]")
     payload: dict[str, Any] = {"model": model, "messages": messages}
     # /reasoning knob: OpenRouter lanes used to ignore it entirely.
     _rp = (
@@ -8035,98 +8054,111 @@ def _ask_openrouter(
     if _rp:
         payload["reasoning"] = _rp
     data = json.dumps(payload).encode()
-    req = urllib.request.Request(
-        "https://openrouter.ai/api/v1/chat/completions",
-        data=data,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {key}",
-            "HTTP-Referer": "http://localhost",
-            "X-Title": "master-ai",
-        },
-    )
-    try:
-        result = _chat_completion_json(req, timeout)
-        tokens = result.get("usage", {}).get("total_tokens", 0)
-        _record_real_ctx_tokens(model, tokens)
-        if tokens:
-            try:
-                kf = str(Path.home() / ".master_ai_keys")
-                with open(kf) as _rf:
-                    kd = json.load(_rf)
-                from datetime import date as _d
+    for key in keys:
+        log(f"CLOUD [openrouter/{label}]")
+        req = urllib.request.Request(
+            "https://openrouter.ai/api/v1/chat/completions",
+            data=data,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {key}",
+                "HTTP-Referer": "http://localhost",
+                "X-Title": "master-ai",
+            },
+        )
+        try:
+            result = _chat_completion_json(req, timeout)
+            tokens = result.get("usage", {}).get("total_tokens", 0)
+            _record_real_ctx_tokens(model, tokens)
+            if tokens:
+                try:
+                    kf = str(Path.home() / ".master_ai_keys")
+                    with open(kf) as _rf:
+                        kd = json.load(_rf)
+                    from datetime import date as _d
 
-                today = _d.today().isoformat()
-                if kd.get("openrouter_tokens_date") != today:
-                    kd["openrouter_tokens_today"] = 0
-                    kd["openrouter_tokens_date"] = today
-                kd["openrouter_tokens_today"] = (
-                    kd.get("openrouter_tokens_today", 0) + tokens
+                    today = _d.today().isoformat()
+                    if kd.get("openrouter_tokens_date") != today:
+                        kd["openrouter_tokens_today"] = 0
+                        kd["openrouter_tokens_date"] = today
+                    kd["openrouter_tokens_today"] = (
+                        kd.get("openrouter_tokens_today", 0) + tokens
+                    )
+                    with open(kf, "w") as _wf:
+                        json.dump(kd, _wf, indent=2)
+                    os.chmod(kf, 0o600)
+                except Exception:
+                    pass
+            return result["choices"][0]["message"]["content"]
+        except urllib.error.HTTPError as e:
+            code = e.code
+            if code == 400 and _rp:
+                # Some models reject a reasoning setting they do not support
+                # (or cannot turn off). Try once more without it.
+                log(f"OPENROUTER [{label}]: HTTP 400 with reasoning, retrying without")
+                return _ask_openrouter(
+                    _orig_messages, model, label, timeout, _with_reasoning=False
                 )
-                with open(kf, "w") as _wf:
-                    json.dump(kd, _wf, indent=2)
-                os.chmod(kf, 0o600)
-            except Exception:
-                pass
-        return result["choices"][0]["message"]["content"]
-    except urllib.error.HTTPError as e:
-        code = e.code
-        if code == 400 and _rp:
-            # Some models reject a reasoning setting they do not support
-            # (or cannot turn off). Try once more without it.
-            log(f"OPENROUTER [{label}]: HTTP 400 with reasoning, retrying without")
-            return _ask_openrouter(
-                _orig_messages, model, label, timeout, _with_reasoning=False
-            )
-        diag = {
-            401: "AUTH FAIL — check API key",
-            403: "AUTH FAIL — check API key",
-            429: "RATE LIMIT hit",
-            402: "OUT OF CREDITS",
-        }.get(code, f"HTTP {code}")
-        log(f"OPENROUTER_ERROR [{label}]: {diag}")
-        if code == 401:
-            globals()["_LAST_CLOUD_ERROR"] = f"openrouter/{label}: key rejected (401)"
-        elif code == 403:
-            globals()["_LAST_CLOUD_ERROR"] = (
-                f"openrouter/{label}: key not allowed (403)"
-            )
-        elif code == 402:
-            globals()["_LAST_CLOUD_ERROR"] = f"openrouter/{label}: out of credits (402)"
-        elif code >= 500:
-            globals()["_LAST_CLOUD_ERROR"] = f"openrouter/{label}: server error {code}"
-        if code == 429:
-            _cloud_trip(provider_key, "rate limit", 30)
-            globals()["_LAST_CLOUD_ERROR"] = (
-                f"openrouter/{label}: rate limited (429), paused 30s"
-            )
-            # 2026-09-25: OpenRouter's free-tier limit is account-wide (20
-            # req/min, 50/day per their own docs), not per-model -- every
-            # ":free" slug draws from the same pool. Confirmed live: 8+
-            # distinct free slugs 429'd back to back over ~2.5 minutes
-            # while ask_cloud_openrouter_generic() cycled through them one
-            # at a time, each attempt a real wasted HTTP round-trip against
-            # an already-known-exhausted quota, before finally falling
-            # through to NVIDIA. Trip a SHARED pool circuit too (we already
-            # know model ends in ":free" -- checked at the top of this
-            # function) so the generic loop can recognize "the whole free
-            # pool is out" after the first 429 instead of learning it 6
-            # separate times.
-            _cloud_trip("openrouter-free-pool", "rate limit", 30)
-        elif code == 404:
-            _cloud_trip(provider_key, "model unavailable", 300)
-            globals()["_LAST_CLOUD_ERROR"] = (
-                f"openrouter/{label}: model unavailable (404), paused 300s"
-            )
-        return None
-    except Exception as e:
-        log(f"OPENROUTER_ERROR [{label}]: {e}")
-        if _network_error(e):
-            globals()["_LAST_CLOUD_ERROR"] = (
-                f"openrouter/{label}: timed out after {timeout}s"
-            )
-            _cloud_trip_network(e, 60)
-        return None
+            diag = {
+                401: "AUTH FAIL — check API key",
+                403: "AUTH FAIL — check API key",
+                429: "RATE LIMIT hit",
+                402: "OUT OF CREDITS",
+            }.get(code, f"HTTP {code}")
+            log(f"OPENROUTER_ERROR [{label}]: {diag}")
+            if code == 401:
+                globals()["_LAST_CLOUD_ERROR"] = (
+                    f"openrouter/{label}: key rejected (401)"
+                )
+            elif code == 403:
+                globals()["_LAST_CLOUD_ERROR"] = (
+                    f"openrouter/{label}: key not allowed (403)"
+                )
+            elif code == 402:
+                globals()["_LAST_CLOUD_ERROR"] = (
+                    f"openrouter/{label}: out of credits (402)"
+                )
+            elif code >= 500:
+                globals()["_LAST_CLOUD_ERROR"] = (
+                    f"openrouter/{label}: server error {code}"
+                )
+            if code in (401, 403, 429) and key != keys[-1]:
+                # The other OpenRouter key has its own free-tier pool.
+                log(f"OPENROUTER_PINGPONG [{label}]: {code} on key, trying next key")
+                continue
+            if code == 429:
+                _cloud_trip(provider_key, "rate limit", 30)
+                globals()["_LAST_CLOUD_ERROR"] = (
+                    f"openrouter/{label}: rate limited (429), paused 30s"
+                )
+                # 2026-09-25: OpenRouter's free-tier limit is account-wide (20
+                # req/min, 50/day per their own docs), not per-model -- every
+                # ":free" slug draws from the same pool. Confirmed live: 8+
+                # distinct free slugs 429'd back to back over ~2.5 minutes
+                # while ask_cloud_openrouter_generic() cycled through them one
+                # at a time, each attempt a real wasted HTTP round-trip against
+                # an already-known-exhausted quota, before finally falling
+                # through to NVIDIA. Trip a SHARED pool circuit too (we already
+                # know model ends in ":free" -- checked at the top of this
+                # function) so the generic loop can recognize "the whole free
+                # pool is out" after the first 429 instead of learning it 6
+                # separate times. Only trip it once every key is exhausted.
+                _cloud_trip("openrouter-free-pool", "rate limit", 30)
+            elif code == 404:
+                _cloud_trip(provider_key, "model unavailable", 300)
+                globals()["_LAST_CLOUD_ERROR"] = (
+                    f"openrouter/{label}: model unavailable (404), paused 300s"
+                )
+            return None
+        except Exception as e:
+            log(f"OPENROUTER_ERROR [{label}]: {e}")
+            if _network_error(e):
+                globals()["_LAST_CLOUD_ERROR"] = (
+                    f"openrouter/{label}: timed out after {timeout}s"
+                )
+                _cloud_trip_network(e, 60)
+            return None
+    return None
 
 
 _META_CHAT_MODELS = (

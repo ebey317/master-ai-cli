@@ -60,6 +60,21 @@ def test_one_failure_does_not_condemn_a_lane():
         assert lh.is_known_bad("nvidia") is False
 
 
+def test_dead_lane_verdict_expires_and_is_retried():
+    """A skipped lane must become eligible again after STALE_AFTER_S;
+    otherwise it never records another sample and stays dead forever."""
+    with tempfile.TemporaryDirectory() as td:
+        lh = _use_temp_health(td)
+        for _ in range(4):
+            lh.record("opencode", False, 0.2)
+        assert lh.is_known_bad("opencode") is True
+        raw = json.loads(Path(lh.HEALTH_FILE).read_text())
+        raw["lanes"]["opencode"]["last_ts"] = int(lh._now()) - lh.STALE_AFTER_S - 60
+        Path(lh.HEALTH_FILE).write_text(json.dumps(raw))
+        assert lh.is_known_bad("opencode") is False
+        assert "opencode" in lh.best_alternative(["opencode", "nvidia"])
+
+
 def test_known_fast_requires_repeated_success_and_low_latency():
     with tempfile.TemporaryDirectory() as td:
         lh = _use_temp_health(td)

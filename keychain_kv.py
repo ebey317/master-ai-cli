@@ -17,6 +17,9 @@ for good — add a provider here once, every consumer sees it.
 
 _KV_KEY_MAP = {
     "OPENROUTER_API_KEY": "openrouter",
+    # Second real OpenRouter key (validated 2026-12-29). Free-tier limits are
+    # per key, so _ask_openrouter rotates between openrouter and openrouter2.
+    "CUSTOM_OPENROUTER_KEY": "openrouter2",
     "GROQ_API_KEY": "groq",
     "GEMINI_API_KEY": "gemini",
     "ANTHROPIC_CONSOLE_KEY": "anthropic",

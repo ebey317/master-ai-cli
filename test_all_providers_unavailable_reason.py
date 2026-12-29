@@ -200,6 +200,7 @@ class TestOpenRouterUnavailableReason(unittest.TestCase):
         self._orig_keys = dict(master_ai.KEYS)
         self._orig_circuits = dict(master_ai._ROUTING_CLOUD_CIRCUITS)
         master_ai.KEYS["openrouter"] = "fake-or-key"
+        master_ai.KEYS.pop("openrouter2", None)
 
     def tearDown(self):
         master_ai._cloud_allowed = self._orig_cloud_allowed
@@ -335,6 +336,7 @@ class TestOpenRouterUnavailableReason(unittest.TestCase):
         master_ai._cloud_allowed = lambda *_: True
         master_ai._inject_identity = lambda msgs: msgs
         master_ai.KEYS.pop("openrouter", None)
+        master_ai.KEYS.pop("openrouter2", None)
         result = master_ai._ask_openrouter(
             [{"role": "user", "content": "hi"}],
             "nvidia/nemotron:free",

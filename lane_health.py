@@ -38,6 +38,11 @@ Each sample is [ok(0|1), latency_s]. Only the most recent
 `MAX_SAMPLES` are kept, so the file stays small and old evidence decays
 out on its own — a lane that used to be slow and is fast now gets a fresh
 score without any manual reset.
+
+A "dead" verdict also expires: when every recent sample failed, the lane
+is skipped for `STALE_AFTER_S`, then treated as unknown and tried again.
+Without that expiry a skipped lane never gets another sample, so it can
+never recover — it stays blacklisted forever.
 """
 
 import json
@@ -51,6 +56,9 @@ MAX_SAMPLES = 12
 # A lane needs this many attempts before "failed every time" counts as
 # dead. Below that, one bad call (a network blip) is not a verdict.
 MIN_SAMPLES_FOR_DEAD = 3
+# A dead verdict expires after this long so the lane is retried; otherwise
+# a skipped lane never records another sample and stays dead forever.
+STALE_AFTER_S = 6 * 3600
 # Below this success rate a lane is treated as failing.
 OK_RATE_FLOOR = 0.5
 
@@ -108,6 +116,7 @@ def snapshot() -> dict:
         lanes = _load().get("lanes", {})
     except Exception:
         lanes = {}
+    now = _now()
     for lane, entry in lanes.items():
         samples = entry.get("samples") or []
         if not samples:
@@ -129,11 +138,16 @@ def snapshot() -> dict:
             num += lat * w
             den += w
         ewma = num / den if den else 0.0
+        try:
+            last_ts = float(entry.get("last_ts") or 0)
+        except Exception:
+            last_ts = 0.0
+        stale = last_ts > 0 and (now - last_ts) > STALE_AFTER_S
         out[lane] = {
             "n": n,
             "ok_rate": round(ok_rate, 3),
             "ewma_latency": round(ewma, 3),
-            "bad": n >= MIN_SAMPLES_FOR_DEAD and ok_rate <= 0.0,
+            "bad": n >= MIN_SAMPLES_FOR_DEAD and ok_rate <= 0.0 and not stale,
         }
     return out
 
