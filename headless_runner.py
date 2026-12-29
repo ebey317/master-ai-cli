@@ -697,6 +697,37 @@ class HeadlessRunner:
         return checkpoints.rewind(self.session_id, self.checkpoints[-1].name)
 
 
+def announce_headless_start(task: str) -> None:
+    """Show a desktop popup that Sensei started a headless (no-window) run.
+
+    The person at the computer must always know when an agent is working where
+    they can't see it. Popup only (never a phone push), and never during tests.
+    Set MASTER_AI_NO_HEADLESS_NOTICE=1 to turn it off.
+    """
+    if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get(
+        "MASTER_AI_NO_HEADLESS_NOTICE"
+    ):
+        return
+    notify = Path.home() / "scripts" / "sensei-notify.sh"
+    if not notify.exists():
+        return
+    short = " ".join(task.split())[:140]
+    try:
+        subprocess.Popen(
+            [
+                str(notify),
+                "Headless agent started",
+                f"Sensei started in the background (no chat window): {short}",
+                "normal",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="master-ai", description="Master AI CLI")
     parser.add_argument("--setup", action="store_true", help="Run setup wizard")
@@ -757,6 +788,7 @@ def main(argv: list[str] | None = None) -> int:
         json_output=args.json,
         model=args.model,
     )
+    announce_headless_start(args.task or f"task file {args.task_file}")
     if args.json:
         # --json output is for scripts: stdout must be exactly one JSON
         # document. Lane notices ("answering with backup: ...") used to print

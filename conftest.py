@@ -213,6 +213,45 @@ def _keep_tests_out_of_lijahs_real_files(monkeypatch, tmp_path):
     yield
 
 
+# The real session log, resolved once at import (before any test patches HOME).
+_REAL_MASTER_LOG = Path.home() / "scripts" / "master.log"
+
+
+@pytest.fixture(autouse=True)
+def _keep_tests_out_of_the_real_master_log(monkeypatch, tmp_path):
+    """No test may append to ~/scripts/master.log, at any level of the repo.
+
+    The same guard used to live only in tests/conftest.py, and a pytest
+    conftest applies only to the subtree below its directory. pyproject sets
+    testpaths = ["."], so the root-level test files (test_mcp_call.py,
+    test_test_failures_are_results.py) ran with NO log isolation. Their
+    process_reply / _run_mcp_call_spec calls with fake commands (stub/echo,
+    the blocked "somepkg --help", the failing "python3 build.py") landed
+    every MCP_CALL_OK, MCP_CALL_FAIL, CHAIN_BLOCKED_FEEDBACK and
+    CHAIN_EXEC_FAIL_FEEDBACK line in the real session log.
+
+    Each module binds its own LOG_FILE at import (master_ai, validation_gate,
+    sensei_router, sensei_tables), so patching one leaves the rest writing to
+    the real file. Import the known log owners so they are in sys.modules,
+    then point every loaded module whose LOG_FILE is the real log at a
+    throwaway file for the length of the test.
+    """
+    for name in ("sensei_tables", "validation_gate", "sensei_router", "master_ai"):
+        try:
+            __import__(name)
+        except Exception:  # noqa: BLE001 - an absent module has nothing to guard
+            pass
+    scratch = tmp_path / "master.log"
+    for mod in list(sys.modules.values()):
+        try:
+            current = getattr(mod, "LOG_FILE", None)
+        except Exception:  # noqa: BLE001 - odd modules must not break a test
+            continue
+        if current is not None and str(current) == str(_REAL_MASTER_LOG):
+            monkeypatch.setattr(mod, "LOG_FILE", scratch)
+    yield
+
+
 def pytest_configure(config):
     if os.environ.get("MCLI_SKIP_ENV_TESTS", "0") in ("1", "true", "True", "yes"):
         config.addinivalue_line(
