@@ -8,8 +8,25 @@ helpers replace each of those stops. Nothing here imports master_ai.
 from __future__ import annotations
 
 import os
+import re
 import threading
 from collections.abc import Callable
+
+# 2026-12-29, live: "walk me through" got the whole answer `<tool_call>` --
+# the model opened a native tool call and the reply stopped there. It is not
+# empty, so the retry never fired and the stub was shown as the answer. A
+# reply made only of tool-call tags carries nothing; treat it as empty.
+_DEAD_STUB = re.compile(
+    r"^\s*(?:</?\s*(?:tool_calls?|function_calls?|invoke|tool_use)\s*>|<\|tool_call\|>|\s)+\s*$",
+    re.IGNORECASE,
+)
+
+
+def usable(reply: str | None) -> str | None:
+    """The reply, or None when it is empty or only an unfinished tool-call tag."""
+    if not reply or _DEAD_STUB.match(reply):
+        return None
+    return reply
 
 
 def _env_int(name: str, default: int) -> int:
@@ -64,14 +81,14 @@ def ask_with_patience(
     `stop` ends the wait at once. `give_up` is for failures that retrying
     cannot fix (a privacy block, say).
     """
-    reply = call()
+    reply = usable(call())
     for attempt, delay in enumerate(delays, 1):
         if reply or give_up():
             break
         notify(attempt, delay)
         if stop.wait(delay):
             break
-        reply = call()
+        reply = usable(call())
     return reply
 
 

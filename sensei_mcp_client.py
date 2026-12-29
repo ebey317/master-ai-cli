@@ -726,18 +726,32 @@ class StreamableHttpMcpClient:
         return {"ok": True, "tools": tools, "error": "", "server_info": server_info}
 
 
+def _entry_headers(entry: dict) -> dict:
+    """The entry's own headers, plus a fresh sign-in token for a connector
+    marked `oauth` (2026-12-29, Canva). The token is read per call from
+    mcp_oauth's private file, never stored in servers.json."""
+    headers = dict(entry.get("headers") or {})
+    if entry.get("oauth") and entry.get("name"):
+        import mcp_oauth
+
+        token = mcp_oauth.bearer(entry["name"])
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
 def make_client(entry: dict):
     """Build the right client from a catalog entry."""
     transport = (entry.get("transport") or "").lower()
     if transport in ("http", "streamable", "streamable-http"):
-        return StreamableHttpMcpClient(entry["url"], headers=entry.get("headers") or {})
+        return StreamableHttpMcpClient(entry["url"], headers=_entry_headers(entry))
     if transport == "sse":
-        return SseMcpClient(entry["url"], headers=entry.get("headers") or {})
+        return SseMcpClient(entry["url"], headers=_entry_headers(entry))
     if entry.get("url") and not entry.get("command"):
         # A URL entry with no transport tag is a remote server; streamable
         # HTTP is the current default. Never fall through to stdio here —
         # that path would KeyError on the missing command.
-        return StreamableHttpMcpClient(entry["url"], headers=entry.get("headers") or {})
+        return StreamableHttpMcpClient(entry["url"], headers=_entry_headers(entry))
     return StdioMcpClient(
         entry["command"], entry.get("args", []), env=entry.get("env") or {}
     )
@@ -936,7 +950,9 @@ def parse_add_args(rest: list):
     return rest[0], " ".join(rest[1:]), transport
 
 
-def add_server(name: str, target: str, transport: str = "") -> dict:
+def add_server(
+    name: str, target: str, transport: str = "", oauth: bool = False
+) -> dict:
     """Register a server, then PROBE it. Never silently trusts config.
     Returns {"ok": bool, "message": str, "entry": dict}."""
     name = (name or "").strip()
@@ -968,7 +984,16 @@ def add_server(name: str, target: str, transport: str = "") -> dict:
                 "message": f"{t} transport needs an http(s) URL",
                 "entry": None,
             }
-        entry = {"transport": t, "url": target, "headers": {}, "env": {}}
+        entry: dict[str, Any] = {
+            "transport": t,
+            "url": target,
+            "headers": {},
+            "env": {},
+        }
+        if oauth:
+            # Signed in through mcp_oauth first; the probe below needs the
+            # name to find that sign-in, so set both before probing.
+            entry.update(oauth=True, name=name)
     else:
         parts = shlex.split(target)
         if not parts:

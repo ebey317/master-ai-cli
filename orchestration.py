@@ -2989,7 +2989,9 @@ def handle(
                 # deepseek-r1 and every other catalog id.
                 provider = "openrouter"
             try:
-                cloud_reply = ask_cloud(history, provider=provider)
+                # usable(): a reply that is only `<tool_call>` counts as empty,
+                # so the 3-try retry below runs instead of showing the stub.
+                cloud_reply = longjob.usable(ask_cloud(history, provider=provider))
             finally:
                 local_thinking_stop(_spin2)
             if cloud_reply:

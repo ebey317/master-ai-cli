@@ -16,10 +16,39 @@ _CLIENT_DISCONNECTS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedE
 _SURFACE_EVENTS = []
 _SURFACE_EVENTS_LOCK = threading.Lock()
 _SURFACE_IDS = {"common-ai", "web-app", "browser", "approval", "video"}
-_SURFACE_URLS = {
-    "common-ai": os.getenv("TAHUTI_WEBUI_URL", "http://127.0.0.1:8787/").rstrip("/")
-    + "/?panel=common-ai"
-}
+_WEBUI_UNIT = os.path.expanduser("~/.config/systemd/user/master-ai-webui.service")
+
+
+def _webui_base(env=None, unit_path=_WEBUI_UNIT):
+    """Where the web app really listens, read from the place that sets it.
+
+    2026-12-29: the default was 127.0.0.1:8787 while the web app ran on
+    its Tailscale address, so "show me Common AI" opened a dead page; the
+    first fix hard-coded that IP. Now, in order: TAHUTI_WEBUI_URL,
+    then HERMES_WEBUI_HOST/PORT from this process's environment, then the
+    same two lines in the web app's own service file. A machine with none
+    of those (a fresh install) gets the local default."""
+    env = os.environ if env is None else env
+    if env.get("TAHUTI_WEBUI_URL"):
+        return env["TAHUTI_WEBUI_URL"].rstrip("/")
+    host, port = env.get("HERMES_WEBUI_HOST"), env.get("HERMES_WEBUI_PORT")
+    if not (host and port):
+        try:
+            with open(unit_path, encoding="utf-8") as fh:
+                for line in fh:
+                    m = re.match(r"\s*Environment=\"?HERMES_WEBUI_(HOST|PORT)=([^\s\"]+)", line)
+                    if m and m.group(1) == "HOST":
+                        host = host or m.group(2)
+                    elif m:
+                        port = port or m.group(2)
+        except OSError:
+            pass
+    if host in (None, "", "0.0.0.0", "::"):
+        host = "127.0.0.1"  # listening everywhere: this machine reaches it locally
+    return f"http://{host}:{port or 8787}"
+
+
+_SURFACE_URLS = {"common-ai": _webui_base() + "/?panel=common-ai"}
 
 # Voice-to-surface intent. Deterministic on purpose: the run card's mic posts
 # the recognised words to /chat, and a clear phrase opens the right surface.

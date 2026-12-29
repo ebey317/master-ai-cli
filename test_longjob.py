@@ -131,3 +131,29 @@ def test_dead_model_chain_gets_three_attempts_not_six():
         delays=tuple(0.001 for _ in longjob.CONTINUATION_RETRY_DELAYS[1:]),
     )
     assert 1 + len(calls) == 3
+
+
+def test_a_bare_tool_call_tag_is_not_an_answer():
+    # 2026-12-29 live: the whole reply to "walk me through" was `<tool_call>`.
+    for stub in (
+        "<tool_call>",
+        "  <tool_call>\n",
+        "<tool_call></tool_call>",
+        "<|tool_call|>",
+        "<function_calls>",
+    ):
+        assert longjob.usable(stub) is None, stub
+    assert longjob.usable("") is None and longjob.usable(None) is None
+    real = 'Here are the drafts.\n<tool_call>{"name": "READ"}</tool_call>'
+    assert longjob.usable(real) == real
+    assert longjob.usable("READ: /tmp/x") == "READ: /tmp/x"
+
+
+def test_patience_retries_past_a_dead_stub():
+    import threading
+
+    replies = iter(["<tool_call>", "the real answer"])
+    got = longjob.ask_with_patience(
+        lambda: next(replies), threading.Event(), delays=(0.0, 0.0)
+    )
+    assert got == "the real answer"
