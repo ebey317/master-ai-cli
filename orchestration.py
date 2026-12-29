@@ -3039,7 +3039,10 @@ def handle(
                         _INTERRUPT_EVENT,
                         give_up=_blocked,
                         notify=_waiting,
-                        delays=longjob.RETRY_DELAYS[1:],
+                        # 2026-12-28: was RETRY_DELAYS[1:] (four more full
+                        # chain runs, ~220s) -- the on-screen "answering with
+                        # backup" x5 loop. Three attempts total now.
+                        delays=longjob.CONTINUATION_RETRY_DELAYS[1:],
                     )
             finally:
                 local_thinking_stop(_spin3)
@@ -3117,6 +3120,7 @@ def handle(
     max_continuation_turns = MAX_CONTINUATION_TURNS
     _job_started = time.monotonic()
     _repeats = longjob.RepeatGuard()
+    _fails = longjob.FailGuard()
     _repair_turns_seen = 0  # how many [Directive repair] nudges fired this chain
     # The `or _verify_on_stop_nudge()` extends this loop to also cover a
     # turn that closed on bare prose with an unverified code edit still
@@ -3266,6 +3270,30 @@ def handle(
         result = process_reply(
             reply2, history, streamed=streamed, continue_after_tools=True
         )
+        # 2026-12-28: a live runaway varied its commands every step, so
+        # RepeatGuard never fired while failures piled up (fail, ok, ok,
+        # fail, fail ...). Stop when most recent steps failed, and say so.
+        if result is None and _fails.step(history):
+            print(
+                _pill(
+                    "STOPPED",
+                    f"{D}{_fails.failed_recently} of the last {_fails.window} steps failed — not looping{X}",
+                )
+            )
+            log(
+                f"CHAIN_FAIL_STOP: turns={continuation_turns} "
+                f"failed={_fails.failed_recently}/{_fails.window}"
+            )
+            _stop_msg = (
+                f"I stopped: {_fails.failed_recently} of my last {_fails.window} steps "
+                f"failed, so I'm not going to keep trying the same way. The errors are "
+                f"in the scrollback above. Tell me which part to look at, or give me a "
+                f"different first step."
+            )
+            render_reply(_stop_msg, prefix=f"\n{M}  🥋{X} ", suffix="")
+            history.append({"role": "assistant", "content": _stop_msg})
+            compact_history(history)
+            return _stop_msg
 
     # 2026-09-01 — "no matter what, an answer, every time" is now a hard
     # requirement, not a best-effort. Everything above (COMPLETION RULE

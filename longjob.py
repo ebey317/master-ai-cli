@@ -19,10 +19,24 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
-MAX_STEPS = _env_int("MASTER_AI_MAX_STEPS", 300)
+# 2026-12-28: 300 -> 40. At ~3s a step, 300 meant ~15 minutes of paid calls
+# on one message, each resending the whole growing history (a live run went
+# 123k -> 180k characters in 90 seconds). A real long job can still raise it.
+MAX_STEPS = _env_int("MASTER_AI_MAX_STEPS", 40)
 MAX_SECONDS = _env_int("MASTER_AI_MAX_JOB_MINUTES", 180) * 60
 RETRY_DELAYS = (3.0, 10.0, 30.0, 60.0, 120.0)
+# The mid-chain "model came back empty" retry re-runs the WHOLE model chain
+# (primary + every backup) each time. Five of those on a dead chain was the
+# on-screen "answering with backup" x5 loop. Three attempts total, then stop:
+# the first call, a retry at 3s, one more at 10s.
+CONTINUATION_RETRY_DELAYS = RETRY_DELAYS[:2]
 REPEAT_LIMIT = 5
+# A step "failed" when any command in it came back [TOOL FAILED]. Stop when
+# FAIL_LIMIT of the last FAIL_WINDOW steps failed. Not "N in a row": a live
+# runaway went fail, ok, ok, fail, fail - a streak counter never fired.
+FAIL_WINDOW = _env_int("MASTER_AI_FAIL_WINDOW", 5)
+FAIL_LIMIT = _env_int("MASTER_AI_FAIL_LIMIT", 3)
+_FAILED_PREFIX = "[TOOL FAILED]"
 
 _KEEP_RECENT = 12
 _HEAD, _TAIL = 300, 200
@@ -120,3 +134,38 @@ class RepeatGuard:
         self._count = self._count + 1 if key == self._last else 1
         self._last = key
         return self._count >= self.limit
+
+
+class FailGuard:
+    """Spot a job that keeps failing while changing its commands each time.
+
+    RepeatGuard only fires on the exact same action with the exact same
+    result; a model that varies its commands slips past it. This counts
+    failed steps in a sliding window instead.
+
+    Call `step(history)` once after each step's directives have run. It looks
+    only at tool-output messages it has not seen before (held by identity,
+    so `shrink()` trimming older messages cannot make it recount them).
+    """
+
+    def __init__(self, window: int = FAIL_WINDOW, limit: int = FAIL_LIMIT) -> None:
+        self.window = max(1, window)
+        self.limit = max(1, min(limit, self.window))
+        self._seen: dict[int, dict] = {}
+        self._recent: list[bool] = []
+
+    @property
+    def failed_recently(self) -> int:
+        return sum(self._recent)
+
+    def step(self, history: list) -> bool:
+        new = [
+            m for m in history if _is_tool_output(m) and self._seen.get(id(m)) is not m
+        ]
+        for m in new:
+            self._seen[id(m)] = m
+        failed = any(
+            str(m.get("content") or "").startswith(_FAILED_PREFIX) for m in new
+        )
+        self._recent = (self._recent + [failed])[-self.window :]
+        return failed and self.failed_recently >= self.limit

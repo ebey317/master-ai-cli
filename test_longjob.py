@@ -65,5 +65,69 @@ def test_stop_and_hopeless_failures_end_the_wait():
     assert len(calls) == 1
 
 
-def test_a_hundred_step_job_fits_the_budget():
-    assert longjob.MAX_STEPS >= 100
+def test_step_cap_is_bounded_but_a_long_job_can_raise_it(monkeypatch):
+    # 2026-12-28: default dropped 300 -> 40 after a live runaway; a real
+    # 100-step job still fits by setting MASTER_AI_MAX_STEPS.
+    import importlib
+
+    monkeypatch.delenv("MASTER_AI_MAX_STEPS", raising=False)
+    assert importlib.reload(longjob).MAX_STEPS == 40
+    monkeypatch.setenv("MASTER_AI_MAX_STEPS", "120")
+    assert importlib.reload(longjob).MAX_STEPS == 120
+    monkeypatch.delenv("MASTER_AI_MAX_STEPS")
+    importlib.reload(longjob)
+
+
+def _step(history, failed):
+    tag = "[TOOL FAILED]\nRUN command ran but failed" if failed else "[RUN RESULT]\nok"
+    history.append({"role": "assistant", "content": "RUN: something different"})
+    history.append({"role": "user", "content": tag})
+
+
+def test_fail_guard_catches_the_live_mixed_pattern():
+    # The 2026-12-28 runaway: fail, ok, ok, fail, fail. A "3 in a row"
+    # streak never fires on this; 3 of the last 5 does, at step 5.
+    guard, history = longjob.FailGuard(window=5, limit=3), _job(1)
+    seen = []
+    for failed in (True, False, False, True, True):
+        _step(history, failed)
+        seen.append(guard.step(history))
+    assert seen == [False, False, False, False, True]
+
+
+def test_fail_guard_lets_a_job_that_recovers_keep_going():
+    guard, history = longjob.FailGuard(window=5, limit=3), _job(1)
+    # at most 2 failures in any 5 consecutive steps, for 80 steps
+    for failed in (True, False, False, False, True, False, False, False) * 10:
+        _step(history, failed)
+        assert not guard.step(history)
+
+
+def test_fail_guard_never_recounts_old_messages_after_trimming():
+    guard, history = longjob.FailGuard(window=5, limit=3), _job(1)
+    _step(history, True)
+    _step(history, True)
+    assert not guard.step(history)  # one step, two failed commands
+    longjob.shrink(history, 1_000)  # trimming must not re-trigger old failures
+    for _ in range(3):
+        _step(history, False)
+        assert not guard.step(history)
+
+
+def test_a_step_with_no_new_output_is_not_a_failure():
+    guard, history = longjob.FailGuard(window=5, limit=3), _job(1)
+    _step(history, True)
+    guard.step(history)
+    assert [guard.step(history) for _ in range(10)] == [False] * 10
+
+
+def test_dead_model_chain_gets_three_attempts_not_six():
+    # first call + retries at CONTINUATION_RETRY_DELAYS[0] (the outer wait)
+    # and each delay in [1:] passed to ask_with_patience.
+    calls = []
+    longjob.ask_with_patience(
+        lambda: calls.append(1),
+        threading.Event(),
+        delays=tuple(0.001 for _ in longjob.CONTINUATION_RETRY_DELAYS[1:]),
+    )
+    assert 1 + len(calls) == 3
