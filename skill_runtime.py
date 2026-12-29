@@ -170,6 +170,20 @@ def _skill_dir(name: str) -> Path:
     return SKILLS_ROOT / name
 
 
+def disabled_skills() -> set[str]:
+    """Skill folder names turned off on the web app's Skills page.
+
+    The page writes ~/.master_ai_skills/disabled.json ({"disabled": [...]})
+    instead of moving folders, so turning a skill back on loses nothing.
+    """
+    try:
+        data = json.loads((SKILLS_ROOT / "disabled.json").read_text())
+    except (OSError, ValueError):
+        return set()
+    names = data.get("disabled") if isinstance(data, dict) else None
+    return {str(n) for n in names} if isinstance(names, list) else set()
+
+
 def _validate_step_list(steps: list) -> None:
     """Duck-typed validation. Strict `isinstance(s, Step)` would fail when
     skill_runtime is loaded once as __main__ (CLI entry) and once as a
@@ -251,6 +265,8 @@ def load_skill(name: str) -> dict:
     skill_path = _skill_dir(name)
     if not skill_path.is_dir():
         raise SkillNotFound(f"no skill dir at {skill_path}")
+    if name in disabled_skills():
+        raise SkillNotFound(f"skill {name!r} is turned off on the Skills page")
 
     skill_md_path = skill_path / "SKILL.md"
     skill_md = skill_md_path.read_text() if skill_md_path.exists() else ""

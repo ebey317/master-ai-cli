@@ -6280,10 +6280,18 @@ def _inject_skill_inventory(force: bool = False) -> Any:
     use what it can't see. Scans the same dirs as _find_markdown_skill on a
     10-minute TTL — a missing dir costs one prompt block, never raises."""
     now = time.time()
+    try:
+        import skill_runtime as _sr_off
+
+        off = _sr_off.disabled_skills()
+        off_changed = (_sr_off.SKILLS_ROOT / "disabled.json").stat().st_mtime
+    except Exception:
+        off, off_changed = set(), 0.0
     if (
         not force
         and _SKILL_INV_CACHE["block"]
         and now - _SKILL_INV_CACHE["at"] < _SKILL_INV_TTL
+        and off_changed <= _SKILL_INV_CACHE["at"]
     ):
         return _SKILL_INV_CACHE["block"]
     try:
@@ -6295,6 +6303,8 @@ def _inject_skill_inventory(force: bool = False) -> Any:
                 continue
             for entry in entries:
                 if entry.name in seen or not (entry / "SKILL.md").is_file():
+                    continue
+                if entry.name in off:  # turned off on the web app's Skills page
                     continue
                 parsed = _skill_inv_entry(entry)
                 if parsed:
@@ -21233,6 +21243,13 @@ def _find_markdown_skill(name: Any) -> Any:
     name = (name or "").strip()
     if not name or "/" in name or ".." in name:
         return None
+    try:
+        import skill_runtime as _sr_off
+
+        if name in _sr_off.disabled_skills():
+            return None
+    except Exception:
+        pass
     for base in _MARKDOWN_SKILL_DIRS:
         candidate = base / name / "SKILL.md"
         if candidate.is_file():
