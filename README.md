@@ -3,7 +3,7 @@
 > A local-first AI agent runtime with multi-provider routing, MCP tooling, browser automation, voice/vision, subagents, and a safety layer — running on your own hardware with your own API keys.
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue)](https://python.org)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: All rights reserved](https://img.shields.io/badge/License-All%20rights%20reserved-red.svg)](LICENSE)
 [![Tests](https://img.shields.io/badge/tests-138%20files-green)](tests/)
 [![Platform](https://img.shields.io/badge/Platform-Linux-blue)]()
 
@@ -285,7 +285,7 @@ I'm a self-taught developer. Facility maintenance by day, building AI systems by
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+Copyright © 2026 Master AI (Elijah Wilkins). All rights reserved. See [LICENSE](LICENSE).
 
 ---
 
