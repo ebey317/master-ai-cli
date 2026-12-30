@@ -377,6 +377,7 @@ from sensei_tables import (  # noqa: F401
     CLOUD_MODEL_KEYS,
     CLOUD_MODEL_NAMES,
     CODE_WORDS,
+    COMPACT_AT_RATIO,
     COMPLEX_WORDS,
     CONTEXT_FILL_RATIO,
     CONTEXT_WATERMARK_FLOOR,
@@ -2166,9 +2167,17 @@ _VISION_IMAGE_PATH_RE = re.compile(
     r"""(?:^|[\s'"(])((?:~|/)[^\s'"()]*\.(?:png|jpe?g|gif|webp|bmp))(?=$|[\s'")\].,!?])""",
     re.IGNORECASE,
 )
+# 2026-12-16: was verb + ANY 40 chars + "screen", so "read-only: the
+# first-run welcome screen of the new app" captured Lijah's desktop and sent
+# it to a cloud vision model. Now the screen must be the user's own: the
+# verb, then directly my/this/the (+ optional "whole"/"current") screen or
+# desktop -- no other nouns in between -- and not "the screen of/in/for X"
+# (which names some app's screen, not the user's display).
 _LOOK_AT_SCREEN_RE = re.compile(
-    r"\b(?:look(?:ing)?\s+at|see|read|check|what(?:'s| is)\s+on|describe|show\s+me)\b"
-    r"[^.?!]{0,40}\b(?:my\s+|the\s+)?(?:screen|desktop|screenshot)\b",
+    r"\b(?:look(?:ing)?\s+at|see|read|check|what(?:'s|\s+is)\s+on|describe|show\s+me)"
+    r"\s+(?:my|this|the)\s+(?:(?:whole|current|entire)\s+)?(?:screen|desktop|screenshot)\b"
+    r"(?!\s+(?:of|in|for|on)\b)"
+    r"|\btake\s+a\s+screenshot\b",
     re.IGNORECASE,
 )
 
@@ -3133,6 +3142,8 @@ def _show_recent_log(lines: int = 80) -> None:
 from routing import _CLOUD_CIRCUITS as _ROUTING_CLOUD_CIRCUITS
 from routing import (
     _cloud_allowed,
+    _cloud_reason,
+    _cloud_remaining,
     _cloud_trip,
     _cloud_trip_network,
 )
@@ -5019,6 +5030,19 @@ def _check_cloud_send_allowed() -> tuple:
     global _TURN_PRIVATE_APPROVED
     if not _TURN_PRIVATE:
         return True, ""
+    # 2026-12-16 (operator): picking a cloud model IS the approval to send to
+    # the cloud, so a private turn on a pinned cloud model goes through with
+    # no y/N stop. Picking a local model means "stay local": block quietly
+    # (no prompt) so the turn stays on the machine. Auto routing (nothing
+    # pinned) keeps the approval card, since the router, not the operator,
+    # chose the cloud.
+    import routing as _routing_mod
+
+    _pin = getattr(_routing_mod, "PINNED_MODEL", None)
+    if _pin:
+        if _routing_mod._is_key_backed_model(_pin):
+            return True, "approved (cloud model selected)"
+        return False, "local model selected — staying local"
     if _PRIVACY_APPROVED_FOR_SESSION:
         return True, "approved (session)"
     if _TURN_PRIVATE_APPROVED:
@@ -6033,13 +6057,22 @@ def _ask_nvidia(messages: Any, model: Any, label: Any, timeout: int = 90) -> Any
     the request instead of waiting out the circuit breaker."""
     provider_key = f"nvidia/{label}"
     if not _cloud_allowed(provider_key):
+        _why = _cloud_reason(provider_key) or "circuit open"
+        _wait = _cloud_remaining(provider_key)
+        globals()["_LAST_CLOUD_ERROR"] = (
+            f"nvidia/{label}: paused after an earlier {_why}, retrying in {_wait}s"
+        )
         return None
     if _tombstone_is_dead("nvidia", model):
         # 2026-10-22: already known-dead (function retired for the account) —
         # do not burn a fresh 404 round-trip on it this turn.
+        globals()["_LAST_CLOUD_ERROR"] = (
+            f"nvidia/{label}: model tombstoned (404 not found for account)"
+        )
         return None
     keys = [k for k in (KEYS.get("nvidia"), KEYS.get("nvidia2")) if k]
     if not keys:
+        globals()["_LAST_CLOUD_ERROR"] = f"nvidia/{label}: no NVIDIA_API_KEY found"
         return None
     messages = _inject_identity(messages)
     payload = {
@@ -6073,6 +6106,20 @@ def _ask_nvidia(messages: Any, model: Any, label: Any, timeout: int = 90) -> Any
                 402: "OUT OF CREDITS",
             }.get(code, f"HTTP {code}")
             log(f"NVIDIA_ERROR [{label}]: {diag}")
+            if code == 401:
+                globals()["_LAST_CLOUD_ERROR"] = f"nvidia/{label}: key rejected (401)"
+            elif code == 403:
+                globals()["_LAST_CLOUD_ERROR"] = (
+                    f"nvidia/{label}: key not allowed (403)"
+                )
+            elif code == 402:
+                globals()["_LAST_CLOUD_ERROR"] = f"nvidia/{label}: out of credits (402)"
+            elif code == 404:
+                globals()["_LAST_CLOUD_ERROR"] = (
+                    f"nvidia/{label}: model not found (404)"
+                )
+            elif code >= 500:
+                globals()["_LAST_CLOUD_ERROR"] = f"nvidia/{label}: server error {code}"
             if code == 404:
                 # 2026-10-22: the function behind the slug was retired for THIS
                 # account ("/v1/models" still advertises it) — tombstone so the
@@ -6084,10 +6131,16 @@ def _ask_nvidia(messages: Any, model: Any, label: Any, timeout: int = 90) -> Any
                 continue
             if code == 429:
                 _cloud_trip(provider_key, "rate limit", 30)
+                globals()["_LAST_CLOUD_ERROR"] = (
+                    f"nvidia/{label}: rate limited (429), paused 30s"
+                )
             return None
         except Exception as e:
             log(f"NVIDIA_ERROR [{label}]: {e}")
             if _network_error(e):
+                globals()["_LAST_CLOUD_ERROR"] = (
+                    f"nvidia/{label}: timed out after {timeout}s"
+                )
                 _cloud_trip_network(e, 60)
             return None
     return None
@@ -7139,9 +7192,17 @@ def _ask_openrouter(messages: Any, model: Any, label: Any, timeout: int = 60) ->
         timeout = max(timeout, 120)
     provider_key = f"openrouter/{label}"
     if not _cloud_allowed(provider_key):
+        _why = _cloud_reason(provider_key) or "circuit open"
+        _wait = _cloud_remaining(provider_key)
+        globals()["_LAST_CLOUD_ERROR"] = (
+            f"openrouter/{label}: paused after an earlier {_why}, retrying in {_wait}s"
+        )
         return None
     key = KEYS.get("openrouter")
     if not key:
+        globals()["_LAST_CLOUD_ERROR"] = (
+            f"openrouter/{label}: no OPENROUTER_API_KEY found"
+        )
         return None
     messages = _inject_identity(messages)
     log(f"CLOUD [openrouter/{label}]")
@@ -7191,8 +7252,21 @@ def _ask_openrouter(messages: Any, model: Any, label: Any, timeout: int = 60) ->
             402: "OUT OF CREDITS",
         }.get(code, f"HTTP {code}")
         log(f"OPENROUTER_ERROR [{label}]: {diag}")
+        if code == 401:
+            globals()["_LAST_CLOUD_ERROR"] = f"openrouter/{label}: key rejected (401)"
+        elif code == 403:
+            globals()["_LAST_CLOUD_ERROR"] = (
+                f"openrouter/{label}: key not allowed (403)"
+            )
+        elif code == 402:
+            globals()["_LAST_CLOUD_ERROR"] = f"openrouter/{label}: out of credits (402)"
+        elif code >= 500:
+            globals()["_LAST_CLOUD_ERROR"] = f"openrouter/{label}: server error {code}"
         if code == 429:
             _cloud_trip(provider_key, "rate limit", 30)
+            globals()["_LAST_CLOUD_ERROR"] = (
+                f"openrouter/{label}: rate limited (429), paused 30s"
+            )
             # 2026-09-25: OpenRouter's free-tier limit is account-wide (20
             # req/min, 50/day per their own docs), not per-model -- every
             # ":free" slug draws from the same pool. Confirmed live: 8+
@@ -7208,10 +7282,16 @@ def _ask_openrouter(messages: Any, model: Any, label: Any, timeout: int = 60) ->
             _cloud_trip("openrouter-free-pool", "rate limit", 30)
         elif code == 404:
             _cloud_trip(provider_key, "model unavailable", 300)
+            globals()["_LAST_CLOUD_ERROR"] = (
+                f"openrouter/{label}: model unavailable (404), paused 300s"
+            )
         return None
     except Exception as e:
         log(f"OPENROUTER_ERROR [{label}]: {e}")
         if _network_error(e):
+            globals()["_LAST_CLOUD_ERROR"] = (
+                f"openrouter/{label}: timed out after {timeout}s"
+            )
             _cloud_trip_network(e, 60)
         return None
 
@@ -7303,7 +7383,10 @@ def _meta_key_source() -> str:
     return ""
 
 
-def _ask_meta(messages: Any, model: Any, label: Any, timeout: int = 90) -> Any:
+_META_TIMEOUT_PAUSE_S = 25
+
+
+def _ask_meta(messages: Any, model: Any, label: Any, timeout: int = 240) -> Any:
     """Meta Muse direct (OpenAI-compatible chat/completions at api.meta.ai).
     Verified live 2026-11-04: POST /v1/chat/completions 200 with the same
     MODEL_API_KEY Tahuti uses. Muse reasons before answering, so give it a
@@ -7311,6 +7394,7 @@ def _ask_meta(messages: Any, model: Any, label: Any, timeout: int = 90) -> Any:
     provider_key = f"meta/{label}"
     key = _meta_key()
     if not key:
+        globals()["_LAST_CLOUD_ERROR"] = f"meta/{label}: no MODEL_API_KEY found"
         return None
     # Finding 3: the circuit is per PROVIDER, not per label -- one revoked key must
     # stop every Meta label, not just the one that happened to return the 401.
@@ -7322,6 +7406,16 @@ def _ask_meta(messages: Any, model: Any, label: Any, timeout: int = 90) -> Any:
     # Both gates matter: "meta" is the whole-provider trip (dead key, 5xx), and
     # provider_key is the per-label trip (403 -- this model not allowed).
     if not _cloud_allowed("meta") or not _cloud_allowed(provider_key):
+        # 2026-12-16: carry the real reason (and remaining pause) to the
+        # warning instead of the generic "maxed out, rate-limited, or
+        # erroring" guess.  _cloud_reason / _cloud_remaining read the
+        # reason stored by _cloud_trip at the original failure point.
+        _tripped = "meta" if not _cloud_allowed("meta") else provider_key
+        _why = _cloud_reason(_tripped) or "circuit open"
+        _wait = _cloud_remaining(_tripped)
+        globals()["_LAST_CLOUD_ERROR"] = (
+            f"meta/{label}: paused after an earlier {_why}, retrying in {_wait}s"
+        )
         return None
     messages = _inject_identity(messages)
     log(f"CLOUD [{provider_key}]")
@@ -7344,26 +7438,38 @@ def _ask_meta(messages: Any, model: Any, label: Any, timeout: int = 90) -> Any:
             # The key itself is dead: stop paying a round trip on EVERY Meta label.
             log(f"CLOUD_AUTH_FAIL [meta]: 401 {body}")
             _cloud_trip("meta", "auth failed", 300)
+            globals()["_LAST_CLOUD_ERROR"] = f"meta/{label}: key rejected (401)"
         elif e.code == 403:
             # The key is fine, this model is not allowed for it: back off this
             # label only, so the other Meta models keep working (round 4, item 1).
             log(f"CLOUD_AUTH_FAIL [{provider_key}]: 403 {body}")
             _cloud_trip(provider_key, "model not allowed", 60)
+            globals()["_LAST_CLOUD_ERROR"] = (
+                f"meta/{label}: model not allowed for this key (403)"
+            )
         elif e.code == 429:
             _cloud_trip("meta", "rate limit", 30)
+            globals()["_LAST_CLOUD_ERROR"] = (
+                f"meta/{label}: rate limited (429), paused 30s"
+            )
         elif _network_error(e):
             _cloud_trip_network(e, 60)
         else:
             log(f"META_ERROR [{label}]: {e.code} {body}")
             if e.code >= 500:
                 _cloud_trip(provider_key, f"server error {e.code}", 60)
+                globals()["_LAST_CLOUD_ERROR"] = f"meta/{label}: server error {e.code}"
         return None
     except Exception as e:
         if _network_error(e):
             # A real timeout is provider-local: trip this provider, and let
-            # _cloud_trip_network decide whether it is a wider outage.
-            _cloud_trip(provider_key, "timeout", 60)
+            # _cloud_trip_network decide whether it is a wider outage. Muse
+            # reasons before answering and took 107s on one review step, so the
+            # limit is 240s, and the pause is shorter than the 30s retry: a 60s
+            # pause made all three continuation retries skip Meta unasked.
+            _cloud_trip(provider_key, "timeout", _META_TIMEOUT_PAUSE_S)
             _cloud_trip_network(e, 60)
+            globals()["_LAST_CLOUD_ERROR"] = f"meta/{label}: timed out after {timeout}s"
             return None
         # Finding 4: a JSON/KeyError/parse bug is OUR bug, not "the provider is
         # unavailable" -- say what actually happened and do not trip the circuit
@@ -7650,10 +7756,19 @@ def _ask_ollama_cloud(messages: Any, model: str, label: Any, timeout: int = 120)
     slots (Moonshot kimi-k2.7-code, DeepSeek deepseek-v4-pro)."""
     provider_key = f"ollama-cloud/{label}"
     if not _cloud_allowed(provider_key):
+        _why = _cloud_reason(provider_key) or "circuit open"
+        _wait = _cloud_remaining(provider_key)
+        globals()["_LAST_CLOUD_ERROR"] = (
+            f"ollama-cloud/{label}: paused after an earlier {_why}, "
+            f"retrying in {_wait}s"
+        )
         return None
     key = _ollama_cloud_key()
     if not key:
         log("OLLAMA_CLOUD_ERROR: no OLLAMA_API_KEY")
+        globals()["_LAST_CLOUD_ERROR"] = (
+            f"ollama-cloud/{label}: no OLLAMA_API_KEY found"
+        )
         return None
     # 2026-09-10: kimi-k2.5:cloud was pinned in the menu but never existed on
     # the account — every call silently returned None and Sensei fell back to
@@ -7718,12 +7833,28 @@ def _ask_ollama_cloud(messages: Any, model: str, label: Any, timeout: int = 120)
             429: "RATE LIMIT hit",
         }.get(code, f"HTTP {code}")
         log(f"OLLAMA_CLOUD_ERROR [{label}]: {diag}")
+        if code == 401:
+            globals()["_LAST_CLOUD_ERROR"] = f"ollama-cloud/{label}: key rejected (401)"
+        elif code == 402:
+            globals()["_LAST_CLOUD_ERROR"] = (
+                f"ollama-cloud/{label}: out of credits (402)"
+            )
+        elif code >= 500:
+            globals()["_LAST_CLOUD_ERROR"] = (
+                f"ollama-cloud/{label}: server error {code}"
+            )
         if code == 429:
             _cloud_trip(provider_key, "rate limit", 30)
+            globals()["_LAST_CLOUD_ERROR"] = (
+                f"ollama-cloud/{label}: rate limited (429), paused 30s"
+            )
         return None
     except Exception as e:
         log(f"OLLAMA_CLOUD_ERROR [{label}]: {e}")
         if _network_error(e):
+            globals()["_LAST_CLOUD_ERROR"] = (
+                f"ollama-cloud/{label}: timed out after {timeout}s"
+            )
             _cloud_trip_network(e, 60)
         return None
 
@@ -7953,8 +8084,62 @@ def _set_reasoning_only(flag: bool) -> None:
         pass
 
 
-def _lane_reply(fn: Any, messages: Any) -> Any:
+_CLOUD_TOOL_BLOCK_PREFIXES = (
+    "[RUN RESULT]",
+    "[RUNTERM RESULT]",
+    "[SEARCH RESULT]",
+    "[READ RESULT]",
+    "[File contents]",
+    "[EDIT RESULT]",
+    "[CREATE RESULT]",
+    "[TASK LIST RESULT]",
+    "[SUBAGENT RESULT]",
+    "[SUBAGENT ERROR]",
+    "[SEND_EMAIL RESULT]",
+    "[SEND_TELEGRAM RESULT]",
+    "[FBPOST RESULT]",
+    "[BROWSER RESULT]",
+    "[TOOL FAILED]",
+    "[TOOL BLOCKED]",
+    "[READ FAILED]",
+    "[HOOK BLOCKED]",
+    "[Directive repair]",
+)
+
+
+def _cloud_request_size(messages: Any) -> tuple:
+    """(total chars, tool-output chars) for a cloud request, no content read out.
+
+    Cheap: one len() and one prefix check per message. Tool blocks are the
+    labelled results the loop appends after RUN/READ/etc.; counting them tells
+    us next time whether a slow request was mostly injected tool output.
+    """
+    total = tool = 0
+    for message in messages or ():
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if not isinstance(content, str):
+            continue
+        n = len(content)
+        total += n
+        if content.lstrip().startswith(_CLOUD_TOOL_BLOCK_PREFIXES):
+            tool += n
+    return total, tool
+
+
+def _log_cloud_request_size(messages: Any, provider: Any = None) -> None:
+    """One number-only log line per real provider call. Never logs text."""
+    total, tool = _cloud_request_size(messages)
+    line = f"CLOUD_REQUEST_SIZE: total_chars={total} tool_chars={tool}"
+    if provider:
+        line += f" provider={provider}"
+    log(line)
+
+
+def _lane_reply(fn: Any, messages: Any, lane: Any = None) -> Any:
     """Call a lane and report (text, reasoning_only) for THAT call."""
+    _log_cloud_request_size(messages, lane)
     _set_reasoning_only(False)
     try:
         text = fn(messages)
@@ -8036,13 +8221,16 @@ def _race_first_answer(
     started = {}
     try:
         fut = _CLOUD_CALL_EXECUTOR.submit(
-            _lane_reply, _recording_slug(primary_fn, primary_lane), messages
+            _lane_reply,
+            _recording_slug(primary_fn, primary_lane),
+            messages,
+            primary_lane,
         )
         futures[fut] = (primary_lane, True)
         started[fut] = time.time()
         for lane, fn in list(backups or []):
             f2 = _CLOUD_CALL_EXECUTOR.submit(
-                _lane_reply, _recording_slug(fn, lane), messages
+                _lane_reply, _recording_slug(fn, lane), messages, lane
             )
             futures[f2] = (lane, False)
             started[f2] = time.time()
@@ -8102,6 +8290,8 @@ def _call_with_hard_timeout(
     cloud_provider: Any | None = None,
     **kwargs,
 ) -> Any:
+    if cloud_provider:
+        _log_cloud_request_size(args[0] if args else None, cloud_provider)
     future = _CLOUD_CALL_EXECUTOR.submit(fn, *args, **kwargs)
     try:
         # 2026-08-30: poll in ~1s slices instead of one blocking
@@ -9740,6 +9930,21 @@ def _is_whole_file_request(user_text_low: str) -> bool:
     return any(p in user_text_low for p in _WHOLE_FILE_PHRASES)
 
 
+_PATH_TOKEN_RE = re.compile(r"(?:~|/|\.{1,2}/)?[\w.\-/~]*\w\.\w{1,8}\b")
+
+
+def _is_bare_file_mention(user_text: str) -> bool:
+    """True when a message is little more than a file name ("look at pupil.html").
+
+    Only then is there nothing to do but ask which part to read. A message with
+    real instructions ("grep pupil.html for every fetch( URL and list ...") goes
+    to the model, which can grep and READ line ranges itself. The ask used to
+    fire on every long task that named a big file (seen live 2026-12-16).
+    """
+    words = _PATH_TOKEN_RE.sub(" ", user_text or "").split()
+    return len(words) <= 6
+
+
 def auto_inject_context(user_text: str, enabled: bool = True) -> tuple:
     """Scan message for file paths/names, inject relevant slices as [AUTO-CONTEXT].
 
@@ -9848,6 +10053,20 @@ def auto_inject_context(user_text: str, enabled: bool = True) -> tuple:
         if expanded in seen:
             continue
         seen.add(expanded)
+        # "append your findings to ~/MD/HANDOFF.md" names where to WRITE, not
+        # what to read; treating it as a read made the big-file guardrail stop
+        # the turn to ask which part of HANDOFF.md to look at.
+        # Covers verb forms ("appending ... to") and shell redirects
+        # ("cat >> ~/MD/HANDOFF.md"), both seen live 2026-12-16.
+        if re.search(
+            r"\b(?:append(?:s|ed|ing)?|writ(?:e|es|ing|ten)|wrote|sav(?:e|es|ed|ing)"
+            r"|add(?:s|ed|ing)?|log(?:s|ged|ging)?|record(?:s|ed|ing)?|put(?:s|ting)?"
+            r"|dump(?:s|ed|ing)?|output(?:s|ted|ting)?)\b[^\n]{0,160}?"
+            r"\b(?:to|into|in)\s+" + re.escape(c) + r"|>>?\s*" + re.escape(c),
+            user_text,
+            re.IGNORECASE,
+        ):
+            continue
 
         path = None
         if os.path.isfile(expanded):
@@ -9919,8 +10138,9 @@ def auto_inject_context(user_text: str, enabled: bool = True) -> tuple:
                 injected.append(f"--- {path} ({line_count} lines, PART 1) ---\n{chunk}")
             else:
                 injected.append(
-                    f"--- {path} ({line_count} lines) — name mentioned but no symbol matched. "
-                    f"Mention a symbol like 'CLOUD_SYSTEM' or 'orchestrate' to scope, or say 'whole file' to inject all. ---"
+                    f"--- {path} ({line_count} lines) — too big to attach whole and no symbol "
+                    f"named. Find what you need yourself: RUN: grep -n '<word>' {path}, "
+                    f"then READ: {path}:<start>-<end>. ---"
                 )
                 meta["big_file_no_symbol_match"].append(path)
 
@@ -11021,6 +11241,14 @@ def _active_model_context_tokens() -> tuple:
     # "opencode" anywhere. The tag itself IS the provider identifier and
     # is a direct, exact key in the table; check it first.
     tag = model.split("::")[0].strip().lower() if "::" in model else ""
+    # 2026-12-16: providers missing from the table (meta, nvidia, groq,
+    # qwen...) fell to the 60k-char floor -- smaller than Sensei's own
+    # system prompt -- so muse-spark-1.3 (1M tokens) showed CTX:199% after
+    # four reads and kept compacting away live work. Look the model up in
+    # the models.dev catalog Hermes keeps on disk before the coarse table.
+    _md = _models_dev_context_tokens(probe, tag)
+    if _md:
+        return _md
     if tag:
         # Dispatch tags are hyphenated ("opencode-go::"); PROVIDER_CONTEXT_
         # TOKENS has at least one entry that wasn't ("opencode_go") — check
@@ -11033,7 +11261,265 @@ def _active_model_context_tokens() -> tuple:
     for prov, toks in PROVIDER_CONTEXT_TOKENS.items():
         if prov in key or key in prov:
             return toks, f"table:{prov}"
+    # 2026-12-16: neither catalog nor table knows this pin. Use an answer a
+    # previous background probe cached, or start that one-shot probe now.
+    # Unknown models keep the safety floor until the key-owning provider
+    # answers; nothing here waits on the network.
+    cached = _provider_context_for(model)
+    if cached:
+        return cached["tokens"], cached["source"]
+    _refresh_provider_context_in_background(model, probe, tag)
     return None, "unknown"
+
+
+_MODELS_DEV_CACHE = Path.home() / ".hermes" / "models_dev_cache.json"
+_MODELS_DEV_INDEX: dict = {"mtime": None, "by_id": {}}
+
+
+def _models_dev_context_tokens(probe: Any, tag: Any = "") -> Any:
+    """(tokens, source) for a model from the local models.dev catalog, or
+    None. Offline: reads Hermes's cached copy, never the network. Matches
+    the exact id or an id ending in '/<name>'; when providers disagree, the
+    entry under the pinned provider's tag wins, else the most common value."""
+    name = str(probe or "").strip().lower()
+    if not name:
+        return None
+    try:
+        mtime = _MODELS_DEV_CACHE.stat().st_mtime
+    except OSError:
+        return None
+    if _MODELS_DEV_INDEX["mtime"] != mtime:
+        by_id: dict = {}
+        try:
+            data = json.loads(_MODELS_DEV_CACHE.read_text())
+            for prov, pdata in (data or {}).items():
+                for mid, m in ((pdata or {}).get("models") or {}).items():
+                    ctx = ((m or {}).get("limit") or {}).get("context")
+                    if isinstance(ctx, int) and ctx > 0:
+                        by_id.setdefault(str(mid).lower(), []).append(
+                            (str(prov).lower(), ctx)
+                        )
+        except Exception as e:
+            log(f"MODELS_DEV_CATALOG_ERROR: {e}")
+            return None
+        _MODELS_DEV_INDEX.update(mtime=mtime, by_id=by_id)
+    by_id = _MODELS_DEV_INDEX["by_id"]
+    hits = list(by_id.get(name, []))
+    if not hits:
+        for mid, entries in by_id.items():
+            if mid.endswith("/" + name):
+                hits.extend(entries)
+    if not hits:
+        return None
+    tag = str(tag or "").lower()
+    own = [c for p, c in hits if tag and (p == tag or p.startswith(tag))]
+    pool = own or [c for _p, c in hits]
+    best = max(set(pool), key=pool.count)
+    return best, f"models.dev:{name}"
+
+
+# ── Provider /models context discovery ─────────────────────────────────
+# A pin unknown to both catalogs and the table can still be answered by the
+# provider whose key is already in the system. Ask ONCE per pin, off the
+# turn's critical path, and remember the answer on disk like the OpenRouter
+# catalog cache. No negative results are cached, so a key added later is
+# discovered on the next call.
+
+_PROVIDER_CONTEXT_CACHE = Path.home() / ".master_ai_provider_context_cache.json"
+_PROVIDER_CONTEXT_TIMEOUT_S = 3.0
+_PROVIDER_CONTEXT_ASKED: set = set()
+
+# tag -> (GET /models URL, key getter). Keys come only from Sensei's existing
+# key store; nothing new is asked of the operator.
+_PROVIDER_MODEL_ENDPOINTS = {
+    "openrouter": (
+        "https://openrouter.ai/api/v1/models",
+        lambda: KEYS.get("openrouter"),
+    ),
+    "groq": ("https://api.groq.com/openai/v1/models", lambda: KEYS.get("groq")),
+    "nvidia": (
+        "https://integrate.api.nvidia.com/v1/models",
+        lambda: KEYS.get("nvidia"),
+    ),
+    "cerebras": (
+        "https://api.cerebras.ai/v1/models",
+        lambda: KEYS.get("cerebras"),
+    ),
+    "meta": ("https://api.meta.ai/v1/models", lambda: _meta_key()),
+    "poolside": (
+        "https://inference.poolside.ai/v1/models",
+        lambda: KEYS.get("poolside"),
+    ),
+    "qwen": (
+        "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/models",
+        lambda: KEYS.get("qwen"),
+    ),
+    "ollama-cloud": ("https://ollama.com/v1/models", lambda: _ollama_cloud_key()),
+    "opencode-go": (
+        "https://opencode.ai/zen/go/v1/models",
+        lambda: _opencode_go_key(),
+    ),
+    "opencode": ("https://opencode.ai/zen/v1/models", lambda: KEYS.get("opencode_go")),
+}
+
+
+def _provider_context_targets(probe: Any, tag: Any = "") -> list:
+    """(name, url, key) targets for a pin. A named provider wins; otherwise
+    ask every configured provider once, since the pin carries no hint."""
+    named = str(tag or "").strip().lower().replace("-", "_")
+    bare = str(probe or "").strip().lower()
+    prefix = bare.split("/")[0].replace("-", "_") if bare else ""
+    for cand in (named, prefix):
+        if not cand:
+            continue
+        found = [
+            (name, url, getter())
+            for name, (url, getter) in _PROVIDER_MODEL_ENDPOINTS.items()
+            if name.replace("-", "_") == cand
+        ]
+        if found:
+            return found
+    return [
+        (name, url, key)
+        for name, (url, getter) in _PROVIDER_MODEL_ENDPOINTS.items()
+        for key in (getter(),)
+        if key
+    ]
+
+
+def _load_provider_context_cache() -> dict:
+    try:
+        rec = json.loads(_PROVIDER_CONTEXT_CACHE.read_text())
+        return rec if isinstance(rec, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_provider_context_cache(rec: dict) -> None:
+    try:
+        _PROVIDER_CONTEXT_CACHE.write_text(json.dumps(rec, sort_keys=True))
+    except Exception:
+        pass  # a cache miss is never a reason to fail a turn
+
+
+def _context_tokens_from_entry(entry: dict) -> int | None:
+    """Read the first usable context size from a /models entry."""
+    for field in ("context_length", "context_window", "max_model_len"):
+        value = entry.get(field)
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)) and value > 0:
+            return int(value)
+        if isinstance(value, str) and value.strip().isdigit():
+            number = int(value.strip())
+            if number > 0:
+                return number
+    limit = entry.get("limit")
+    if isinstance(limit, dict):
+        value = limit.get("context")
+        if (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and value > 0
+        ):
+            return int(value)
+    return None
+
+
+def _provider_model_id_matches(mid: Any, probe: Any) -> bool:
+    """Exact id (with or without ':free') or unique '/<name>' suffix."""
+    have = str(mid or "").strip().lower()
+    want = str(probe or "").strip().lower()
+    if not have or not want:
+        return False
+    for got in (have, have.rsplit(":free", 1)[0]):
+        for asked in (want, want.rsplit(":free", 1)[0]):
+            if got == asked or got.endswith("/" + asked):
+                return True
+    return False
+
+
+def _provider_context_for(model: Any) -> Any:
+    """Previously cached provider answer for this exact pin, if any."""
+    name = str(model or "").strip()
+    rec = _load_provider_context_cache().get(name) if name else None
+    return rec if isinstance(rec, dict) and rec.get("tokens") else None
+
+
+def _probe_provider_context(model: Any, probe: Any, tag: Any = "") -> Any:
+    """Bounded synchronous GET <base>/models with Sensei's existing key.
+
+    Runs on a daemon thread. Returns the cached record or None, never raises,
+    and never puts the key (or an exception body) into the log.
+    """
+    name = str(model or "").strip()
+    probe_s = str(probe or "").strip()
+    if not name:
+        return None
+    targets = _provider_context_targets(probe_s, tag)
+    if not targets:
+        # No key in the system yet — allow a retry after one is added.
+        _PROVIDER_CONTEXT_ASKED.discard(name)
+        return None
+    rec = _load_provider_context_cache()
+    hit = rec.get(name)
+    if isinstance(hit, dict) and hit.get("tokens"):
+        return hit
+    for pname, url, key in targets:
+        if not key:
+            continue
+        try:
+            req = urllib.request.Request(
+                url,
+                headers={
+                    "Authorization": f"Bearer {key}",
+                    "User-Agent": "master-ai/1.0",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=_PROVIDER_CONTEXT_TIMEOUT_S) as r:
+                data = json.loads(r.read().decode("utf-8", "replace"))
+        except Exception:
+            # Generic on purpose: exception text can carry request details.
+            log(f"PROVIDER_CONTEXT_LOOKUP_FAILED: provider={pname}")
+            continue
+        for entry in (data or {}).get("data", []) or []:
+            if not isinstance(entry, dict):
+                continue
+            mid = str(entry.get("id") or "")
+            if not _provider_model_id_matches(mid, probe_s):
+                continue
+            tokens = _context_tokens_from_entry(entry)
+            if not tokens:
+                continue
+            hit = {
+                "tokens": int(tokens),
+                "source": f"provider:{pname}:{mid}",
+                "ts": time.time(),
+            }
+            rec[name] = hit
+            _save_provider_context_cache(rec)
+            log(f"PROVIDER_CONTEXT_FOUND: {pname} {mid} -> {int(tokens)} tokens")
+            return hit
+    return None
+
+
+def _refresh_provider_context_in_background(
+    model: Any, probe: Any, tag: Any = ""
+) -> None:
+    """Ask the provider once per pin, never on the turn's critical path."""
+    name = str(model or "").strip()
+    if not name or name in _PROVIDER_CONTEXT_ASKED:
+        return
+    _PROVIDER_CONTEXT_ASKED.add(name)
+    try:
+        threading.Thread(
+            target=_probe_provider_context,
+            args=(name, probe, tag),
+            name="provider-context",
+            daemon=True,
+        ).start()
+    except Exception:
+        _PROVIDER_CONTEXT_ASKED.discard(name)
 
 
 def _context_watermark() -> tuple:
@@ -11055,6 +11541,49 @@ def _context_watermark() -> tuple:
     if chars < CONTEXT_WATERMARK_FLOOR:
         return CONTEXT_WATERMARK_FLOOR, tokens, f"{source} (raised to floor)"
     return chars, tokens, source
+
+
+def _compaction_limit_tokens(window_tokens: Any) -> int:
+    """Compaction point in tokens: COMPACT_AT_RATIO of the model's real window.
+
+    2026-12-16: the old 95% budget left no room to write the summary, so
+    compaction fired when the window was already full. MASTER_AI_COMPACT_AT
+    overrides the fraction; one named constant owns it end to end.
+    """
+    try:
+        return int(int(window_tokens or 0) * COMPACT_AT_RATIO)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _compaction_limit_chars(watermark_chars: Any) -> int:
+    """Char-estimate counterpart. _context_watermark() converts tokens to
+    chars at CONTEXT_FILL_RATIO (0.95), so scale that char budget to the
+    compaction ratio to keep both paths in agreement."""
+    try:
+        return int(int(watermark_chars or 0) * (COMPACT_AT_RATIO / CONTEXT_FILL_RATIO))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _compaction_due(
+    real_tokens: Any,
+    window_tokens: Any,
+    *,
+    chars_used: int = 0,
+    watermark_chars: int = 0,
+) -> bool:
+    """True when context reached the compaction point, not the fill point.
+
+    Prefers native token counts; falls back to the char estimate scaled to the
+    same ratio. 80% on the CTX meter now means compaction, leaving the rest
+    of the window free for writing the summary into.
+    """
+    if real_tokens is not None and window_tokens:
+        limit = _compaction_limit_tokens(window_tokens)
+        return bool(limit and real_tokens >= limit)
+    limit_chars = _compaction_limit_chars(watermark_chars)
+    return bool(limit_chars and chars_used >= limit_chars)
 
 
 def _load_real_ctx_from_disk() -> Any:
@@ -11780,6 +12309,24 @@ def _model_required_key(model: Any) -> Any:
     return "openrouter" if "/" in m else ""
 
 
+def _model_key_ready(key_name: Any) -> bool:
+    """Is the key the CALLER will actually read present?
+
+    Ollama Cloud and OpenCode Go read their secrets from ~/.hermes/.env at
+    call time, not from the master-ai keychain. Asking load_keys() for them
+    reported "key not saved; calls will fail" while the same calls worked.
+    Check each provider through the reader that provider actually uses.
+    """
+    if not key_name:
+        return True  # no key needed for this lane
+    name = str(key_name).strip().lower()
+    if name == "ollama-cloud":
+        return bool(_ollama_cloud_key())
+    if name in ("opencode-go", "opencode_go"):
+        return bool(_opencode_go_key())
+    return bool((load_keys().get(key_name) or "").strip())
+
+
 def _pin_model_choice(choice: Any) -> tuple:
     global PINNED_MODEL
     resolved = _resolve_model_choice(choice)
@@ -11809,8 +12356,7 @@ def _pin_model_choice(choice: Any) -> tuple:
     msg = f"{G}✅ Selected model: {W}{resolved}{X}"
     key_name = _model_required_key(resolved)
     if key_name:
-        keys_now = load_keys()
-        if (keys_now.get(key_name) or "").strip():
+        if _model_key_ready(key_name):
             msg += f"  {D}key:{key_name} ready{X}"
         else:
             msg += (
@@ -14460,8 +15006,40 @@ def _is_non_code_verify_path(path: Any) -> Any:
 
 def _reset_turn_verify_state() -> None:
     globals()["_TURN_EDITED_PATHS"] = set()
+    globals()["_TURN_READ_PATHS"] = set()
     globals()["_TURN_VERIFIED_SINCE_EDIT"] = True
     globals()["_VERIFY_STOP_ATTEMPTS"] = 0
+    globals()["_TURN_SUCCESSFUL_TOOLS"] = []
+
+
+_TURN_READ_PATHS: set = set()
+_TURN_SUCCESSFUL_TOOLS: list = []
+
+
+def _mark_turn_tool_success(kind: str, target: Any = "") -> None:
+    """Record a successful tool result from this turn (RUN / EDIT / CREATE).
+
+    Same lifecycle as _TURN_READ_PATHS / _TURN_EDITED_PATHS: reset once per
+    operator turn in orchestration.py, read by dispatch.process_reply when a
+    model claims completion. Never stores output text — only the kind and
+    the command/path, both already visible in the transcript/audit.
+    """
+    tools = globals().setdefault("_TURN_SUCCESSFUL_TOOLS", [])
+    tools.append({"kind": str(kind or "").upper(), "target": str(target or "")})
+
+
+def _mark_turn_path_read(filepath: Any) -> None:
+    """A file READ in any step of this turn counts for read-before-edit.
+
+    The check used to look only at READs in the same reply as the EDIT, so a
+    model that read in one step and edited in the next was told to read again,
+    forever (seen live 2026-12-16 appending to ~/MD/HANDOFF.md)."""
+    try:
+        globals()["_TURN_READ_PATHS"].add(
+            os.path.realpath(os.path.expanduser(filepath))
+        )
+    except Exception:
+        pass
 
 
 def _mark_turn_path_mutated(filepath: Any) -> None:
@@ -14470,6 +15048,7 @@ def _mark_turn_path_mutated(filepath: Any) -> None:
         return
     globals()["_TURN_EDITED_PATHS"].add(filepath)
     globals()["_TURN_VERIFIED_SINCE_EDIT"] = False
+    _mark_turn_tool_success("EDIT_CREATE", filepath)
 
 
 def _mark_turn_verified(cmd: Any) -> None:
@@ -14684,6 +15263,8 @@ def run_command(cmd: Any) -> Any:
         )
         if chain_ok and result.returncode != 141:
             _print_run_success_summary(shell_cmd, output)
+        if chain_ok:
+            _mark_turn_tool_success("RUN", shell_cmd)
         if result.returncode == 0:
             _mark_turn_verified(shell_cmd)
         log(f"PC_CMD: {shell_cmd}")
@@ -16043,7 +16624,7 @@ def _confirm_delete(cmd: str, targets: list) -> Any:
     return run_command(cmd)
 
 
-def confirm_run(cmd: str) -> Any:
+def confirm_run(cmd: str, *, _externally_approved: bool = False) -> Any:
     cmd = _normalize_run_cmd(cmd)
     if _is_noop_cmd(cmd):
         print(_pill("EMPTY-CMD", f"{D}RUN payload was empty/no-op — refusing{X}"))
@@ -16142,6 +16723,22 @@ def confirm_run(cmd: str) -> Any:
             "run", cmd, "missing top-level command in Auto mode", "RUN-BLOCK-MISSING"
         )
         return None
+
+    if _externally_approved:
+        # A remote UI may supply the human's already-recorded approval, but
+        # it cannot bypass any preceding command, privacy, cleanup, sudo,
+        # delete-target, or hallucination checks. Only the interactive prompt
+        # is skipped; execution remains run_command() through the sandbox.
+        _audit("RUN-EXTERNAL-APPROVED", cmd)
+        if _fire_hook_or_block("pre_run", cmd):
+            _record_blocked_action(
+                "run",
+                cmd,
+                globals().get("_LAST_HOOK_BLOCK", {}).get("reason", "pre_run hook"),
+                "RUN-BLOCK-HOOK",
+            )
+            return None
+        return run_command(cmd)
 
     if is_approved(cmd, cwd=os.getcwd()):
         print(
@@ -17784,6 +18381,16 @@ def _show_tui_credit_roll(
 
 
 # ── STATUS BAR ───────────────────────────────────────────────
+def _ctx_meter(pct: Any, cells: int = 10) -> str:
+    """Hermes-style context meter: '[███░░░░░░░] 29%' of the real window."""
+    try:
+        value = int(pct)
+    except (TypeError, ValueError):
+        value = 0
+    filled = max(0, min(cells, round(cells * max(value, 0) / 100)))
+    return f"[{'█' * filled}{'░' * (cells - filled)}] {value}%"
+
+
 def draw_status_bar(history: Any | None = None) -> Any:
     """Active status — bold blue, right-aligned at TOP RIGHT. No bg color.
     Shows only what's currently ON/active (modes, TTS, memory, tasks, model).
@@ -17823,10 +18430,13 @@ def draw_status_bar(history: Any | None = None) -> Any:
             # active_model()'s docstring for why this matters.
             _real_tok = _real_ctx_tokens_for_active_model()
             if _real_tok is not None and _wm_tok:
-                ctx_pct = round(100 * _real_tok / (_wm_tok * CONTEXT_FILL_RATIO))
+                # Percent of the REAL window, so 80% on the meter is exactly
+                # the compaction point — not 80% of the old 95% fill budget.
+                ctx_pct = round(100 * _real_tok / _wm_tok)
             else:
                 total_chars = sum(len(m.get("content", "") or "") for m in history)
-                ctx_pct = round(100 * total_chars / _wm) if _wm else 0
+                _denom = _compaction_limit_chars(_wm) if _wm_tok else _wm
+                ctx_pct = round(100 * total_chars / _denom) if _denom else 0
         except Exception:
             ctx_pct = 0
 
@@ -17901,7 +18511,7 @@ def draw_status_bar(history: Any | None = None) -> Any:
     if _r_badge != "auto":
         parts.append([("model_label", f"REASON:{_r_badge[:4].upper()}")])
     if ctx_pct is not None:
-        parts.append([("ctx", f"CTX:{ctx_pct}%")])
+        parts.append([("ctx", _ctx_meter(ctx_pct))])
     if mem:
         parts.append([("mem", f"MEM:{mem}")])
     if tasks:
@@ -20791,8 +21401,10 @@ def main() -> None:
             continue
 
         # ── Task tracker ──────────────────────────────────────
-        if lo.startswith("task") or lo == "tasks":
-            handle_task_cmd(cmd)
+        # Only swallow the line if it really was a task command. "Task from
+        # Claude: review ..." starts with "task" too; it used to be dropped
+        # here silently, shown on screen but never sent to the model.
+        if (lo.startswith("task") or lo == "tasks") and handle_task_cmd(cmd):
             continue
 
         # ── Git shortcuts ─────────────────────────────────────

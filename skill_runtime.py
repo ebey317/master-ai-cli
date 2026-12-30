@@ -28,6 +28,7 @@ prescribe the accumulation mechanism — recipes own that.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import logging
@@ -194,6 +195,49 @@ def _validate_step_list(steps: list) -> None:
         names.add(s.name)
 
 
+# Signatures of modules owned by a skill folder, keyed by (module name, path).
+# A long-running Sensei reloads recipe.py on every turn; helper modules the
+# recipe imports stayed cached in sys.modules, so a skill update that added a
+# helper function left the new recipe calling a stale module. Only modules
+# physically inside the skill folder are eligible for this fresh-import pass.
+_SKILL_MODULE_SIGNATURES: dict[tuple[str, str], tuple] = {}
+
+
+def _file_signature(path: str) -> tuple | None:
+    try:
+        p = Path(path)
+        return (
+            p.stat().st_mtime_ns,
+            p.stat().st_size,
+            hashlib.sha256(p.read_bytes()).hexdigest(),
+        )
+    except OSError:
+        return None
+
+
+def _drop_changed_skill_modules(skill_path: Path) -> None:
+    """Drop cached modules from this skill folder whose file changed.
+
+    The recipe's own import then re-executes the current file. Modules outside
+    the folder are never touched, and unchanged helpers keep their cached state.
+    """
+    root = os.path.realpath(str(skill_path))
+    for name, module in list(sys.modules.items()):
+        file_path = getattr(module, "__file__", None)
+        if not file_path:
+            continue
+        real = os.path.realpath(file_path)
+        if real != root and not real.startswith(root + os.sep):
+            continue
+        signature = _file_signature(real)
+        if signature is None:
+            continue
+        key = (name, real)
+        if _SKILL_MODULE_SIGNATURES.get(key) != signature:
+            sys.modules.pop(name, None)
+        _SKILL_MODULE_SIGNATURES[key] = signature
+
+
 def load_skill(name: str) -> dict:
     """Load a skill from ~/.master_ai_skills/<name>/.
 
@@ -214,6 +258,10 @@ def load_skill(name: str) -> dict:
     recipe_path = skill_path / "recipe.py"
     if not recipe_path.exists():
         raise SkillSchemaError(f"no recipe.py in {skill_path}")
+
+    # recipe.py is re-executed on every load; make sure its in-folder helpers
+    # are re-executed too when their files changed.
+    _drop_changed_skill_modules(skill_path)
 
     spec = importlib.util.spec_from_file_location(
         f"_skill_{name.replace('-', '_')}", recipe_path

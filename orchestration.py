@@ -202,6 +202,10 @@ def orchestrate(history: Any, user_text: Any, image_path: Any | None = None) -> 
     COMPLEX_WORDS = _ma_mod.COMPLEX_WORDS
     SURVIVAL_WORDS = _ma_mod.SURVIVAL_WORDS
     CONTEXT_FILL_RATIO = _ma_mod.CONTEXT_FILL_RATIO
+    COMPACT_AT_RATIO = _ma_mod.COMPACT_AT_RATIO
+    _compaction_due = _ma_mod._compaction_due
+    _compaction_limit_tokens = _ma_mod._compaction_limit_tokens
+    _compaction_limit_chars = _ma_mod._compaction_limit_chars
     BO = _ma_mod.BO
     C = _ma_mod.C
     G = _ma_mod.G
@@ -333,11 +337,11 @@ def orchestrate(history: Any, user_text: Any, image_path: Any | None = None) -> 
             )
         )
 
-    # 1. Context pressure — save & refresh before we blow context
+    # 1. Context pressure — compact before the window is full
     total_chars = sum(len(m.get("content", "") or "") for m in history)
-    # 2026-09-25: the budget is the ACTIVE model's real window at 95%,
-    # not one hardcoded constant. Cached per-session so a mid-turn model
-    # switch can't change the budget out from under an in-flight check.
+    # 2026-12-16: compaction starts at COMPACT_AT_RATIO (80% by default) of
+    # the ACTIVE model's real window, leaving room to write the summary.
+    # MASTER_AI_COMPACT_AT is the one override, owned by sensei_tables.py.
     _wm, _wm_tokens, _wm_src = _context_watermark()
     # 2026-09-26: _wm above is still a CHAR estimate (chars-per-token times
     # a fixed English-average constant) compared against total_chars, a
@@ -350,14 +354,17 @@ def orchestrate(history: Any, user_text: Any, image_path: Any | None = None) -> 
     # real measurement exists yet (first turn, or just switched models).
     _real_tokens = _real_ctx_tokens_for_active_model()
     if _real_tokens is not None and _wm_tokens:
-        _over_budget = _real_tokens >= int(_wm_tokens * CONTEXT_FILL_RATIO)
-        _pressure_desc = f"{_real_tokens:,} real tokens (limit {int(_wm_tokens * CONTEXT_FILL_RATIO):,} = 95% of {_wm_tokens:,} ctx, native count from {_wm_src})"
+        _over_budget = _compaction_due(_real_tokens, _wm_tokens)
+        _pressure_desc = f"{_real_tokens:,} real tokens (compact at {_compaction_limit_tokens(_wm_tokens):,} = {COMPACT_AT_RATIO:.0%} of {_wm_tokens:,} ctx, native count from {_wm_src})"
+    elif _wm_tokens:
+        _over_budget = _compaction_due(
+            None, _wm_tokens, chars_used=total_chars, watermark_chars=_wm
+        )
+        _pressure_desc = f"{total_chars:,} chars (compact at {_compaction_limit_chars(_wm):,} = {COMPACT_AT_RATIO:.0%} of {_wm_tokens:,} tokens, estimated)"
     else:
         _over_budget = total_chars >= _wm
         _pressure_desc = (
-            f"{total_chars:,} chars (limit {_wm:,} = 95% of {_wm_tokens:,} tokens, estimated)"
-            if _wm_tokens
-            else f"{total_chars:,} chars (limit {_wm:,}, safety floor — this model's window is unknown)"
+            f"{total_chars:,} chars (limit {_wm:,}, safety floor — this model's window is unknown)"
         )
     if _over_budget:
         # 2026-09-28: Elijah: "it needs to compact like all the other
@@ -1030,6 +1037,10 @@ def handle(
     CLOUD_MODEL_NAMES = _ma_mod.CLOUD_MODEL_NAMES
     MAX_CONTINUATION_TURNS = _ma_mod.MAX_CONTINUATION_TURNS
     CONTEXT_FILL_RATIO = _ma_mod.CONTEXT_FILL_RATIO
+    COMPACT_AT_RATIO = _ma_mod.COMPACT_AT_RATIO
+    _compaction_due = _ma_mod._compaction_due
+    _compaction_limit_tokens = _ma_mod._compaction_limit_tokens
+    _compaction_limit_chars = _ma_mod._compaction_limit_chars
     WEATHER_WORDS = _ma_mod.WEATHER_WORDS
     LOCAL_DIRECTIVE_HINT = _ma_mod.LOCAL_DIRECTIVE_HINT
     REPLY_SHAPES_SYSTEM_ADDITION = _ma_mod.REPLY_SHAPES_SYSTEM_ADDITION
@@ -1237,8 +1248,10 @@ def handle(
     # ── Slicer guardrail: big file mentioned, no symbol matched, nothing useful
     # to feed the model. Ask deterministically; never feed a marker-only context
     # to the model (cloud would just guess faster, local would chew CPU).
-    if ctx_meta["big_file_no_symbol_match"] and not ctx_meta.get(
-        "whole_file_requested"
+    if (
+        ctx_meta["big_file_no_symbol_match"]
+        and not ctx_meta.get("whole_file_requested")
+        and _ma_mod._is_bare_file_mention(user_text)
     ):
         _slicer_path = Path(ctx_meta["big_file_no_symbol_match"][0]).name
         decision: dict[str, Any] = {
@@ -1842,6 +1855,7 @@ def handle(
         'SEND_EMAIL: to=<addr> subject="<...>" body="<...>" attach=<optional path> from=<optional sender addr> — send via Gmail/AOL/Outlook SMTP; provider routed from `from=` domain (gmail.com → Gmail, aol.com → AOL, outlook.com/hotmail.com → Outlook); default sender = Gmail; irreversible action, dispatcher always prompts; see EMAIL COMPOSITION DISCIPLINE below\n'
         'FBPOST: message="<...>" link=<optional url> page_id=<optional, defaults to keychain FB_PAGE_ID> — post to a Facebook Page feed via the Graph API (not Messenger, not a browser action); irreversible + public, dispatcher always prompts; requires a Page access token with pages_manage_posts in ~/.master_ai_keys (FB_ACCESS_TOKEN)\n'
         "RUN_SKILL: <skill-name> <optional params-json> — start or resume a persisted skill state machine; the dispatcher expands its pending directives\n"
+        "SUBAGENT: <goal>                         — hand ONE bounded job to a free worker model (it gets RUN/READ/SEARCH/EDIT and reports back with evidence). Delegate fetch-shaped or spec-shaped work: searching and reading code, inventories, audits, running tests, a change whose spec and test you state. Keep for yourself: planning, deciding what to do next, judging whether a result is right, anything that sends, publishes, pays or deletes. Prefix 'higher:' to send a hard goal to your own model instead. Check what a worker reports before you rely on it.\n"
         'REMOTE_MCP: {"server":"name-or-url","method":"tools/list"|"tools/call","params":{...}} — call a configured remote MCP server after extension-side REMOTE_MCP approval\n'
         "REMEMBER: <fact>                         — save a durable note to memory\n"
         "DONE: <one-line summary>                 — explicit completion signal; ends the agent loop\n\n"
@@ -3158,8 +3172,13 @@ def handle(
         # fresh real measurement (it's mid-conversation, not turn one).
         _mid_real_tok = _real_ctx_tokens_for_active_model()
         if _mid_real_tok is not None and _mid_wm_tok:
-            _mid_over = _mid_real_tok >= int(_mid_wm_tok * CONTEXT_FILL_RATIO)
-            _mid_desc = f"{_mid_real_tok:,}/{int(_mid_wm_tok * CONTEXT_FILL_RATIO):,} real tokens"
+            _mid_over = _compaction_due(_mid_real_tok, _mid_wm_tok)
+            _mid_desc = f"{_mid_real_tok:,}/{_compaction_limit_tokens(_mid_wm_tok):,} real tokens (compact at {COMPACT_AT_RATIO:.0%})"
+        elif _mid_wm_tok:
+            _mid_over = _compaction_due(
+                None, _mid_wm_tok, chars_used=_mid_loop_chars, watermark_chars=_mid_wm
+            )
+            _mid_desc = f"{_mid_loop_chars:,}/{_compaction_limit_chars(_mid_wm):,} chars (compact at {COMPACT_AT_RATIO:.0%})"
         else:
             _mid_over = _mid_loop_chars >= _mid_wm
             _mid_desc = f"{_mid_loop_chars:,}/{_mid_wm:,} chars"

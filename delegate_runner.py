@@ -394,9 +394,10 @@ def _goal_to_directive(
 # RUN:/READ:/CREATE:/EDIT:/SEARCH: tool access, exactly the shape of a
 # Claude/Hermes/OpenCode subagent delegation. Model selection is never
 # hardcoded (Elijah: "i don't need my framework hard coding anything"):
-#   - bare goal                    -> master_ai.PINNED_MODEL if set
-#                                      ("the key that's pinned"), else the
-#                                      free local model (cheap default)
+#   - bare goal                    -> the free worker, free_worker_provider()
+#                                      (MASTER_AI_DELEGATE_MODEL, else NVIDIA
+#                                      if keyed, else free OpenCode). 2026-12-16
+#                                      Lijah: one paid brain, free hands.
 #   - "higher: <goal>" / "escalate: <goal>"
 #                                   -> PINNED_MODEL if set, else the
 #                                      system's existing free cloud
@@ -498,6 +499,23 @@ def _parse_delegate_goal(goal: str):
     return "explicit", head, rest
 
 
+def free_worker_provider() -> str:
+    """The free model that runs delegated work by default.
+
+    MASTER_AI_DELEGATE_MODEL overrides it (any ask_cloud provider or "ns::model"
+    pin). Otherwise NVIDIA when an NVIDIA key is set (free, ~40 requests a
+    minute), else the free OpenCode model."""
+    override = (os.environ.get("MASTER_AI_DELEGATE_MODEL") or "").strip()
+    if override:
+        return override
+    import master_ai as _ma  # lazy: master_ai imports this module too
+
+    keys = getattr(_ma, "KEYS", {}) or {}
+    if keys.get("nvidia") or keys.get("nvidia2"):
+        return "nvidia"
+    return "opencode"
+
+
 def run_subagent(
     goal: str,
     context: dict[str, Any] | None = None,
@@ -537,12 +555,12 @@ def run_subagent(
             use_local = False
             provider = "opencode"  # system's existing free cloud default
     else:  # "default"
-        if pinned:
-            use_local = False
-            provider = pinned
-        else:
-            use_local = True
-            local_model = _ma.DEFAULT_LOCAL_MODEL
+        # 2026-12-16 (Lijah): one paid brain, free hands. A plain delegated
+        # goal goes to the free worker, not the paid pinned model; the paid
+        # model keeps planning and checking. "higher: <goal>" still escalates
+        # to the pinned model, "local: <goal>" still forces the local model.
+        use_local = False
+        provider = free_worker_provider()
 
     history = [
         {

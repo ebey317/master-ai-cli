@@ -851,6 +851,59 @@ def _reply_claims_unexecuted_action(reply_text: str) -> bool:
     return sentence_count <= 2 and len(text) < 200
 
 
+# 2026-12-16: a model ended a turn "done and proven" before committing, and
+# once wrote "RUN find ... # done." with no command ever executed. Both are
+# completion claims with no successful tool result in the turn. Keep this
+# narrow: only a bare past-tense completion word in the FINAL clause counts.
+_COMPLETION_WORD_RE = re.compile(
+    r"(?:^|[\s#•\-])(?:i\s+)?(?:have\s+|already\s+)?"
+    r"(done|committed|appended|written|fixed)\b(?!\s+with\b)",
+    re.IGNORECASE,
+)
+_TEST_CLAIM_RE = re.compile(
+    r"\b(?:all\s+)?tests?\s+(?:all\s+)?(?:pass|passed|passing)\b", re.IGNORECASE
+)
+
+
+def _final_completion_claim(reply: str) -> str | None:
+    """The final sentence if it claims completion, else None."""
+    text = (reply or "").strip()
+    if not text:
+        return None
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", text) if s.strip()]
+    if not sentences:
+        return None
+    last = sentences[-1]
+    if not last or len(last) > 240 or last.endswith("?"):
+        return None
+    low = last.lower()
+    if low.startswith(("if ", "when ", "once ", "should ")):
+        return None
+    if _COMPLETION_WORD_RE.search(low) or _TEST_CLAIM_RE.search(low):
+        return last
+    return None
+
+
+def _completion_claim_has_evidence(claim: str, tools: list) -> bool:
+    """Only successful tool results from THIS turn count as evidence."""
+    if not tools:
+        return False
+    low = (claim or "").lower()
+    runs = [str(t.get("target", "")) for t in tools if t.get("kind") == "RUN"]
+    if "commit" in low:
+        return any(re.search(r"\bgit\s+commit\b", cmd, re.IGNORECASE) for cmd in runs)
+    if "test" in low:
+        return any(
+            re.search(
+                r"\b(?:pytest|unittest|tests?|npm\s+test|cargo\s+test|go\s+test|test_)\b",
+                cmd,
+                re.IGNORECASE,
+            )
+            for cmd in runs
+        )
+    return any(t.get("kind") in ("RUN", "EDIT_CREATE") for t in tools)
+
+
 def _run_mcp_call_spec(spec: Any, history: list) -> None:
     """Invoke one `MCP_CALL: <server> <tool> {json}` and feed back the result.
 
@@ -935,6 +988,33 @@ def _run_mcp_call_spec(spec: Any, history: list) -> None:
             )
         except Exception:
             pass
+
+
+# "Appending findings to HANDOFF.md now." -- a last sentence that opens on an
+# -ing verb, says "now", and reports no state. The verb is left open on purpose.
+# An all-caps directive word mid-line followed by something command- or
+# path-shaped: "... first. RUN find ~/x", "then READ /etc/x". Case-sensitive
+# so ordinary prose ("run the tests") never matches.
+_INLINE_DIRECTIVE_RE = re.compile(
+    r"(?<=[^\n])\b(RUN|RUNTERM|READ|SEARCH|EDIT|CREATE):?\s+"
+    r"(?=[~/]|\./|[a-z][\w.-]*\s+[-~/.])"
+)
+
+_NOW_ANNOUNCEMENT_RE = re.compile(
+    r"^(?:now\s+)?(?!(?:every|any|some|no)thing\b)\w{3,}ing\b"
+    r"(?=.*\bnow\b)"
+    r"(?!.*\b(?:is|are|was|were|has|have|will|worked|done|complete[d]?|finished)\b)"
+    r"[^?]*$",
+    re.IGNORECASE,
+)
+
+
+def _announces_without_acting(narrative: str) -> bool:
+    """True if the reply's last sentence promises work that is starting now."""
+    sentences = [
+        x for x in re.split(r"(?<=[.!?\u2026])\s+|\n+", narrative.strip()) if x
+    ]
+    return bool(sentences) and bool(_NOW_ANNOUNCEMENT_RE.match(sentences[-1].strip()))
 
 
 def process_reply(
@@ -1909,12 +1989,22 @@ def process_reply(
         not has_directives
         and narrative
         and len(narrative) < 400
-        and _stall_pattern.search(narrative)
+        and (_stall_pattern.search(narrative) or _announces_without_acting(narrative))
     )
-    if is_stall or is_malformed_directive:
+    # 2026-12-16: Muse wrote "Inventorying the vendor tree first. RUN find
+    # ~/x -type f # done." -- a real command buried mid-sentence, so nothing
+    # ran and the turn ended claiming done. Any length.
+    inline_directive = (
+        _INLINE_DIRECTIVE_RE.search(narrative)
+        if (not has_directives and narrative)
+        else None
+    )
+    if is_stall or is_malformed_directive or inline_directive:
         reason = (
             "malformed <tool_call> syntax"
             if is_malformed_directive
+            else "directive buried inside a sentence"
+            if inline_directive
             else "announced work, emitted no directive"
         )
         print(_ma()._pill("WARN", f"{D}model {reason} — forcing a retry{X}"))
@@ -1925,6 +2015,12 @@ def process_reply(
             "Directives are bare, one per line, at column 0: `RUN: <cmd>` (no "
             "XML tags, no wrapper). Emit the real directive now in that format."
             if is_malformed_directive
+            else "[Directive repair]\n"
+            f"You wrote `{inline_directive.group(1)}` inside a sentence, so it did not "
+            "run and nothing happened. A directive must start its own line: "
+            f"`{inline_directive.group(1)}: <argument>`, one per line. Emit it now "
+            "on its own line. Do not say done until its result comes back."
+            if inline_directive
             else "[Directive repair]\n"
             "You said you'd do that but emitted no RUN/READ/CREATE/EDIT/"
             "RUNTERM directive — nothing actually happened. Emit the real "
@@ -2036,6 +2132,7 @@ def process_reply(
                     injected_block.append(
                         f"--- {exp}:{start_line}-{end_line} ---\n{content}"
                     )
+                    _ma()._mark_turn_path_read(exp)
                     print(
                         f"{C}      📄  Read: {Y}{exp}:{start_line}-{end_line}{C} ({len(content)} chars){X}"
                     )
@@ -2044,7 +2141,17 @@ def process_reply(
                     # whole-file read so audits don't stall on tiny chunks.
                     _read_cap = 64000 if _ma()._read_path_is_framework(exp) else 8000
                     content = full_text[:_read_cap]
+                    if len(full_text) > _read_cap:
+                        # Say the read was cut, and how to see the rest: a model
+                        # appending to a long file otherwise never sees its end.
+                        _total = full_text.count("\n") + 1
+                        content += (
+                            f"\n... [TRUNCATED: first {_read_cap} of {len(full_text)} "
+                            f"chars; the file has {_total} lines. To see the end, "
+                            f"READ: {exp}:{max(1, _total - 60)}-{_total}]"
+                        )
                     injected_block.append(f"--- {exp} ---\n{content}")
+                    _ma()._mark_turn_path_read(exp)
                     print(
                         glyphs.tag(
                             "📄", f"{C}Read: {Y}{exp}{C} ({len(content)} chars){X}"
@@ -2327,7 +2434,10 @@ def process_reply(
     # current chain so the next turn can re-emit READ: + EDIT:. Files
     # CREATEd this chain are exempt (model just wrote them).
     if edit_ops:
-        read_set = {os.path.realpath(os.path.expanduser(p)) for p in read_paths}
+        read_set = {
+            os.path.realpath(os.path.expanduser(_parse_read_target(p)[0]))
+            for p in read_paths
+        } | set(getattr(_ma(), "_TURN_READ_PATHS", set()))
         created_set = {os.path.realpath(os.path.expanduser(p)) for p, _ in create_files}
         unread_edits = []
         for ep, _, _ in edit_ops:
@@ -3219,6 +3329,40 @@ def process_reply(
                         "SEARCH:, SUBAGENT:, TASK_ADD:, TASK_DONE:, SEND_EMAIL:, "
                         "SEND_TELEGRAM:, FBPOST:, REMEMBER:. For a code/file search use SEARCH: "
                         "<query> or RUN: grep ... Emit the real directive now."
+                    ),
+                }
+            )
+            return None
+
+    # Completion claims are evidence claims. A model that says "done",
+    # "committed", "appended", "written", "fixed" or "tests pass" as its
+    # final statement must have a successful tool result from THIS turn to
+    # back it up. Plain answers and claims already backed by a result pass
+    # through untouched.
+    _claim = _final_completion_claim(reply)
+    if _claim:
+        _tools = list(getattr(_ma(), "_TURN_SUCCESSFUL_TOOLS", []) or [])
+        if not _completion_claim_has_evidence(_claim, _tools):
+            print(
+                _ma()._pill(
+                    "REPAIR", f"{D}completion claim has no evidence — re-asking{X}"
+                )
+            )
+            _ma().log(
+                "CHAIN_UNPROVEN_COMPLETION_CLAIM: no successful tool result this turn"
+            )
+            history.append(
+                {
+                    "role": "user",
+                    "content": (
+                        "[Directive repair]\n"
+                        f"Your last line claimed completion: {_claim!r}\n"
+                        "No RUN, EDIT or CREATE succeeded in this turn, so that "
+                        "claim is not proven here. Show the evidence from a real "
+                        "result in this turn, or do the step now with a real "
+                        "RUN:/EDIT:/CREATE: directive. If it genuinely cannot be "
+                        "verified here, say plainly what is unverified instead of "
+                        "calling it done."
                     ),
                 }
             )

@@ -7,6 +7,76 @@ from typing import Any
 
 _CLIENT_DISCONNECTS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
 
+# ── Tahuti run card: open-surface events ──────────────────────────────
+# The run card never sends commands. It listens on GET /events and reacts to
+# typed "open_surface" events; every approval stays bound to the turn/action
+# id that produced it. Events are queued in-process and consumed by each SSE
+# stream, so a card opened after the event still sees it.
+_SURFACE_EVENTS = []
+_SURFACE_EVENTS_LOCK = threading.Lock()
+_SURFACE_IDS = {"common-ai", "web-app", "browser", "approval", "video"}
+_SURFACE_URLS = {
+    "common-ai": os.getenv("TAHUTI_WEBUI_URL", "http://127.0.0.1:8787/").rstrip("/")
+    + "/?panel=common-ai"
+}
+
+# Voice-to-surface intent. Deterministic on purpose: the run card's mic posts
+# the recognised words to /chat, and a clear phrase opens the right surface.
+_SURFACE_INTENTS = (
+    (re.compile(r"\bshow\s+me\s+(?:the\s+)?common\s+ai\b", re.I), "common-ai"),
+)
+
+
+def emit_open_surface(surface, *, url=None, turn_id="", action_id="", session_id="", reason=""):
+    """Queue one open_surface event for every attached run card.
+
+    Returns the event dict. No command is executed here; the card decides
+    whether to open the pane. The key material of the session is never part
+    of the payload.
+    """
+    surface = str(surface or "").strip().lower()
+    if surface not in _SURFACE_IDS:
+        raise ValueError("unknown surface")
+    url = str(url or _SURFACE_URLS.get(surface, "")).strip()
+    if not url or not (url.startswith("/") or url.startswith("http://")
+                       or url.startswith("https://")):
+        raise ValueError("bad surface url")
+    if url.startswith("http") and url != _SURFACE_URLS.get(surface):
+        host = (urllib.parse.urlparse(url).hostname or "").lower()
+        if host not in {"127.0.0.1", "localhost"} and not host.endswith(".ts.net"):
+            raise ValueError("bad surface url: host not allowed")
+    event = {
+        "surface": surface,
+        "url": url,
+        "turn_id": str(turn_id or ""),
+        "action_id": str(action_id or ""),
+        "session_id": str(session_id or ""),
+        "reason": str(reason or "")[:200],
+        "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
+    }
+    with _SURFACE_EVENTS_LOCK:
+        _SURFACE_EVENTS.append(event)
+        if len(_SURFACE_EVENTS) > 64:  # bounded: a stale card must not grow the queue
+            del _SURFACE_EVENTS[:-64]
+    return event
+
+
+def _drain_open_surfaces():
+    with _SURFACE_EVENTS_LOCK:
+        events = list(_SURFACE_EVENTS)
+        _SURFACE_EVENTS.clear()
+    return events
+
+
+def _surface_intent_from_text(text):
+    """Return a surface id when the recognised speech asks to open one."""
+    text = str(text or "")
+    for pattern, surface in _SURFACE_INTENTS:
+        if pattern.search(text):
+            return surface
+    return None
+
+
 SCRIPTS    = os.path.expanduser("~/scripts")
 _DEFAULT_CHATS_DIR  = os.path.expanduser("~/.master_ai_chats")
 os.makedirs(_DEFAULT_CHATS_DIR, exist_ok=True)
@@ -117,6 +187,31 @@ def _load_api_master_ai_module(lane):
     sys.modules[module_name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def _ctx_snapshot():
+    """Context-window facts for GET /status: {ctx_window, ctx_tokens}.
+
+    Both are None when unknown. Reads only lane modules that are ALREADY
+    loaded (never imports one just to answer a status poll) and never raises,
+    so /status stays cheap and always answers. ctx_window is the active
+    model's real window in tokens; ctx_tokens is the last real measurement,
+    and only if it was taken against the model that is active now.
+    """
+    window = tokens = None
+    with _API_MASTER_AI_MODULES_LOCK:
+        modules = list(_API_MASTER_AI_MODULES.values())
+    for module in modules:
+        try:
+            if window is None:
+                found, _source = module._active_model_context_tokens()
+                window = int(found) if found else None
+            if tokens is None:
+                found = module._real_ctx_tokens_for_active_model()
+                tokens = int(found) if found else None
+        except Exception:
+            continue
+    return {"ctx_window": window, "ctx_tokens": tokens}
 
 
 def _deck_preview_file(pptx, n):
@@ -234,7 +329,7 @@ _API_MAX_HISTORY_MESSAGES = 24
 # and feeds the extension-reported action_results back into the model. Round
 # budget caps runaway loops; user Stop button is the hard interrupt. The model
 # emitting an empty actions[] AND no DONE directive also terminates.
-_API_TURNS = {}  # {turn_id: {session_key, round_num, round_budget, created_at, parent_turn_id}}
+_API_TURNS: dict[str, dict[str, Any]] = {}  # {turn_id: {session_key, round_num, round_budget, created_at, parent_turn_id}}
 
 # 2026-10-15 (Eval v2): verify-before-DONE tracker. Session -> set of paths
 # mutated (EDIT/CREATE) without a following RUN/READ touching them. The M9
@@ -280,6 +375,70 @@ def _verify_pending_clear(session_key, needle, from_read=False) -> None:
     except Exception:
         pass
 _API_TURNS_LOCK = threading.Lock()
+
+# /agui/run exposes review-mode RUN proposals to the WebUI, but the
+# continuation endpoint historically accepted only a client-supplied result.
+# Keep the authoritative proposal server-side so an approval can name an
+# action_id without being able to substitute arbitrary shell text. Results
+# remain cached per (parent_turn_id, action_id) so HTTP retries cannot rerun it.
+_APPROVED_RUN_ACTIONS: dict[tuple[str, str], dict[str, Any]] = {}
+_APPROVED_RUN_ACTIONS_LOCK = threading.Lock()
+_APPROVED_RUN_ACTIONS_MAX = 512
+
+
+def _remember_pending_run_actions(turn_id, session_id, actions):
+    turn_id = str(turn_id or "").strip()
+    if not turn_id or not isinstance(actions, list):
+        return
+    with _API_TURNS_LOCK:
+        turn_meta = dict(_API_TURNS.get(turn_id, {}))
+    if not turn_meta or turn_meta.get("source") != "pupil" or turn_meta.get("done"):
+        return
+    now = time.time()
+    with _APPROVED_RUN_ACTIONS_LOCK:
+        for action in actions:
+            if not isinstance(action, dict):
+                continue
+            action_id = str(action.get("id") or "").strip()
+            kind = str(action.get("kind") or "").upper()
+            status = str(action.get("status") or "").lower()
+            if (
+                not action_id
+                or kind != "RUN"
+                or action.get("executed") is not False
+                or action.get("blocked")
+                or not (
+                    status in ("waiting_for_approval", "requires_confirm")
+                    or action.get("requires_confirm")
+                    or action.get("requires_confirmation")
+                )
+                or not str(action.get("target") or "").strip()
+            ):
+                continue
+            key = (turn_id, action_id)
+            _APPROVED_RUN_ACTIONS.setdefault(
+                key,
+                {
+                    "action": dict(action),
+                    "session_id": str(session_id or ""),
+                    "source": "pupil",
+                    "lane": str(turn_meta.get("lane") or "local"),
+                    "state": "pending",
+                    "created_at": now,
+                },
+            )
+        if len(_APPROVED_RUN_ACTIONS) > _APPROVED_RUN_ACTIONS_MAX:
+            oldest = sorted(
+                _APPROVED_RUN_ACTIONS.items(),
+                key=lambda item: item[1].get("created_at", 0),
+            )
+            for key, entry in oldest:
+                if len(_APPROVED_RUN_ACTIONS) <= _APPROVED_RUN_ACTIONS_MAX // 2:
+                    break
+                if entry.get("state") != "executing":
+                    _APPROVED_RUN_ACTIONS.pop(key, None)
+
+
 _API_DEFAULT_ROUND_BUDGET = 3
 _API_MAX_ROUND_BUDGET = 8  # Hard ceiling; extension can't ask for more.
 # Browser-automation turns (chrome_extension source with page_context)
@@ -3115,6 +3274,8 @@ def api_handle(payload):
             "parent_turn_id": parent_turn_id or None,
             "created_at": now_iso,
             "done": done,
+            "source": source,
+            "lane": lane,
         }
         # Bounded registry — drop oldest entries if it grows past 256.
         if len(_API_TURNS) > 256:
@@ -3218,6 +3379,187 @@ def api_handle(payload):
         "terminal_reason": terminal_reason,
         "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
     }
+
+_COMMON_AI_SKILL = "common-use-ai"
+_COMMON_AI_SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,80}$")
+# Options the web panel may pass. `home` and `answers` are deliberately NOT here:
+# they are filesystem paths the skill would read, and a browser must not pick them.
+_COMMON_AI_PARAMS = ("mode", "accounts", "limit", "bucket", "company", "role", "url")
+
+
+def _common_ai_reply(state):
+    """The shape the Common AI panel expects, from a SkillState."""
+    artifact = None
+    arts = getattr(state, "artifacts", None) or {}
+    if arts:
+        artifact = list(arts.values())[-1]
+        if isinstance(artifact, dict) and isinstance(artifact.get("text"), str):
+            artifact = artifact["text"]
+        elif not isinstance(artifact, str):
+            artifact = json.dumps(artifact, indent=2, default=str)[:20000]
+    return {
+        "ok": True,
+        "session_id": state.session_id,
+        "current_step": state.current_step,
+        "done": bool(state.done),
+        "aborted": bool(state.aborted),
+        "interrupt_reason": state.interrupt_reason,
+        "artifact": artifact,
+    }
+
+
+def _common_ai_run(payload):
+    """POST /skills/common-use-ai/run -> (body, status)."""
+    _scripts_on_path()
+    import skill_runtime as sr
+    params = {k: payload[k] for k in _COMMON_AI_PARAMS if k in payload}
+    try:
+        state = sr.run_skill(_COMMON_AI_SKILL, params)
+    except sr.SkillError as e:
+        return {"ok": False, "error": str(e)}, 409
+    return _common_ai_reply(state), 200
+
+
+def _common_ai_decision(payload):
+    """POST /skills/common-use-ai/decision -> (body, status).
+
+    approve: release the step the session was waiting on, then keep running.
+    decline: end the session; nothing it was waiting to do ever runs.
+    """
+    _scripts_on_path()
+    import skill_runtime as sr
+    sid = str(payload.get("session_id") or "")
+    if not _COMMON_AI_SESSION_RE.match(sid):
+        return {"ok": False, "error": "bad session id"}, 400
+    decision = payload.get("decision")
+    if decision not in ("approve", "decline"):
+        return {"ok": False, "error": "decision must be approve or decline"}, 400
+    try:
+        state = sr.load_state(_COMMON_AI_SKILL, sid)
+    except sr.SkillNotFound:
+        return {"ok": False, "error": "no such session"}, 404
+    if state.done or state.aborted or state.current_step != sr.INTERRUPT:
+        return {"ok": False, "error": "this session is not waiting for a decision"}, 409
+    if decision == "decline":
+        state.aborted = True
+        state.interrupt_reason = "declined by operator"
+        sr.save_state(state)
+        return _common_ai_reply(state), 200
+    pending = (state.data or {}).get("_pending_step")
+    if not pending:
+        return {"ok": False, "error": "this session is not waiting for an approval"}, 409
+    state.current_step = pending
+    state.interrupt_reason = None
+    sr.save_state(state)
+    try:
+        state = sr.run_skill(_COMMON_AI_SKILL, None, session_id=sid, resume=True)
+    except sr.SkillError as e:
+        return {"ok": False, "error": str(e)}, 409
+    return _common_ai_reply(state), 200
+
+
+def _execute_approved_run(parent_turn_id, action_id, session_id):
+    """Execute one reviewed RUN through the normal Sensei safety path.
+
+    The command is loaded only from the action captured for the original turn;
+    callers supply identifiers, never shell text. A cached outcome is returned
+    for duplicate requests, and an in-flight action is never started twice.
+    """
+    key = (str(parent_turn_id or "").strip(), str(action_id or "").strip())
+    if not all(key):
+        return {"ok": False, "error": "missing parent_turn_id or action_id"}, 400
+    with _APPROVED_RUN_ACTIONS_LOCK:
+        entry = _APPROVED_RUN_ACTIONS.get(key)
+        if not entry:
+            return {"ok": False, "error": "no pending RUN for this turn/action"}, 404
+        if entry.get("session_id") != str(session_id or ""):
+            return {"ok": False, "error": "session mismatch"}, 403
+        if entry.get("state") == "done":
+            replay = dict(entry["response"])
+            replay["replayed"] = True
+            return replay, 200
+        if entry.get("state") != "pending":
+            return {"ok": False, "error": "action execution already in progress"}, 409
+        action = dict(entry.get("action") or {})
+        if str(action.get("kind") or "").upper() != "RUN":
+            return {"ok": False, "error": "only RUN actions can use this executor"}, 400
+        command = str(action.get("target") or "").strip()
+        if not command or action.get("executed") is not False or action.get("blocked"):
+            return {"ok": False, "error": "action is not an executable pending RUN"}, 409
+        lane = str(entry.get("lane") or "local")
+        entry["state"] = "executing"
+
+    lane_lock = _API_HANDLE_LOCKS.get(lane, _API_HANDLE_LOCKS["local"])
+    if not lane_lock.acquire(timeout=_API_HANDLE_LOCK_TIMEOUT_S):
+        with _APPROVED_RUN_ACTIONS_LOCK:
+            current = _APPROVED_RUN_ACTIONS.get(key)
+            if current and current.get("state") == "executing":
+                current["state"] = "pending"
+        return {"ok": False, "error": "Sensei lane busy; no command was run"}, 503
+
+    try:
+        module = _get_api_master_ai_module(lane)
+        run_result = module.confirm_run(command, _externally_approved=True)
+        if run_result is None:
+            response = {
+                "ok": True,
+                "action_id": key[1],
+                "verdict": "approved",
+                "result": "blocked",
+                "final_state": {
+                    "status": "blocked",
+                    "executed": False,
+                    "observed_text": "Sensei's safety checks refused this command.",
+                },
+                "action": action,
+            }
+        else:
+            output = str(getattr(run_result, "stdout", run_result) or "")[:4000]
+            # Match dispatch.py's post-RUN privacy gate before the result can
+            # be forwarded by /chat/continue to another model round.
+            privacy_check = getattr(module, "_check_run_output_for_privacy", None)
+            if callable(privacy_check):
+                privacy_check("RUN", command, output)
+            succeeded = bool(getattr(run_result, "ok", True))
+            exit_code = getattr(run_result, "exit_code", None)
+            response = {
+                "ok": True,
+                "action_id": key[1],
+                "verdict": "approved",
+                "result": "success" if succeeded else "failure",
+                "final_state": {
+                    "status": "success" if succeeded else "failure",
+                    "executed": True,
+                    "observed_text": output,
+                    "exit_code": exit_code,
+                },
+                "action": action,
+            }
+    except Exception as exc:
+        # A raised executor error may follow partial execution; cache it so a
+        # transport retry can never repeat a possibly-started command.
+        response = {
+            "ok": True,
+            "action_id": key[1],
+            "verdict": "approved",
+            "result": "failure",
+            "final_state": {
+                "status": "failure",
+                "executed": True,
+                "observed_text": f"Sensei executor error: {type(exc).__name__}",
+            },
+            "action": action,
+        }
+    finally:
+        lane_lock.release()
+
+    with _APPROVED_RUN_ACTIONS_LOCK:
+        current = _APPROVED_RUN_ACTIONS.get(key)
+        if current:
+            current["state"] = "done"
+            current["response"] = dict(response)
+    return response, 200
+
 
 def safe_filename(name):
     name = re.sub(r'[^\w\s-]', '', name).strip()
@@ -3569,6 +3911,7 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
                     'queue_depth': 0,
                     'loaded_models': loaded,
                     'mem': mem,
+                    **_ctx_snapshot(),
                     'ts': datetime.now().astimezone().isoformat(timespec='seconds'),
                 })
             except Exception as e:
@@ -3649,6 +3992,20 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
             except Exception:
                 pass
             self._json({'skills': skills, 'count': len(skills)})
+            return
+
+        # GET /skills/common-use-ai sessions list.
+        if self.path == '/skills/common-use-ai':
+            if self._origin_is_extension() or not _client_is_loopback(self):
+                self._json({'ok': False, 'error': 'forbidden: same-origin loopback only'}, 403)
+                return
+            try:
+                _scripts_on_path()
+                import skill_runtime as _sr
+                sessions = _sr.list_sessions('common-use-ai')
+                self._json({'ok': True, 'sessions': sessions})
+            except Exception as e:
+                self._json({'ok': False, 'error': str(e)}, 500)
             return
 
         # GET /deck-preview?path=<deck.pptx>&n=<slide> — the PNG deck_builder
@@ -3838,11 +4195,17 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
                     self.wfile.flush()
                 _write_event('hello', {'ts': datetime.now().astimezone().isoformat(timespec='seconds')})
                 # Bounded loop — exits on client disconnect (BrokenPipeError).
-                # 15s heartbeat; max 1 hour per connection so a stuck client doesn't pin a thread.
+                # Poll at 0.5s so a run card sees an open_surface promptly;
+                # keep the 15s heartbeat and the 1-hour cap for stuck clients.
                 end = _time.time() + 3600
+                _next_beat = _time.time() + 15
                 while _time.time() < end:
-                    _time.sleep(15)
-                    _write_event('heartbeat', {'ts': datetime.now().astimezone().isoformat(timespec='seconds')})
+                    for _event in _drain_open_surfaces():
+                        _write_event('open_surface', _event)
+                    if _time.time() >= _next_beat:
+                        _write_event('heartbeat', {'ts': datetime.now().astimezone().isoformat(timespec='seconds')})
+                        _next_beat = _time.time() + 15
+                    _time.sleep(0.5)
             except _CLIENT_DISCONNECTS:
                 pass
             except Exception:
@@ -4826,11 +5189,50 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
         # M0a: non-interactive master_ai.handle() wrapper. It preserves the
         # v1 response shape while returning proposed actions for extension-side
         # confirmation; the backend never enters the TUI confirm_run path here.
+        # POST /api/open-surface — Tahuti's one-way "open this surface" event.
+        # It never executes a command; it only queues an SSE event for the run
+        # card. Surfaces and URLs are allow-listed so a caller cannot turn the
+        # card into an arbitrary link launcher.
+        if self.path == '/api/open-surface':
+            if not self._require_extension_auth():
+                return
+            try:
+                payload = json.loads(data or b'{}')
+                event = emit_open_surface(
+                    payload.get('surface'),
+                    url=payload.get('url'),
+                    turn_id=payload.get('turn_id') or '',
+                    action_id=payload.get('action_id') or '',
+                    session_id=payload.get('session_id') or '',
+                    reason=payload.get('reason') or '',
+                )
+                self._json({'ok': True, 'event': event}); return
+            except ValueError as e:
+                self._json({'ok': False, 'error': str(e)}, 400); return
+            except Exception as e:
+                self._json({'ok': False, 'error': str(e)}, 500); return
+
         if self.path == '/chat':
             if not self._require_extension_auth():
                 return
             try:
                 payload = json.loads(data or b'{}')
+                # The run card's mic turns speech into text and posts it here.
+                # A clear "show me Common AI" opens that panel on the card;
+                # the chat itself is still processed normally.
+                _spoken = payload.get('prompt') or payload.get('text') or ''
+                _surface = _surface_intent_from_text(_spoken)
+                if _surface:
+                    try:
+                        emit_open_surface(
+                            _surface,
+                            turn_id=payload.get('turn_id') or '',
+                            action_id=payload.get('action_id') or '',
+                            session_id=payload.get('session_id') or '',
+                            reason='voice intent',
+                        )
+                    except ValueError:
+                        pass
                 self._json(api_handle(payload)); return
             except ApiHandleBusy as e:
                 # Wedge protection: lock acquire timed out. Surface fast so
@@ -4881,6 +5283,9 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
                 emit('RUN_STARTED', {'runId': run_id, 'ts': datetime.now().astimezone().isoformat(timespec='seconds')})
                 payload = json.loads(data or b'{}')
                 result = api_handle(payload)
+                _remember_pending_run_actions(
+                    result.get("turn_id"), payload.get("session_id"), result.get("actions")
+                )
                 for a in result.get('actions', []) or []:
                     tool_call_id = str(uuid.uuid4())
                     emit('TOOL_CALL_START', {'toolCallId': tool_call_id, 'toolCallName': a.get('kind', 'action')})
@@ -4897,6 +5302,7 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
                 emit('TEXT_MESSAGE_END', {'messageId': msg_id})
                 emit('RUN_FINISHED', {
                     'runId': run_id,
+                    'turn_id': result.get('turn_id'),
                     'route': result.get('route'),
                     'model': result.get('model'),
                     'latency_ms': result.get('latency_ms'),
@@ -4909,6 +5315,56 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
                 pass
             except Exception as e:
                 emit('RUN_ERROR', {'runId': run_id, 'message': str(e)})
+            return
+
+        # POST /chat/execute-approved — the WebUI has already received the
+        # user's explicit approval. Accept identifiers only; resolve the
+        # command from the pending /agui/run action and execute it through
+        # master_ai.confirm_run() -> run_command() -> sandbox.py. This is not
+        # /exec and is deliberately loopback-only with no browser Origin.
+        if self.path in ('/skills/common-use-ai/run', '/skills/common-use-ai/decision'):
+            if not self._require_extension_auth():
+                return
+            if not _client_is_loopback(self) or self.headers.get('Origin'):
+                self._json({'ok': False, 'error': 'loopback server request required'}, 403)
+                return
+            try:
+                payload = json.loads(data or b'{}')
+                if not isinstance(payload, dict):
+                    raise ValueError('not an object')
+            except Exception:
+                self._json({'ok': False, 'error': 'bad json'}, 400)
+                return
+            try:
+                if self.path.endswith('/run'):
+                    result, status = _common_ai_run(payload)
+                else:
+                    result, status = _common_ai_decision(payload)
+            except Exception as e:
+                result, status = {'ok': False, 'error': 'Common AI failed: %s' % type(e).__name__}, 500
+            self._json(result, status)
+            return
+
+        if self.path == '/chat/execute-approved':
+            if not self._require_extension_auth():
+                return
+            if not _client_is_loopback(self) or self.headers.get('Origin'):
+                self._json({'ok': False, 'error': 'loopback server request required'}, 403)
+                return
+            try:
+                payload = json.loads(data or b'{}')
+            except Exception:
+                self._json({'ok': False, 'error': 'bad json'}, 400)
+                return
+            if payload.get('verdict') != 'approved':
+                self._json({'ok': False, 'error': 'explicit approval required'}, 403)
+                return
+            result, status = _execute_approved_run(
+                payload.get('parent_turn_id'),
+                payload.get('action_id'),
+                payload.get('session_id'),
+            )
+            self._json(result, status)
             return
 
         # POST /chat/continue — M9 Agentic Continuation Loop (2026-05-12).
@@ -4929,7 +5385,14 @@ Output EXACTLY 5 short bullets, each starting with "- ". No preamble. No closing
                     payload["prompt"] = "continue"
                 if not payload.get("parent_turn_id"):
                     self._json({'error': 'missing parent_turn_id'}, 400); return
-                self._json(api_handle(payload)); return
+                continuation = api_handle(payload)
+                _remember_pending_run_actions(
+                    continuation.get("turn_id"),
+                    payload.get("session_id"),
+                    continuation.get("actions"),
+                )
+                self._json(continuation)
+                return
             except ApiHandleBusy as e:
                 self._json({
                     'error': 'system_busy',

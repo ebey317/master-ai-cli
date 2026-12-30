@@ -20,7 +20,13 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-CARD = Path(__file__).resolve().parent / "ninja" / "avatar_approval.py"
+# The card program is Master AI's own unless the product that launched this
+# pane names another (Tahuti passes its one-box card here). It must speak the
+# same protocol: card text on stdin, one word -- once / deny / reads -- on stdout.
+CARD = Path(
+    os.environ.get("MASTER_AI_APPROVAL_CARD")
+    or Path(__file__).resolve().parent / "ninja" / "avatar_approval.py"
+)
 KEEP_MESSAGES = 40
 MAX_MESSAGE_CHARS = 8000
 MAX_RUNS_PER_REQUEST = 2

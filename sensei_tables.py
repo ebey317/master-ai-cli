@@ -70,6 +70,7 @@ __all__ = [
     "CLOUD_MODEL_KEYS",
     "CLOUD_MODEL_NAMES",
     "CODE_WORDS",
+    "COMPACT_AT_RATIO",
     "COMPLEX_WORDS",
     "CONTEXT_FILL_RATIO",
     "CONTEXT_WATERMARK_FLOOR",
@@ -414,7 +415,16 @@ SESSION_TS = int(time.time())  # fixed for entire session — overwrites same fi
 
 CHARS_PER_TOKEN = 3.6  # conservative English/code average; safety margin
 
-CONTEXT_FILL_RATIO = 0.95  # Elijah: 95% of the model's real window
+CONTEXT_FILL_RATIO = 0.95  # char-watermark estimate; keep separate from compaction
+
+# Compaction point as a fraction of the model's REAL window. Elijah, 2026-12-16:
+# the old 95% budget left no room to write the summary itself, so compaction
+# fired too late to help. One named constant, overridable in the field.
+try:
+    COMPACT_AT_RATIO = float(os.environ.get("MASTER_AI_COMPACT_AT", "0.80"))
+except (TypeError, ValueError):
+    COMPACT_AT_RATIO = 0.80
+COMPACT_AT_RATIO = min(max(COMPACT_AT_RATIO, 0.05), CONTEXT_FILL_RATIO)
 
 CONTEXT_WATERMARK_FLOOR = 60000  # never below the pre-fix local guard
 
@@ -441,6 +451,9 @@ PROVIDER_CONTEXT_TOKENS = {
     "cerebras": 131072,
     "openrouter": 128000,
     "deepseek": 65536,
+    # 2026-12-16: meta was missing, so muse-spark-1.3 (1,048,576 tokens per
+    # models.dev) was measured against the 60k-char floor.
+    "meta": 1048576,
 }
 
 BEHAVIOR_FILE = Path.home() / ".sensei_behavior.md"
@@ -1675,8 +1688,10 @@ _INSTRUCTION_VERB_BLACKLIST = frozenset(
 _SYMBOL_PATTERNS = [
     re.compile(r"\b([a-zA-Z_][a-zA-Z0-9_]{2,})\s*\(\s*\)"),  # function_name()
     re.compile(r"\b([A-Z][A-Z0-9_]{3,})\b"),  # ALL_CAPS_NAMES
-    re.compile(r"\b([A-Z][a-zA-Z0-9]{3,})\b"),  # CamelCase
-    re.compile(r"(?:def|class)\s+([a-z_][a-zA-Z0-9_]{3,})"),  # def foo / class Bar
+    # Needs a second capital: "any capitalized word" made Sensei, Claude and Task
+    # count as symbols and attached unrelated file slices to prompts.
+    re.compile(r"\b([A-Z][a-z0-9]+[A-Z][a-zA-Z0-9]*)\b"),  # CamelCase
+    re.compile(r"(?:def|class)\s+([A-Za-z_][a-zA-Z0-9_]{3,})"),  # def foo / class Bar
     re.compile(r"`([a-zA-Z_][a-zA-Z0-9_]{3,})`"),  # `backtick`
     re.compile(r"\b([a-z][a-z0-9_]{3,}_[a-z0-9_]+)\b"),  # snake_case (must contain _)
 ]

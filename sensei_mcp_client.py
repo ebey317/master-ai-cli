@@ -62,7 +62,12 @@ RPC_TIMEOUT_S = 20.0
 CALL_TIMEOUT_S = float(os.environ.get("MASTER_AI_MCP_CALL_TIMEOUT", "90"))
 TOOLS_CACHE_TTL_S = 300.0
 
-VALID_TRANSPORTS = ("stdio", "sse")
+VALID_TRANSPORTS = ("stdio", "sse", "http")
+
+# Streamable HTTP (2025-03-26 / 2025-06-18) is a different protocol version
+# family from the legacy SSE transport above (2024-11-05). The server answers
+# with the version it will speak, and every later request must echo it.
+HTTP_PROTOCOL_VERSION = "2025-06-18"
 
 
 def _log(msg: str) -> None:
@@ -500,10 +505,239 @@ class SseMcpClient:
         pass  # reader thread is daemon; nothing persistent to close
 
 
+# ─── Streamable HTTP transport (2025-03-26 / 2025-06-18) ─────────────
+
+
+class StreamableHttpMcpClient:
+    """MCP streamable HTTP transport.
+
+    One endpoint, POST-only for the request half:
+
+      1. POST JSON-RPC to <url> with `Accept: application/json,
+         text/event-stream`.
+      2. The reply is either a single `application/json` document or a
+         `text/event-stream` whose `data:` frames are the messages. Either
+         way the response to *our* id ends the exchange — there is no
+         separate long-lived event channel to keep open.
+      3. The server may return `Mcp-Session-Id` on initialize; every later
+         request must echo it, and `MCP-Protocol-Version` once negotiated.
+      4. Notifications (no id) are answered `202 Accepted` with an empty
+         body — a success, not a missing response.
+
+    This is what replaced legacy SSE: the old GET /sse handshake is gone
+    from current servers (mcp.deepwiki.com answers 410 on it), so a client
+    that only speaks 2024-11-05 SSE cannot reach them at all.
+    """
+
+    def __init__(self, url: str, headers: dict | None = None):
+        self.url = url
+        self.headers = dict(headers or {})
+        self._session_id: str | None = None
+        self._protocol: str | None = None
+        self._id = 0
+        self._lock = threading.Lock()
+
+    # -- lifecycle ---------------------------------------------------
+    def start(self) -> None:
+        """Nothing to open: the first POST connects. Kept for interface parity."""
+        return
+
+    def close(self) -> None:
+        return None
+
+    # -- request plumbing --------------------------------------------
+    def _request_headers(self) -> dict[str, str]:
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            **self.headers,
+        }
+        if self._session_id:
+            headers["Mcp-Session-Id"] = self._session_id
+        if self._protocol:
+            headers["MCP-Protocol-Version"] = self._protocol
+        return headers
+
+    def _post(self, msg: dict, timeout: float):
+        """POST one JSON-RPC message. Returns (response, content_type, error)."""
+        data = json.dumps(msg).encode("utf-8")
+        req = urllib.request.Request(
+            self.url, data=data, headers=self._request_headers()
+        )
+        try:
+            resp = urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            body = ""
+            try:
+                body = e.read().decode("utf-8", errors="replace")[:300]
+            except Exception:
+                pass
+            hint = ""
+            if e.code in (404, 405, 410):
+                hint = (
+                    " — this endpoint may be legacy SSE instead;"
+                    " retry with --transport sse"
+                )
+            return (
+                None,
+                None,
+                {
+                    "error": {
+                        "code": e.code,
+                        "message": f"POST failed: {e}{hint} {body}".strip(),
+                    }
+                },
+            )
+        except Exception as e:  # noqa: BLE001
+            return None, None, {"error": {"code": -1, "message": f"POST failed: {e}"}}
+        session_id = resp.headers.get("Mcp-Session-Id")
+        if session_id:
+            self._session_id = session_id
+        return resp, (resp.headers.get("Content-Type") or "").lower(), None
+
+    def _read_stream_response(self, resp, msg_id: int, timeout: float):
+        """Pull `data:` frames until the one answering msg_id arrives."""
+        deadline = time.monotonic() + timeout
+        event = ""
+        data_lines: list[str] = []
+        while time.monotonic() < deadline:
+            raw = resp.readline()
+            if not raw:
+                break
+            line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+            if line == "":
+                if data_lines:
+                    payload = "\n".join(data_lines)
+                    try:
+                        obj = json.loads(payload)
+                    except Exception:
+                        obj = None
+                    if isinstance(obj, dict) and obj.get("id") == msg_id:
+                        return obj
+                    # Anything else on the stream is a server notification
+                    # (progress, logging) for this same exchange. Ignore it.
+                event, data_lines = "", []
+                continue
+            if line.startswith("event:"):
+                event = line[6:].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line[5:].strip())
+        return {
+            "error": {
+                "code": -2,
+                "message": f"timeout waiting for id {msg_id} on stream ({timeout}s)",
+            }
+        }
+
+    def _rpc(
+        self,
+        method: str,
+        params: dict | None = None,
+        timeout: float = RPC_TIMEOUT_S,
+        notify: bool = False,
+    ):
+        with self._lock:
+            self._id += 1
+            msg_id = self._id
+        msg: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            msg["params"] = params
+        if not notify:
+            msg["id"] = msg_id
+        if method == "initialize" and isinstance(msg.get("params"), dict):
+            # This transport speaks the newer version family; the server
+            # answers with what it will actually speak.
+            msg["params"]["protocolVersion"] = HTTP_PROTOCOL_VERSION
+
+        resp, content_type, err = self._post(msg, timeout)
+        if err:
+            return err
+        assert resp is not None
+        try:
+            if notify:
+                try:
+                    resp.read()  # 202/204 body is empty by design
+                except Exception:
+                    pass
+                return {}
+            if "text/event-stream" in content_type:
+                out = self._read_stream_response(resp, msg_id, timeout)
+            else:
+                raw = resp.read()
+                obj = json.loads(raw.decode("utf-8", errors="replace") or "{}")
+                if isinstance(obj, list):
+                    out = next(
+                        (
+                            item
+                            for item in obj
+                            if isinstance(item, dict) and item.get("id") == msg_id
+                        ),
+                        {
+                            "error": {
+                                "code": -3,
+                                "message": "no matching response in batch",
+                            }
+                        },
+                    )
+                else:
+                    out = obj
+            if method == "initialize" and isinstance(out, dict):
+                negotiated = (out.get("result") or {}).get("protocolVersion")
+                if isinstance(negotiated, str) and negotiated:
+                    self._protocol = negotiated
+            return out
+        except Exception as e:  # noqa: BLE001
+            return {"error": {"code": -1, "message": f"bad response: {e}"}}
+        finally:
+            try:
+                resp.close()
+            except Exception:
+                pass
+
+    # -- same surface as the other transports -------------------------
+    def probe(self) -> dict:
+        init = self._rpc(
+            "initialize",
+            {
+                "protocolVersion": HTTP_PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": {"name": "sensei", "version": "1.0.0"},
+            },
+            timeout=CONNECT_TIMEOUT_S,
+        )
+        if not _rpc_error_free(init):
+            return {
+                "ok": False,
+                "tools": [],
+                "server_info": {},
+                "error": f"initialize failed: {json.dumps(init.get('error', init))[:300]}",
+            }
+        server_info = (init.get("result") or {}).get("serverInfo") or {}
+        self._rpc("notifications/initialized", {}, notify=True)
+        tl = self._rpc("tools/list", {}, timeout=RPC_TIMEOUT_S)
+        if not _rpc_error_free(tl):
+            return {
+                "ok": False,
+                "tools": [],
+                "server_info": server_info,
+                "error": f"tools/list failed: {json.dumps(tl.get('error', tl))[:300]}",
+            }
+        tools = (tl.get("result") or {}).get("tools") or []
+        return {"ok": True, "tools": tools, "error": "", "server_info": server_info}
+
+
 def make_client(entry: dict):
     """Build the right client from a catalog entry."""
-    if entry.get("transport") == "sse":
+    transport = (entry.get("transport") or "").lower()
+    if transport in ("http", "streamable", "streamable-http"):
+        return StreamableHttpMcpClient(entry["url"], headers=entry.get("headers") or {})
+    if transport == "sse":
         return SseMcpClient(entry["url"], headers=entry.get("headers") or {})
+    if entry.get("url") and not entry.get("command"):
+        # A URL entry with no transport tag is a remote server; streamable
+        # HTTP is the current default. Never fall through to stdio here —
+        # that path would KeyError on the missing command.
+        return StreamableHttpMcpClient(entry["url"], headers=entry.get("headers") or {})
     return StdioMcpClient(
         entry["command"], entry.get("args", []), env=entry.get("env") or {}
     )
@@ -720,21 +954,21 @@ def add_server(name: str, target: str, transport: str = "") -> dict:
     if t and t not in VALID_TRANSPORTS:
         return {
             "ok": False,
-            "message": f"transport must be stdio or sse, got {transport!r}",
+            "message": f"transport must be one of {', '.join(VALID_TRANSPORTS)}, got {transport!r}",
             "entry": None,
         }
     if not t:
-        # Infer: http(s):// → sse, anything else → stdio
-        t = "sse" if re.match(r"^https?://", target) else "stdio"
+        # Infer: http(s):// → streamable http (current spec), anything else → stdio
+        t = "http" if re.match(r"^https?://", target) else "stdio"
 
-    if t == "sse":
+    if t in ("sse", "http"):
         if not re.match(r"^https?://", target):
             return {
                 "ok": False,
-                "message": "sse transport needs an http(s) URL",
+                "message": f"{t} transport needs an http(s) URL",
                 "entry": None,
             }
-        entry = {"transport": "sse", "url": target, "headers": {}, "env": {}}
+        entry = {"transport": t, "url": target, "headers": {}, "env": {}}
     else:
         parts = shlex.split(target)
         if not parts:

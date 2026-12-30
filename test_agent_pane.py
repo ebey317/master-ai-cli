@@ -294,3 +294,19 @@ def test_private_cloud_send_asks_on_a_card_not_in_the_frozen_pane(tahuti_cards):
     card = master_ai.agent_pane.card_text(shown[0])
     assert "Send private content to the cloud" in card
     assert "This leaves your computer. Deny keeps it local." in card
+
+
+def test_card_program_can_be_named_by_the_launching_product(monkeypatch):
+    """Tahuti launches this pane and supplies its own card program."""
+    import importlib
+
+    monkeypatch.setenv("MASTER_AI_APPROVAL_CARD", "/opt/tahuti/card.py")
+    try:
+        reloaded = importlib.reload(agent_pane)
+        assert str(reloaded.CARD) == "/opt/tahuti/card.py"
+        monkeypatch.delenv("MASTER_AI_APPROVAL_CARD")
+        reloaded = importlib.reload(agent_pane)
+        assert reloaded.CARD.name == "avatar_approval.py"  # default is unchanged
+    finally:
+        monkeypatch.delenv("MASTER_AI_APPROVAL_CARD", raising=False)
+        importlib.reload(agent_pane)
